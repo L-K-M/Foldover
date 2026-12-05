@@ -261,7 +261,9 @@ scope is in [ADR 0011](docs/adr/0011-pair-configuration-api.md).
 - **Lifecycle:**
   - App quit → sync continues.
   - Agent crash → launchd restarts it; journal recovery runs before any new
-    work.
+    work. A run it stopped during shows as interrupted and continues by
+    itself; a person's sync continues as theirs and stops at the deletion
+    review ([ADR 0055](docs/adr/0055-interrupted-runs.md)).
   - App update → the version handshake detects the mismatch and the agent
     restarts onto the new binary.
   - Downgrade → the state DB records a minimum reader version. An older agent
@@ -492,6 +494,10 @@ Local entry versions (content and tracked metadata): [ADR 0018](docs/adr/0018-lo
 Pure deletion-review thresholds: [ADR 0013](docs/adr/0013-deletion-review-fuse.md).
 Run execution, approvals and journal-free recovery: [ADR 0020](docs/adr/0020-run-execution.md).
 Run journal and Undo: [ADR 0029](docs/adr/0029-undo.md).
+Interrupted runs and journals that span them: [ADR 0055](docs/adr/0055-interrupted-runs.md).
+Observations stored as a run's writes leave them: [ADR 0056](docs/adr/0056-post-write-snapshots.md).
+Remote stats on SFTP targets: [ADR 0057](docs/adr/0057-sftp-stat-trust.md).
+Resumed copies to SFTP folders: [ADR 0058](docs/adr/0058-sftp-resumed-uploads.md).
 Name clashes between spellings a folder treats as one: [ADR 0030](docs/adr/0030-name-clashes.md).
 Hierarchy-aware candidate generation is implemented below the agent API;
 [ADR 0014](docs/adr/0014-tree-plan-candidates.md) records tree validation,

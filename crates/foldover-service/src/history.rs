@@ -55,7 +55,8 @@ pub(crate) fn record(
 ) {
     let trigger = match work {
         Work::Preview => return,
-        Work::Run(..) => RunTrigger::Manual,
+        // A resumed sync is still the one a person started.
+        Work::Run(..) | Work::Resume => RunTrigger::Manual,
         Work::Scheduled => RunTrigger::Scheduled,
         Work::Undo => RunTrigger::Undo,
     };
@@ -107,7 +108,12 @@ pub(crate) fn record(
         SyncStatus::Failed { message } => unwritten(HistoryOutcome::Failed, Some(message.clone())),
         // Cancelled before anything was written.
         SyncStatus::Idle => unwritten(HistoryOutcome::Cancelled, None),
-        SyncStatus::Working { .. } | SyncStatus::Previewed { .. } | SyncStatus::Waiting { .. } => {
+        // Nothing ended: a job never ends interrupted, which only an
+        // agent start reports for a run that ended with the agent.
+        SyncStatus::Working { .. }
+        | SyncStatus::Previewed { .. }
+        | SyncStatus::Waiting { .. }
+        | SyncStatus::Interrupted { .. } => {
             return;
         }
     };
