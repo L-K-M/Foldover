@@ -76,7 +76,8 @@ An older, missing, conflicting or unexpectedly advanced
 catalog stops the run. There is no automatic fallback to an empty local
 database. This also detects acknowledged data lost by a server after a crash.
 
-After a verified job, garbage collection retains the current and previous
+Garbage collection waits for local acknowledgement of any recovered successor.
+After a verified job, it retains the current and previous
 checkpoints and their blocks. It removes only recognized obsolete checkpoint,
 block and staging filenames under the catalog lease. If the retention-only
 predecessor is missing or corrupt, the job can use the verified current

@@ -79,7 +79,8 @@ impl TargetRun {
         self.continuation = continuation;
     }
 
-    /// Open or migrate one pair. No local data is discarded by this operation.
+    /// Open or migrate one pair. Call `acknowledge` before the first save so
+    /// the local database records any checkpoint recovered during open.
     pub fn open(
         pending: &PendingRunInputs,
         control: &mut impl FnMut() -> ScanControl,

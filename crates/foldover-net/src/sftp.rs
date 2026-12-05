@@ -281,8 +281,8 @@ impl Session {
         self.read_directory(path, DirectoryRead::All)
     }
 
-    /// Stop before accumulating more entries or filename bytes than the caller
-    /// can retain. This bounds private metadata listings from remote servers.
+    /// Return `InvalidData` if a directory exceeds either limit. Callers
+    /// receive a complete listing on success.
     pub fn read_dir_bounded(
         &mut self,
         path: &[u8],

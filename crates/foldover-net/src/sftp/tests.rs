@@ -37,7 +37,7 @@ fn session(directory: &Path) -> Option<Session> {
 }
 
 #[test]
-fn bounded_directory_reads_close_the_handle_and_leave_the_session_usable() {
+fn bounded_directory_reads_leave_the_session_usable() {
     let directory = tempfile::tempdir().unwrap();
     let Some(mut session) = session(directory.path()) else {
         return;
