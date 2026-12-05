@@ -15,6 +15,14 @@ pub struct TargetCatalogRow {
     pub digest: [u8; 32],
 }
 
+/// The local interrupted-run change recorded in a target checkpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetJournalEffect {
+    None,
+    Wrote,
+    Spent,
+}
+
 /// The digest of a generation the target has not acknowledged.
 const UNACKNOWLEDGED: [u8; 32] = [0; 32];
 
@@ -48,10 +56,10 @@ pub(super) fn require_no_acknowledged_target(
     connection: &rusqlite::Connection,
     id: &[u8],
 ) -> Result<(), Error> {
-    // A schema before V31 cannot hold a marker. Skipping the probe keeps a
+    // A schema before V35 cannot hold a marker. Skipping the probe keeps a
     // legacy database readable and writable until it is upgraded.
     let schema: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if schema < super::SCHEMA_VERSION {
+    if schema < 35 {
         return Ok(());
     }
     let acknowledged: Option<bool> = connection
@@ -126,7 +134,14 @@ impl Database {
         expected: &TargetCatalogRow,
         next: &TargetCatalogRow,
     ) -> Result<(), Error> {
-        self.acknowledge_target_catalog_resolving(id, revision, expected, next, &[])
+        self.acknowledge_target_catalog_resolving(
+            id,
+            revision,
+            expected,
+            next,
+            &[],
+            TargetJournalEffect::None,
+        )
     }
 
     /// Spending conflict choices and advancing the small local checkpoint are
@@ -138,6 +153,7 @@ impl Database {
         expected: &TargetCatalogRow,
         next: &TargetCatalogRow,
         spent: &[&[u8]],
+        effect: TargetJournalEffect,
     ) -> Result<(), Error> {
         if next.epoch != expected.epoch {
             return Err(Error::InvalidState("Target catalog epoch must not change"));
@@ -200,6 +216,20 @@ impl Database {
                 delete.execute(params![id, path])?;
             }
         }
+        // Replay an unacknowledged target checkpoint before admitting another
+        // run. A crash or a failed job may already have ended this run locally.
+        match effect {
+            TargetJournalEffect::None => {}
+            TargetJournalEffect::Wrote => {
+                transaction.execute(
+                    "UPDATE interrupted_run SET wrote=1 WHERE pair_id=?1 AND wrote=0",
+                    [id],
+                )?;
+            }
+            TargetJournalEffect::Spent => {
+                transaction.execute("DELETE FROM interrupted_run WHERE pair_id=?1", [id])?;
+            }
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -208,10 +238,9 @@ impl Database {
     /// migration is acknowledged. The marker stays, so reads keep routing
     /// to the target; only the local base, snapshot and journal are removed.
     pub fn purge_target_catalog_rows(&mut self, id: &[u8], limit: usize) -> Result<Purge, Error> {
-        let limit = i64::try_from(limit)
-            .ok()
-            .filter(|limit| *limit > 0)
-            .ok_or(Error::InvalidState("Purge limit must be positive"))?;
+        if limit == 0 {
+            return Err(Error::InvalidState("Purge limit must be positive"));
+        }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -236,6 +265,7 @@ impl Database {
             ("base_entry", "path"),
             ("snapshot_entry", "side,path"),
             ("run_journal", "run,seq"),
+            ("journal_identity", "run"),
         ] {
             if left == 0 {
                 break;
@@ -245,9 +275,16 @@ impl Database {
                     "DELETE FROM {table} WHERE pair_id=?1 AND ({key}) IN \
                      (SELECT {key} FROM {table} WHERE pair_id=?1 LIMIT ?2)"
                 ),
-                params![id, left],
+                params![
+                    id,
+                    i64::try_from(left).map_err(|_| Error::InvalidState(
+                        "Purge limit exceeds SQLite integer range"
+                    ))?
+                ],
             )?;
-            left -= i64::try_from(deleted).unwrap_or(left);
+            left = left
+                .checked_sub(deleted)
+                .ok_or(Error::InvalidState("Purge exceeded its row limit"))?;
         }
         transaction.commit()?;
         Ok(if left > 0 {
@@ -456,7 +493,14 @@ mod tests {
             digest: [2_u8; 32],
         };
         database
-            .acknowledge_target_catalog_resolving(&pair.id, 1, &marker, &next, &[b"a".as_slice()])
+            .acknowledge_target_catalog_resolving(
+                &pair.id,
+                1,
+                &marker,
+                &next,
+                &[b"a".as_slice()],
+                TargetJournalEffect::None,
+            )
             .unwrap();
         assert_eq!(
             database.resolutions(&pair.id).unwrap(),
@@ -483,11 +527,98 @@ mod tests {
                     &marker,
                     &later,
                     &[b"b".as_slice()],
+                    TargetJournalEffect::None,
                 )
                 .is_err()
         );
         assert_eq!(database.target_catalog(&pair.id).unwrap(), Some(next));
         assert_eq!(database.resolutions(&pair.id).unwrap(), vec![remaining]);
+    }
+
+    #[test]
+    fn recovered_acknowledgement_preserves_then_spends_the_interrupted_journal() {
+        use crate::InterruptedRow;
+
+        let (_directory, location) = location();
+        let mut database = Database::open(&location).unwrap();
+        let pair = database.create_pair(&values()).unwrap();
+        let run = InterruptedRow {
+            pair: pair.id.clone(),
+            started_ms: 10,
+            trigger: "manual".into(),
+            revision: pair.revision,
+            resume: "auto".into(),
+            unclean: 0,
+        };
+        database.admit_run(&run, 0).unwrap();
+        let initial = database
+            .begin_target_catalog(&pair.id, pair.revision, [3; 16])
+            .unwrap();
+        let written = TargetCatalogRow {
+            generation: 1,
+            digest: [1; 32],
+            ..initial
+        };
+        let spent = TargetCatalogRow {
+            generation: 2,
+            digest: [2; 32],
+            ..initial
+        };
+
+        // The target published the first write, but the agent stopped before it
+        // recorded the local effect. Recover it before admitting the next run.
+        assert_eq!(database.interrupted_at_start(true).unwrap().len(), 1);
+        database
+            .acknowledge_target_catalog_resolving(
+                &pair.id,
+                pair.revision,
+                &initial,
+                &written,
+                &[],
+                TargetJournalEffect::Wrote,
+            )
+            .unwrap();
+        let resumed = InterruptedRow {
+            started_ms: 20,
+            ..run
+        };
+        database.admit_run(&resumed, 0).unwrap();
+        assert!(database.continues_journal(&pair.id).unwrap());
+        assert!(
+            database
+                .acknowledge_target_catalog_resolving(
+                    &pair.id,
+                    pair.revision,
+                    &initial,
+                    &written,
+                    &[],
+                    TargetJournalEffect::Spent
+                )
+                .is_err()
+        );
+        assert!(database.continues_journal(&pair.id).unwrap());
+
+        database
+            .acknowledge_target_catalog_resolving(
+                &pair.id,
+                pair.revision,
+                &written,
+                &spent,
+                &[],
+                TargetJournalEffect::Spent,
+            )
+            .unwrap();
+        assert!(database.interrupted_at_start(true).unwrap().is_empty());
+        database
+            .admit_run(
+                &InterruptedRow {
+                    started_ms: 30,
+                    ..resumed
+                },
+                0,
+            )
+            .unwrap();
+        assert!(!database.continues_journal(&pair.id).unwrap());
     }
 
     #[test]
@@ -564,6 +695,7 @@ mod tests {
                     JournalChange::Record {
                         run: "run-a",
                         rows: &journal,
+                        identities: super::super::tests::FOLDERS,
                     },
                 )
                 .unwrap();
@@ -586,7 +718,7 @@ mod tests {
         );
         assert_eq!(database.base_rows(&pair.id).unwrap().len(), 1);
         assert_eq!(database.snapshot(&pair.id, "left").unwrap().len(), 2);
-        assert_eq!(database.journal(&pair.id).unwrap().unwrap().1.len(), 3);
+        assert_eq!(database.journal(&pair.id).unwrap()[0].rows.len(), 3);
 
         // The last base row and both snapshot rows.
         assert_eq!(
@@ -595,18 +727,18 @@ mod tests {
         );
         assert!(database.base_rows(&pair.id).unwrap().is_empty());
         assert!(database.snapshot(&pair.id, "left").unwrap().is_empty());
-        assert_eq!(database.journal(&pair.id).unwrap().unwrap().1.len(), 3);
+        assert_eq!(database.journal(&pair.id).unwrap()[0].rows.len(), 3);
 
         // The journal, and the marker survives; the other pair is untouched.
         assert_eq!(
             database.purge_target_catalog_rows(&pair.id, 10).unwrap(),
             Purge::Done
         );
-        assert!(database.journal(&pair.id).unwrap().is_none());
+        assert!(database.journal(&pair.id).unwrap().is_empty());
         assert_eq!(database.target_catalog(&pair.id).unwrap(), Some(next));
         assert_eq!(database.base_rows(&other.id).unwrap().len(), 5);
         assert_eq!(database.snapshot(&other.id, "left").unwrap().len(), 2);
-        assert_eq!(database.journal(&other.id).unwrap().unwrap().1.len(), 3);
+        assert_eq!(database.journal(&other.id).unwrap()[0].rows.len(), 3);
     }
 
     #[test]

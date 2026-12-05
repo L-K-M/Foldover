@@ -133,20 +133,41 @@ impl ReadView {
         Ok(())
     }
 
-    /// The pinned journal's newest run, if any. The answer comes from the
-    /// same WAL snapshot as every other visit on this view.
-    pub fn journal_run(&self) -> Result<Option<String>, Error> {
-        let run: Option<String> = self.connection.query_row(
-            "SELECT max(run) FROM run_journal WHERE pair_id=?1",
-            [self.pair.as_slice()],
-            |row| row.get(0),
-        )?;
-        Ok(run)
+    /// Visit every nonempty run in the pinned undo chain, oldest first.
+    /// A run written before schema 34 has no recorded folder identities.
+    pub fn journal_runs<F, E>(&self, mut visit: F) -> Result<(), ReadViewError<E>>
+    where
+        F: FnMut(&str, Option<[&[u8]; 2]>) -> Result<(), E>,
+    {
+        let mut names = self
+            .connection
+            .prepare("SELECT DISTINCT run FROM run_journal WHERE pair_id=?1 ORDER BY run")
+            .map_err(Error::from)?;
+        let mut identities = self.connection.prepare(
+            "SELECT left_identity,right_identity FROM journal_identity WHERE pair_id=?1 AND run=?2",
+        ).map_err(Error::from)?;
+        let mut rows = names.query([self.pair.as_slice()]).map_err(Error::from)?;
+        while let Some(row) = rows.next().map_err(Error::from)? {
+            let run: String = row.get(0).map_err(Error::from)?;
+            let folders: Option<[Vec<u8>; 2]> = identities
+                .query_row(params![self.pair, run], |row| {
+                    Ok([row.get(0)?, row.get(1)?])
+                })
+                .optional()
+                .map_err(Error::from)?;
+            visit(
+                &run,
+                folders
+                    .as_ref()
+                    .map(|[left, right]| [left.as_slice(), right.as_slice()]),
+            )
+            .map_err(ReadViewError::Visitor)?;
+        }
+        Ok(())
     }
 
-    /// Visit the pinned journal's newest run in write order. Rows are
-    /// streamed one at a time; no whole-run vector is built.
-    pub fn journal_rows<F, E>(&self, mut visit: F) -> Result<(), ReadViewError<E>>
+    /// Visit one pinned run's entries in write order without collecting them.
+    pub fn journal_rows<F, E>(&self, run: &str, mut visit: F) -> Result<(), ReadViewError<E>>
     where
         F: FnMut(JournalRow) -> Result<(), E>,
     {
@@ -154,13 +175,12 @@ impl ReadView {
             .connection
             .prepare(
                 "SELECT seq,path,side,action,version,base_left,base_right,source \
-                 FROM run_journal WHERE pair_id=?1 \
-                 AND run=(SELECT max(run) FROM run_journal WHERE pair_id=?1) \
+                 FROM run_journal WHERE pair_id=?1 AND run=?2 \
                  ORDER BY seq",
             )
             .map_err(Error::from)?;
         let mut rows = statement
-            .query(params![self.pair.as_slice()])
+            .query(params![self.pair.as_slice(), run])
             .map_err(Error::from)?;
         while let Some(row) = rows.next().map_err(Error::from)? {
             let base = match (
@@ -484,6 +504,91 @@ mod tests {
     }
 
     #[test]
+    fn schema34_pinned_view_streams_the_interrupted_chain() {
+        use crate::{InterruptedRow, RunEnd};
+        let (_directory, location) = location();
+        let mut database = Database::open(&location).unwrap();
+        let pair = database.create_pair(&values()).unwrap();
+        database.connection.execute_batch(
+            "DROP TABLE target_catalog; UPDATE state_meta SET minimum_reader=28; PRAGMA user_version=34;"
+        ).unwrap();
+        let identities = [[1; 16], [2; 16]];
+        let resumed_identities = [[3; 16], [4; 16]];
+        for (started_ms, run, folders) in [
+            (10, "first", &identities),
+            (20, "resumed", &resumed_identities),
+        ] {
+            database
+                .admit_run(
+                    &InterruptedRow {
+                        pair: pair.id.clone(),
+                        started_ms,
+                        trigger: "manual".into(),
+                        revision: pair.revision,
+                        resume: "manual".into(),
+                        unclean: 0,
+                    },
+                    0,
+                )
+                .unwrap();
+            database
+                .change_base(
+                    &pair.id,
+                    pair.revision,
+                    &[put(run.as_bytes(), b"base")],
+                    JournalChange::Record {
+                        run,
+                        identities: [&folders[0], &folders[1]],
+                        rows: &[JournalRow {
+                            seq: 0,
+                            path: run.as_bytes().to_vec(),
+                            side: "left".into(),
+                            action: "create".into(),
+                            version: b"version".to_vec(),
+                            base: None,
+                            source: None,
+                        }],
+                    },
+                )
+                .unwrap();
+            database.end_run(&pair.id, RunEnd::Kept).unwrap();
+        }
+        drop(database);
+        let database = Database::open(&location).unwrap();
+        let view = database.read_view(&pair.id, pair.revision).unwrap();
+        let mut streamed = Vec::new();
+        view.journal_runs(|run, folders| {
+            view.journal_rows(run, |row| {
+                streamed.push((
+                    run.to_string(),
+                    folders.map(|pair| pair.map(|folder| folder.to_vec())),
+                    row.path,
+                ));
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(
+            streamed,
+            [
+                (
+                    "first".to_string(),
+                    Some(identities.map(|id| id.to_vec())),
+                    b"first".to_vec()
+                ),
+                (
+                    "resumed".to_string(),
+                    Some(resumed_identities.map(|id| id.to_vec())),
+                    b"resumed".to_vec()
+                ),
+            ]
+        );
+        assert_eq!(view.base_len().unwrap(), 2);
+    }
+
+    #[test]
     fn journal_read_view_consistency() {
         let (_directory, location) = location();
         let mut database = Database::open(&location).unwrap();
@@ -516,6 +621,7 @@ mod tests {
                 JournalChange::Record {
                     run: "run-a",
                     rows: &first,
+                    identities: super::super::tests::FOLDERS,
                 },
             )
             .unwrap();
@@ -523,9 +629,8 @@ mod tests {
             .replace_snapshot(&pair.id, pair.revision, "left", &[snapshot_row(b"s")])
             .unwrap();
         let view = database.read_view(&pair.id, pair.revision).unwrap();
-        assert_eq!(view.journal_run().unwrap().as_deref(), Some("run-a"));
         let mut seen = Vec::new();
-        view.journal_rows(|row| {
+        view.journal_rows("run-a", |row| {
             seen.push(row);
             Ok::<_, ()>(())
         })
@@ -551,15 +656,15 @@ mod tests {
                 JournalChange::Record {
                     run: "run-b",
                     rows: &second,
+                    identities: super::super::tests::FOLDERS,
                 },
             )
             .unwrap();
         database
             .replace_snapshot(&pair.id, pair.revision, "left", &[snapshot_row(b"t")])
             .unwrap();
-        assert_eq!(view.journal_run().unwrap().as_deref(), Some("run-a"));
         let mut seen = Vec::new();
-        view.journal_rows(|row| {
+        view.journal_rows("run-a", |row| {
             seen.push(row);
             Ok::<_, ()>(())
         })
@@ -576,17 +681,15 @@ mod tests {
         assert_eq!(paths, [b"s".to_vec()]);
 
         // A visitor error stops the stream and leaves the view usable.
-        let outcome = view.journal_rows(|_| -> Result<(), &'static str> { Err("stop") });
+        let outcome = view.journal_rows("run-a", |_| -> Result<(), &'static str> { Err("stop") });
         assert!(matches!(outcome, Err(ReadViewError::Visitor("stop"))));
-        assert_eq!(view.journal_run().unwrap().as_deref(), Some("run-a"));
 
         // A pair with no journal reports none and visits nothing.
         let other = database.create_pair(&values()).unwrap();
         let empty = database.read_view(&other.id, other.revision).unwrap();
-        assert_eq!(empty.journal_run().unwrap(), None);
         let mut visited = false;
         empty
-            .journal_rows(|_| {
+            .journal_runs(|_, _| {
                 visited = true;
                 Ok::<_, ()>(())
             })

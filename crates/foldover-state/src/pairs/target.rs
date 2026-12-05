@@ -1,13 +1,15 @@
 //! The local database keeps only the target catalog's acknowledged position.
 
-use foldover_db::TargetCatalogRow;
+use foldover_db::{TargetCatalogRow, TargetJournalEffect};
 use foldover_types::{PairId, Side, SyncPath};
 use std::io;
 
 use super::{Error, PairStore, RunRecords, SnapshotEntry, database_revision, side_name};
 use crate::base::{decode, decode_entry};
-use crate::target_store::catalog::{base_entry, journal_entry, other, snapshot_entry};
-use crate::target_store::{BlobStore, Catalog, Checkpoint, TableRoot};
+use crate::target_store::catalog::{
+    JournalTable, base_entry, journal_entry, other, snapshot_entry,
+};
+use crate::target_store::{BlobStore, Catalog, Checkpoint, JournalContinuation, TableRoot};
 
 impl PairStore {
     pub fn purge_migrated_catalogs(&mut self, limit: usize) -> Result<super::Purge, Error> {
@@ -45,6 +47,14 @@ impl PairStore {
         )?))
     }
 
+    pub fn target_journal_continuation(&self, id: PairId) -> Result<JournalContinuation, Error> {
+        Ok(if self.database.continues_journal(id.as_bytes())? {
+            JournalContinuation::Continue
+        } else {
+            JournalContinuation::Replace
+        })
+    }
+
     pub fn acknowledge_target_catalog(
         &mut self,
         id: PairId,
@@ -52,6 +62,7 @@ impl PairStore {
         expected: &Checkpoint,
         next: &Checkpoint,
         spent: &[SyncPath],
+        effect: TargetJournalEffect,
     ) -> Result<(), Error> {
         let paths: Vec<_> = spent.iter().map(SyncPath::as_bytes).collect();
         Ok(self.database.acknowledge_target_catalog_resolving(
@@ -60,6 +71,7 @@ impl PairStore {
             &row(expected),
             &row(next),
             &paths,
+            effect,
         )?)
     }
 
@@ -120,14 +132,33 @@ impl RunRecords {
                     .map_err(other)
             })?;
         }
-        catalog.run = self.view.journal_run().map_err(other)?;
-        catalog.journal = TableRoot::from_visitor(store, |emit| {
-            self.view
-                .journal_rows(|row| {
-                    emit(journal_entry(&super::journal::entry(row).map_err(other)?)?)
-                })
-                .map_err(other)
-        })?;
+        self.view
+            .journal_runs(|run, identities| {
+                let identities = identities
+                    .map(|[left, right]| -> io::Result<_> {
+                        Ok([
+                            super::identity(left.to_vec()).map_err(other)?,
+                            super::identity(right.to_vec()).map_err(other)?,
+                        ])
+                    })
+                    .transpose()?;
+                let entries = TableRoot::from_visitor(store, |emit| {
+                    self.view
+                        .journal_rows(run, |row| {
+                            emit(journal_entry(&super::journal::entry(row).map_err(other)?)?)
+                        })
+                        .map_err(other)
+                })?;
+                catalog.journals.insert(
+                    run.to_owned(),
+                    JournalTable {
+                        identities,
+                        entries,
+                    },
+                );
+                Ok::<_, io::Error>(())
+            })
+            .map_err(other)?;
         Ok(())
     }
 }

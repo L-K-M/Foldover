@@ -4,7 +4,13 @@
 //! ```text
 //! Idle ─start─▶ Working ─▶ Previewed | NeedsApproval | Finished | Undone | Failed
 //!                  └─cancel─▶ Idle (before writing) or Finished (cancelled)
+//! (agent start) ─▶ Interrupted ─cancel─▶ Idle
+//!                       └─start─▶ Working
 //! ```
+//!
+//! A writing run is admitted in the state database when it starts and
+//! ended there when its result publishes, so a run that ended with the
+//! agent shows as interrupted after a restart (ADR 0055).
 //!
 //! Jobs hold the engine lock only to read inputs and commit progress, so
 //! configuration requests stay responsive during long runs.
@@ -18,9 +24,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use foldover_engine::{
-    Action, Approval, Commit, Completion, DeletionReview, Effort, Engine, KeepBothError,
-    ObserveStep, PairRun, Preview, PreviewItem, RunContext, RunError, RunOutcome, RunProgress,
-    RunReport, TargetRun, ThreadEffort, UndoReport, missing_side, reconnect,
+    Action, Approval, Commit, Completion, DeletionReview, Effort, Engine, InterruptedRun,
+    KeepBothError, ObserveStep, PairRun, Preview, PreviewItem, Resume, RunContext, RunEnd,
+    RunError, RunOutcome, RunProgress, RunReport, TargetRun, ThreadEffort, UndoReport, WritingRun,
+    missing_side, reconnect,
 };
 use foldover_proto::local::RpcError;
 use foldover_proto::local::{
@@ -43,6 +50,10 @@ pub(crate) enum Work {
     Run(Approval, Option<ReviewToken>),
     /// Unattended: stops instead of asking when deletions need approval.
     Scheduled,
+    /// Continue a person's sync the agent stopped during (ADR 0055): run
+    /// as theirs, but with no reviewed plan, so the interactive deletion
+    /// check and a required review stop it for them instead.
+    Resume,
     /// Undo the pair's newest writing run (ADR 0029).
     Undo,
 }
@@ -54,17 +65,59 @@ impl Work {
     fn effort(self, engine: &Engine) -> Effort {
         match self {
             Self::Scheduled => engine.automatic_effort().unwrap_or(Effort::Gentle),
-            Self::Preview | Self::Run(..) | Self::Undo => Effort::Full,
+            Self::Preview | Self::Run(..) | Self::Resume | Self::Undo => Effort::Full,
         }
+    }
+
+    /// How a writing run is admitted (ADR 0055); previews and undos are
+    /// not. Both kinds continue by themselves after the agent stops: a
+    /// scheduled run as a scheduled one, a person's sync as `Resume`.
+    fn admission(self) -> Option<(WritingRun, Resume)> {
+        match self {
+            Self::Run(..) | Self::Resume => Some((WritingRun::Manual, Resume::Auto)),
+            Self::Scheduled => Some((WritingRun::Scheduled, Resume::Auto)),
+            Self::Preview | Self::Undo => None,
+        }
+    }
+
+    /// Unattended work: it never replaces a result held for a person.
+    fn unattended(self) -> bool {
+        matches!(self, Self::Scheduled | Self::Resume)
     }
 
     fn job(self) -> SyncJob {
         match self {
             Self::Preview => SyncJob::Preview,
-            Self::Run(..) | Self::Scheduled => SyncJob::Run,
+            Self::Run(..) | Self::Scheduled | Self::Resume => SyncJob::Run,
             Self::Undo => SyncJob::Undo,
         }
     }
+}
+
+/// Unclean agent stops during a run, counting those during the runs it
+/// continues, after which it no longer continues by itself: a run that
+/// crashes the agent minutes in would otherwise restart it forever, as
+/// crash-loop safe mode only counts quick successive crashes (ADR 0055).
+const UNCLEAN_STOPS_BEFORE_HOLDING: u32 = 2;
+
+/// Whether `run` stopped the agent uncleanly so often that it waits for a
+/// person (ADR 0055).
+fn crash_looping(run: &InterruptedRun) -> bool {
+    run.unclean >= UNCLEAN_STOPS_BEFORE_HOLDING
+}
+
+/// Whether a job's run was admitted in the state database, so its result
+/// ends the admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Admission {
+    /// The previous checkpoint may still need to record writes under the previous admission.
+    AfterTargetRecovery {
+        run: WritingRun,
+        resume: Resume,
+        started: SystemTime,
+    },
+    Admitted,
+    NotAdmitted,
 }
 
 /// Each side's version of a conflicted path; `None` when absent.
@@ -219,7 +272,6 @@ impl Progress {
 struct Claim {
     /// The review the replaced job held.
     held: Option<Reviewed>,
-    skips: BTreeMap<SyncPath, Skip>,
     progress: Arc<Progress>,
     /// The status stored under the lock, to answer the start request
     /// with: a fast job can publish its result before `status(id)` is
@@ -246,9 +298,11 @@ enum MutationScope {
 #[derive(Default)]
 struct State {
     jobs: HashMap<PairId, Job>,
-    /// Changes a person chose to leave alone in the pair's next run; spent
-    /// by the next run that executes.
-    skips: HashMap<PairId, BTreeMap<SyncPath, Skip>>,
+    /// The interrupted run an agent start found for each pair, until a job
+    /// takes its place or a person declines it (ADR 0055): what started
+    /// it, so the scheduler continues it as the same kind of run, the pair
+    /// revision it ran under, and its unclean stops.
+    interrupted: HashMap<PairId, InterruptedRun>,
     /// Pairs whose configuration is being replaced refuse new job claims.
     mutating: HashSet<PairId>,
     /// Pairs between a successful claim check and Working publication.
@@ -279,6 +333,117 @@ impl Jobs {
     }
     pub(crate) fn read_ahead(&self) -> &ReadAhead {
         &self.read_ahead
+    }
+
+    /// Show the runs an agent start found interrupted (ADR 0055). Called
+    /// before any job can start, so it replaces no job's result. A
+    /// person's sync continues only under the settings they started it
+    /// with: `revisions` holds each pair's active revision.
+    pub(crate) fn load_interrupted(
+        &self,
+        runs: &[InterruptedRun],
+        revisions: &HashMap<PairId, u64>,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for run in runs {
+            let settings_kept = match run.run {
+                WritingRun::Scheduled => true,
+                WritingRun::Manual => revisions.get(&run.pair) == Some(&run.revision),
+            };
+            let started = run
+                .started
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                });
+            let status = SyncStatus::Interrupted {
+                started,
+                resumes: run.resume == Resume::Auto && !crash_looping(run) && settings_kept,
+            };
+            state.interrupted.insert(run.pair, *run);
+            state.jobs.insert(
+                run.pair,
+                Job {
+                    status,
+                    after: AfterFailure::Review,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    reviewed: None,
+                    progress: Arc::default(),
+                },
+            );
+        }
+    }
+
+    /// Pairs whose interrupted run continues by itself, with the work
+    /// that continues it.
+    pub(crate) fn resumable(&self) -> HashMap<PairId, Work> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .jobs
+            .iter()
+            .filter(|(_, job)| matches!(job.status, SyncStatus::Interrupted { resumes: true, .. }))
+            .map(|(id, _)| {
+                let work = match state.interrupted.get(id).map(|run| run.run) {
+                    Some(WritingRun::Manual) => Work::Resume,
+                    Some(WritingRun::Scheduled) | None => Work::Scheduled,
+                };
+                (*id, work)
+            })
+            .collect()
+    }
+
+    /// Pairs whose interrupted run stopped the agent uncleanly too often.
+    /// Nothing unattended starts them, their own schedule included, until
+    /// a person syncs, previews or dismisses them: a killed run leaves its
+    /// pair due, so the schedule would restart it at every agent start.
+    pub(crate) fn crash_held(&self) -> HashSet<PairId> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .interrupted
+            .iter()
+            .filter(|(_, run)| crash_looping(run))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The revision the pair's interrupted run ran under.
+    fn interrupted_revision(&self, id: PairId) -> Option<u64> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.interrupted.get(&id).map(|run| run.revision)
+    }
+
+    /// The pair's interrupted run no longer continues by itself.
+    fn hold_interrupted(&self, id: PairId) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(job) = state.jobs.get_mut(&id)
+            && let SyncStatus::Interrupted { resumes, .. } = &mut job.status
+        {
+            *resumes = false;
+        }
+    }
+
+    pub(crate) fn is_interrupted(&self, id: PairId) -> bool {
+        matches!(self.status(id), SyncStatus::Interrupted { .. })
+    }
+
+    /// Show the pair idle once a person declined its interrupted run;
+    /// false when a job replaced that status meanwhile or is starting.
+    pub(crate) fn clear_interrupted(&self, id: PairId) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // A start holding a claim still shows the interrupted job until it
+        // publishes its own; the caller must cancel that start instead.
+        if state.claiming.contains_key(&id) {
+            return false;
+        }
+        if !matches!(
+            state.jobs.get(&id).map(|job| &job.status),
+            Some(SyncStatus::Interrupted { .. })
+        ) {
+            return false;
+        }
+        state.jobs.remove(&id);
+        state.interrupted.remove(&id);
+        true
     }
 
     pub(crate) fn is_working(&self, id: PairId) -> bool {
@@ -396,14 +561,13 @@ impl Jobs {
     ) -> Result<(), RpcError> {
         let _mutation = self.mutation(id)?;
         let (_, _, (left, right)) = self.choice(engine, id, path, token)?;
-        self.state
+        // Stored, so the choice outlives an agent restart and a run
+        // continuing an interrupted one honors it (ADR 0055).
+        engine
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .skips
-            .entry(id)
-            .or_default()
-            .insert(path.clone(), Skip::new(left, right));
-        Ok(())
+            .map_err(|_| RpcError::new(INTERNAL_ERROR, "The sync engine failed"))?
+            .record_skip(id, path, Skip::new(left, right))
+            .map_err(crate::engine_error)
     }
 
     /// A change or conflict from the pair's latest preview, while no job
@@ -524,6 +688,7 @@ impl Jobs {
                         | SyncStatus::NeedsApproval { .. }
                         | SyncStatus::Undone { .. }
                         | SyncStatus::Failed { .. }
+                        | SyncStatus::Interrupted { .. }
                 ) => {}
             Some(job) => job.status = waiting,
             None => {
@@ -570,6 +735,13 @@ impl Jobs {
     ) -> Result<SyncStatus, RpcError> {
         let reservation = self.reserve_claim(id, work)?;
         let cancel = Arc::clone(&reservation.cancel);
+        // A person's sync continues only under the settings it ran with.
+        let resumed_revision = match work {
+            Work::Resume => self.interrupted_revision(id),
+            _ => None,
+        };
+        // One start time for the admission and the run's history row.
+        let started = SystemTime::now();
         // Activation and claiming use the same engine-lock boundary as
         // configuration writes. A later edit is staged and cannot change
         // the active settings before this job's worker reads its inputs.
@@ -580,20 +752,64 @@ impl Jobs {
             .activate_pair_update(id)
             .map_err(|error| error.to_string());
         let pair = engine_guard.active_pair(id).map_err(crate::engine_error)?;
+        // A setting saved while it ran takes effect at this activation;
+        // the person's sync then waits for them (ADR 0055).
+        if matches!(work, Work::Resume) && resumed_revision != Some(pair.revision()) {
+            drop(engine_guard);
+            drop(reservation);
+            self.hold_interrupted(id);
+            return Err(RpcError::new(
+                SYNC_BUSY,
+                "The pair's settings changed since its sync was interrupted",
+            ));
+        }
+        // Changes a person chose to leave alone; spent by the run that
+        // executes.
+        let skips = engine_guard.skips(id).map_err(crate::engine_error)?;
+        // Admitted under the engine lock, which the jobs lock never spans.
+        // Best effort: without the record the run still runs, it just
+        // cannot show as interrupted or keep its journal for a successor.
+        let admission = match (&activation, work.admission()) {
+            (Ok(()), Some((run, resume))) if TargetRun::uses_target_catalog(&pair) => {
+                Admission::AfterTargetRecovery {
+                    run,
+                    resume,
+                    started,
+                }
+            }
+            (Ok(()), Some((run, resume))) => {
+                match engine_guard.admit_run(id, started, run, pair.revision(), resume) {
+                    Ok(()) => Admission::Admitted,
+                    Err(error) => {
+                        eprintln!("foldoverd: the run's start cannot be recorded: {error}");
+                        Admission::NotAdmitted
+                    }
+                }
+            }
+            _ => Admission::NotAdmitted,
+        };
+        // A job that is not admitted, a preview or an undo, takes the
+        // place of an interrupted run all the same. End that run's row, or
+        // the next agent start would show the pair interrupted again and
+        // continue a sync this job replaced. Its journal stays for the
+        // next run.
+        if admission == Admission::NotAdmitted
+            && let Err(error) = engine_guard.end_interrupted(id)
+        {
+            eprintln!("foldoverd: the interrupted run's end cannot be recorded: {error}");
+        }
         drop(engine_guard);
         // Publish only after activation and capture. A status poll therefore
         // sees either the old terminal state or this exact active context.
         let claim = reservation.publish(SyncPairContext::from(&pair));
         let Claim {
             held,
-            skips,
             progress,
             acknowledged,
         } = claim;
         let engine = Arc::clone(engine);
         let jobs = Arc::clone(self);
-        self.spawn(id, Some(Arc::clone(&engine)), move || {
-            let started = SystemTime::now();
+        self.spawn(id, Some(Arc::clone(&engine)), admission, move |admission| {
             #[cfg(test)]
             jobs.wait_job_gate();
             let done = match activation {
@@ -606,17 +822,37 @@ impl Jobs {
                     skips,
                     &progress,
                     &jobs.purge,
+                    admission,
                 ),
                 Err(message) => (SyncStatus::Failed { message }, None).into(),
             };
             crate::history::record(&engine, id, work, started, &done.status);
             // A skip lasts one executed run.
-            if matches!(done.status, SyncStatus::Finished { .. }) {
-                jobs.spend_skips(id);
+            if matches!(done.status, SyncStatus::Finished { .. })
+                && let Err(error) = engine
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .spend_skips(id)
+            {
+                eprintln!("foldoverd: the run's skips cannot be spent: {error}");
             }
             done
         });
         Ok(acknowledged)
+    }
+
+    /// Hold a claim on `id` as a start does before it publishes its job,
+    /// with the claim's cancel flag, until the returned guard drops.
+    #[cfg(test)]
+    pub(crate) fn hold_claim(
+        self: &Arc<Self>,
+        id: PairId,
+        work: Work,
+    ) -> (Arc<AtomicBool>, Box<dyn std::any::Any>) {
+        let reservation = self
+            .reserve_claim(id, work)
+            .expect("the pair can be claimed");
+        (Arc::clone(&reservation.cancel), Box::new(reservation))
     }
 
     /// Start a test-provided job through the same claim and publish path.
@@ -630,7 +866,7 @@ impl Jobs {
     ) -> Result<SyncStatus, RpcError> {
         let reservation = self.reserve_claim(id, work)?;
         let acknowledged = reservation.publish(pair).acknowledged;
-        self.spawn(id, None, move || run().into());
+        self.spawn(id, None, Admission::NotAdmitted, move |_| run().into());
         Ok(acknowledged)
     }
 
@@ -767,6 +1003,19 @@ impl Jobs {
             Some("The pair's configuration is changing")
         } else if state.claiming.contains_key(&id) {
             Some("This pair already has a preview or sync starting")
+        } else if matches!(work, Work::Resume)
+            && !matches!(
+                state.jobs.get(&id).map(|job| &job.status),
+                Some(SyncStatus::Interrupted { resumes: true, .. })
+            )
+        {
+            // The scheduler chose the pair before taking this lock; a
+            // person may have declined the sync or changed its settings.
+            Some("The interrupted sync no longer continues by itself")
+        } else if work.unattended() && state.interrupted.get(&id).is_some_and(crash_looping) {
+            // The pair's own schedule is as unattended as a continuation,
+            // and would restart what stopped the agent.
+            Some("The interrupted sync stopped the agent repeatedly and waits for a person")
         } else {
             match state.jobs.get(&id).map(|job| (&job.status, job.after)) {
                 Some((SyncStatus::Working { .. }, _)) => {
@@ -777,11 +1026,11 @@ impl Jobs {
                 // or the attempt itself errored: the attempt owns its
                 // cadence, then the scheduler retries without requiring a
                 // manual sync.
-                Some((SyncStatus::Failed { .. }, _)) if matches!(work, Work::Scheduled) => None,
+                Some((SyncStatus::Failed { .. }, _)) if work.unattended() => None,
                 Some((SyncStatus::Failed { .. }, AfterFailure::Retry)) => None,
                 // An undo waits too: an unattended run would redo it unseen.
                 Some((SyncStatus::NeedsApproval { .. } | SyncStatus::Undone { .. }, _))
-                    if matches!(work, Work::Scheduled) =>
+                    if work.unattended() =>
                 {
                     Some("The pair needs a manual sync before its schedule can continue")
                 }
@@ -808,6 +1057,9 @@ impl Jobs {
             .claiming
             .remove(&id)
             .expect("claim reservation must be held");
+        // The job replaces any interrupted one; what started that one no
+        // longer describes the pair.
+        state.interrupted.remove(&id);
         let progress = Arc::new(Progress::default());
         let acknowledged = SyncStatus::Working {
             job: work.job(),
@@ -831,34 +1083,27 @@ impl Jobs {
                 },
             )
             .and_then(|previous| previous.reviewed);
-        let skips = state.skips.get(&id).cloned().unwrap_or_default();
         drop(state);
         // The job may archive or prune; the listing must not outlive that.
         self.read_ahead.forget(id);
         Claim {
             held,
-            skips,
             progress,
             acknowledged,
         }
     }
 
-    fn spend_skips(&self, id: PairId) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .skips
-            .remove(&id);
-    }
-
     /// Run `run` on the blocking pool and publish its result. A panic
     /// publishes an explicit failure, never success and never a job that
-    /// stays Working, so the pair can take a later job.
+    /// stays Working, so the pair can take a later job. Any result ends an
+    /// admitted run: one that finished or a person cancelled is spent;
+    /// any other keeps its journal for the next run, and none is resumed.
     fn spawn(
         self: &Arc<Self>,
         id: PairId,
         engine: Option<Arc<Mutex<Engine>>>,
-        run: impl FnOnce() -> Done + Send + 'static,
+        mut admission: Admission,
+        run: impl FnOnce(&mut Admission) -> Done + Send + 'static,
     ) {
         let jobs = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
@@ -874,7 +1119,8 @@ impl Jobs {
                 mut status,
                 mut reviewed,
                 mut after,
-            } = catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| crashed());
+            } = catch_unwind(AssertUnwindSafe(|| run(&mut admission)))
+                .unwrap_or_else(|_| crashed());
             // Before the result shows, for a client that lists once it does:
             // a walk during the job may have kept what the job then changed.
             jobs.read_ahead.forget(id);
@@ -882,6 +1128,33 @@ impl Jobs {
             // cannot see the old job Working after activation and leave
             // a replacement stranded. No jobs lock spans database work.
             let mut engine = engine.as_ref().map(|engine| engine.lock());
+            // A poisoned lock still guards a consistent store, as for the
+            // run's commits: a run that ends after a panic poisoned it
+            // ended here all the same, and must not be found running, and
+            // continued, at the next agent start.
+            let store = match engine.as_mut() {
+                Some(Ok(engine)) => Some(&mut **engine),
+                Some(Err(poisoned)) => Some(&mut **poisoned.get_mut()),
+                None => None,
+            };
+            if let Some(store) = store {
+                let result = match admission {
+                    Admission::Admitted => {
+                        let end = match status {
+                            SyncStatus::Finished { .. } | SyncStatus::Idle => RunEnd::Spent,
+                            _ => RunEnd::Kept,
+                        };
+                        store.end_run(id, end)
+                    }
+                    // Opening the target failed. Preserve the old journal for the next
+                    // attempt, but a later startup must not resume this replaced job.
+                    Admission::AfterTargetRecovery { .. } => store.end_interrupted(id),
+                    Admission::NotAdmitted => Ok(()),
+                };
+                if let Err(error) = result {
+                    eprintln!("foldoverd: the run's end cannot be recorded: {error}");
+                }
+            }
             let activation = match engine.as_mut() {
                 Some(Ok(engine)) => engine
                     .activate_pair_update(id)
@@ -956,6 +1229,7 @@ fn perform(
     skips: BTreeMap<SyncPath, Skip>,
     progress: &Progress,
     purger: &crate::purge::Purger,
+    admission: &mut Admission,
 ) -> Done {
     let failed = |message: String| Done::from((SyncStatus::Failed { message }, None));
     let (captured, effort) = match engine.lock() {
@@ -1002,15 +1276,33 @@ fn perform(
         Ok(inputs) => inputs.with_skips(skips).with_effort(effort),
         Err(error) => return failed(error.to_string()),
     };
-    let mut acknowledge = |expected: &_, next: &_, spent: &[_]| {
+    let mut acknowledge = |expected: &_, next: &_, spent: &[_], effect| {
         engine
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .acknowledge_target_catalog(id, revision, expected, next, spent)
+            .acknowledge_target_catalog(id, revision, expected, next, spent, effect)
     };
     if let Some(target) = &mut target {
         if let Err(error) = target.acknowledge(&mut acknowledge) {
             return failed(error.to_string());
+        }
+        // Recovery can mark the previous run as having written. Replacing its
+        // admission any earlier would drop those writes from a resumed run's Undo.
+        if let Admission::AfterTargetRecovery {
+            run,
+            resume,
+            started,
+        } = *admission
+        {
+            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Err(error) = engine.admit_run(id, started, run, revision, resume) {
+                return failed(error.to_string());
+            }
+            *admission = Admission::Admitted;
+            match engine.target_journal_continuation(id) {
+                Ok(continuation) => target.set_journal_continuation(continuation),
+                Err(error) => return failed(error.to_string()),
+            }
         }
         // The pinned legacy reader dropped with pending. Reclaim old rows in
         // bounded background steps while this job continues against the target.
@@ -1031,7 +1323,7 @@ fn perform(
                 Err(error) => return failed(error.to_string()),
             }
         }
-        Work::Preview | Work::Run(..) | Work::Scheduled => None,
+        Work::Preview | Work::Run(..) | Work::Scheduled | Work::Resume => None,
     };
     let catalog_files = target.as_ref().map(TargetRun::files);
     let lease_error = std::cell::RefCell::new(None);
@@ -1170,6 +1462,7 @@ fn perform(
             )
         }
         Work::Scheduled => (Approval::default(), RunContext::Unattended),
+        Work::Resume => (Approval::default(), RunContext::Interactive),
     };
     let outcome = run.execute(
         approval,
@@ -1185,8 +1478,9 @@ fn perform(
     match outcome {
         Ok(RunOutcome::Ran(report)) => {
             // A person's sync that ran ends a hold an undo left; one that
-            // stopped before running leaves it.
-            if !matches!(work, Work::Scheduled) {
+            // stopped before running leaves it. A held pair's interrupted
+            // sync is never resumed, so `Resume` has none to end.
+            if matches!(work, Work::Run(..)) {
                 let _ = engine
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

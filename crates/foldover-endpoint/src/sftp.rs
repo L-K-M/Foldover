@@ -48,7 +48,7 @@ use crate::observation_cache::Cache;
 use crate::observation_reads::Reads;
 use crate::{
     ApplyError, ArchivedItem, ArchivedRun, Filter, ListedEntry, ListedKind, NodeKind, Observation,
-    ObserveStep, ObservedEntry, RunScope, ScanError,
+    ObserveStep, ObservedEntry, RunScope, ScanError, StatTrust,
 };
 
 /// Foldover's own folders and files.
@@ -63,6 +63,9 @@ const EXECUTE_BITS: u32 = 0o111;
 const IDENTITY_FILE: &[u8] = b".foldover/id";
 const IDENTITY_FILE_LIMIT: usize = 64;
 const INTERNAL_DIRECTORY: &[u8] = b".foldover";
+/// Where large copies stage, by content, so a stopped one resumes
+/// (ADR 0058); local folders keep theirs at the same place (ADR 0034).
+const PARTIAL_DIRECTORY: &[u8] = b".foldover/partial";
 /// Names tried when putting an item back beside a newer one.
 const PUT_BACK_ATTEMPTS: u32 = 100;
 const RESTORED: &str = "restored";
@@ -104,6 +107,32 @@ pub struct SftpEndpoint {
     /// says. Their number stays: they wait on the server, not the
     /// processor (ADR 0054).
     effort: Effort,
+    /// Contents being staged in `PARTIAL_DIRECTORY`, so two copies of
+    /// one content in a run never write one file. Boxed: every
+    /// `Endpoint` is as large as this one.
+    partials: Box<Mutex<std::collections::HashSet<[u8; 32]>>>,
+}
+
+/// A content claimed for staging at `remote` in `PARTIAL_DIRECTORY`
+/// (ADR 0058), released when dropped. The file is named after the
+/// content and the state of the file it is read from, so only a copy of
+/// that file, not written since, finds and continues it.
+pub(crate) struct Partial<'a> {
+    endpoint: &'a SftpEndpoint,
+    content: [u8; 32],
+    /// The whole file's length.
+    size: u64,
+    remote: Vec<u8>,
+}
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        self.endpoint
+            .partials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.content);
+    }
 }
 
 impl SftpEndpoint {
@@ -208,6 +237,7 @@ impl SftpEndpoint {
             root,
             listings: Mutex::default(),
             effort: Effort::Full,
+            partials: Box::default(),
         })
     }
 
@@ -481,8 +511,9 @@ impl SftpEndpoint {
         }
     }
 
-    /// Reobserve contents and link targets: SFTP stat cannot prove they
-    /// stayed unchanged, even when size and modification time match.
+    /// Reobserve contents and link targets. SFTP stat holds no file
+    /// identity or change time, so it proves a file unchanged only where
+    /// `trust` allows (ADR 0057); link targets are always read again.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn observe_owned(
         &self,
@@ -492,12 +523,21 @@ impl SftpEndpoint {
         base: std::sync::Arc<foldover_types::PathMap<foldover_types::BaselineEntry>>,
         side: foldover_types::Side,
         hints: crate::ObservationHints,
+        trust: StatTrust,
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
     ) -> Result<Observation, ScanError> {
         let (observation, previous) =
             Observation::recycling_with_hints(previous, base, side, hints);
-        self.observe_cached(policy, filter, &previous, observation, control, progress)
+        self.observe_cached(
+            policy,
+            filter,
+            &previous,
+            trust,
+            observation,
+            control,
+            progress,
+        )
     }
 
     pub fn observe_from(
@@ -529,6 +569,7 @@ impl SftpEndpoint {
             policy,
             filter,
             &Cache::Borrowed(previous),
+            StatTrust::Read,
             Observation::default(),
             control,
             progress,
@@ -541,6 +582,7 @@ impl SftpEndpoint {
         policy: MetadataPolicy,
         filter: &Filter,
         previous: &Cache<'_>,
+        trust: StatTrust,
         observation: Observation,
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
@@ -550,12 +592,21 @@ impl SftpEndpoint {
             None => NonZeroUsize::MIN,
         };
         if workers == NonZeroUsize::MIN {
-            self.observe_reporting_serial(policy, filter, previous, observation, control, progress)
+            self.observe_reporting_serial(
+                policy,
+                filter,
+                previous,
+                trust,
+                observation,
+                control,
+                progress,
+            )
         } else {
             self.observe_reporting_overlapped(
                 policy,
                 filter,
                 previous,
+                trust,
                 observation,
                 control,
                 progress,
@@ -565,11 +616,13 @@ impl SftpEndpoint {
     }
 
     /// The walk and its reads on this thread, one entry at a time.
+    #[allow(clippy::too_many_arguments)]
     fn observe_reporting_serial(
         &self,
         policy: MetadataPolicy,
         filter: &Filter,
         previous: &Cache<'_>,
+        trust: StatTrust,
         mut observation: Observation,
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
@@ -579,12 +632,14 @@ impl SftpEndpoint {
             policy,
             filter,
             previous,
+            trust,
             &mut observation,
             &mut unavailable,
             control,
             progress,
             |path, attributes, observation, unavailable, progress, mut control| {
-                let entry = self.observe_entry(&path, &attributes, previous, policy, &mut control);
+                let entry =
+                    self.observe_entry(&path, &attributes, previous, policy, trust, &mut control);
                 record(observation, unavailable, &path, entry)?;
                 progress(ObserveStep::Checked);
                 Ok(())
@@ -606,6 +661,7 @@ impl SftpEndpoint {
         policy: MetadataPolicy,
         filter: &Filter,
         previous: &Cache<'_>,
+        trust: StatTrust,
         mut observation: Observation,
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
@@ -615,7 +671,7 @@ impl SftpEndpoint {
         let stop = AtomicBool::new(false);
         let read = |(path, attributes): &(SyncPath, Attributes),
                     asked: &dyn Fn() -> ScanControl| {
-            self.observe_entry(path, attributes, previous, policy, &mut || asked())
+            self.observe_entry(path, attributes, previous, policy, trust, &mut || asked())
         };
         let (walked, finish_reads) = thread::scope(|threads| {
             let mut pending = Reads::start(threads, workers, self.effort, &stop, &read);
@@ -623,6 +679,7 @@ impl SftpEndpoint {
                 policy,
                 filter,
                 previous,
+                trust,
                 &mut observation,
                 &mut unavailable,
                 control,
@@ -661,13 +718,15 @@ impl SftpEndpoint {
 
     /// Walk the tree, streaming one listing batch at a time. `submit`
     /// verifies a listed file on this thread or on the reader pool; a
-    /// directory settles here, needing no server request.
+    /// directory settles here, needing no server request, and so does a
+    /// file whose stat `trust` lets prove its stored version.
     #[allow(clippy::too_many_arguments)] // One walk, one handoff, one settle.
     fn walk_observation(
         &self,
         policy: MetadataPolicy,
         filter: &Filter,
         previous: &Cache<'_>,
+        trust: StatTrust,
         observation: &mut Observation,
         unavailable: &mut PathPrefixIndex,
         control: &mut impl FnMut() -> ScanControl,
@@ -734,10 +793,14 @@ impl SftpEndpoint {
                     if control() == ScanControl::Cancel {
                         return Err(ScanError::Cancelled);
                     }
-                    let entry = self.observe_entry(&path, &attributes, previous, policy, control);
+                    let entry =
+                        self.observe_entry(&path, &attributes, previous, policy, trust, control);
                     record(observation, unavailable, &path, entry)?;
                     progress(ObserveStep::Checked);
                     directories.push(Some(path));
+                } else if let Some(known) = reusable(&path, &attributes, previous, trust) {
+                    observation.reuse(path, known);
+                    progress(ObserveStep::Checked);
                 } else {
                     submit(
                         path,
@@ -774,6 +837,7 @@ impl SftpEndpoint {
         attributes: &Attributes,
         previous: &Cache<'_>,
         policy: MetadataPolicy,
+        trust: StatTrust,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<ObservedEntry, ScanError> {
         let key = stat_key(attributes);
@@ -782,9 +846,12 @@ impl SftpEndpoint {
         let version = self.version(path, attributes, policy, control)?;
 
         // Read again and found the same: the stored observation stands, so
-        // the snapshot has nothing to rewrite for this entry. The older
-        // time misleads nobody, since SFTP versions are never reused unread.
-        if let Some(known) = previous.get(path)
+        // the snapshot has nothing to rewrite for this entry. Only a regular
+        // file where stats are trusted records the confirming read's time,
+        // so a fingerprint too fresh or too old to trust can prove the file
+        // next run (ADR 0057); folders and links are never proved by stat.
+        if (trust == StatTrust::Read || attributes.kind() != FileKind::File)
+            && let Some(known) = previous.get(path)
             && known.version() == version
             && known.fingerprint().same_stat(&key, size)
         {
@@ -1072,6 +1139,93 @@ impl SftpEndpoint {
         }
     }
 
+    /// Claim staging the `size`-byte file with `content`, read from a
+    /// file in state `source`, in the partial folder; `None` while
+    /// another copy of the content stages there.
+    pub(crate) fn claim_partial(
+        &self,
+        content: Digest,
+        source: crate::local::SourceState,
+        size: u64,
+    ) -> Option<Partial<'_>> {
+        let content = *content.as_bytes();
+        let claimed = self
+            .partials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(content);
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let name = format!("{}-{}", hex(&content), hex(source.as_bytes()));
+        claimed.then(|| Partial {
+            endpoint: self,
+            content,
+            size,
+            remote: self.remote(&[PARTIAL_DIRECTORY, b"/", name.as_bytes()].concat()),
+        })
+    }
+
+    /// Stage `partial`'s file, continuing what a stopped copy of the
+    /// same file in the same state left there (ADR 0058). `produce` gets
+    /// the byte it starts from and the sink.
+    /// Writes are trusted once acknowledged, and only an interrupted
+    /// write window past them is sent again: every byte more than
+    /// `WRITE_WINDOW_BYTES` before the kept file's end was acknowledged.
+    /// A failed write keeps the file for the next copy of this file,
+    /// not written since.
+    fn upload_partial_on(
+        &self,
+        session: &mut Session,
+        partial: &Partial<'_>,
+        permissions: u32,
+        durability: Durability,
+        produce: impl FnOnce(u64, foldover_net::sftp::Chunks<'_>) -> io::Result<()>,
+    ) -> io::Result<Vec<u8>> {
+        if durability == Durability::Full {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "SFTP cannot guarantee full durability",
+            ));
+        }
+        let directory = self.remote(PARTIAL_DIRECTORY);
+        if let Err(error) = session.lstat(&directory) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            // Another copy may have made it meanwhile.
+            if let Err(error) = session.make_directory(&directory, DEFAULT_DIRECTORY) {
+                session.lstat(&directory).map_err(|_| error)?;
+            }
+        }
+        let start = match session.lstat(&partial.remote) {
+            Ok(kept)
+                if kept.kind() == FileKind::File
+                    && kept.size.is_some_and(|size| size <= partial.size) =>
+            {
+                Some(
+                    kept.size
+                        .unwrap_or(0)
+                        .saturating_sub(foldover_net::sftp::WRITE_WINDOW_BYTES),
+                )
+            }
+            // Longer than the file it would be, or not a file: not ours.
+            Ok(_) => {
+                session.remove_file(&partial.remote)?;
+                None
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let (handle, start) = match start {
+            Some(start) => (session.open_write(&partial.remote)?, start),
+            None => (session.create_new(&partial.remote, permissions)?, 0),
+        };
+        let written = session.write_chunks_from(&handle, start, |sink| produce(start, sink));
+        let closed = session.close(handle);
+        written.and(closed)?;
+        Ok(partial.remote.clone())
+    }
+
     /// The version a staged file will have, from its attributes and the
     /// digest of the data written.
     fn staged_version_on(
@@ -1232,6 +1386,10 @@ impl SftpEndpoint {
                     return Err(error);
                 }
                 target
+            }
+            // A partial stages away from its folder; find it as stored.
+            None if temporary.starts_with(&self.remote(PARTIAL_DIRECTORY)) => {
+                self.fresh_on(session, path.as_bytes())
             }
             None => {
                 let folder = &temporary[..temporary
@@ -1427,6 +1585,48 @@ impl SftpEndpoint {
         }
     }
 
+    /// What a write that stored the regular file `version` at `path`
+    /// left there, as the next observation would list it (ADR 0056): one
+    /// LSTAT after placement. The observation is reported only when the
+    /// listed stat carries size and time and yields `version` again; a
+    /// failed or different stat only means the next run reads the file.
+    pub(crate) fn written(
+        &self,
+        path: &SyncPath,
+        version: EntryVersion,
+        policy: MetadataPolicy,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> crate::Written {
+        let unobserved = crate::Written::unobserved(version);
+        if version.kind() != EntryKind::File {
+            return unobserved;
+        }
+        let observed_at = SystemTime::now();
+        let Ok(mut session) = self.session_unless_cancelled(control) else {
+            return unobserved;
+        };
+        let Ok(Some(attributes)) = self.attributes_on(&mut session, path) else {
+            return unobserved;
+        };
+        drop(session);
+        let Some(size) = attributes.size.filter(|_| attributes.modified().is_some()) else {
+            return unobserved;
+        };
+        let listed = observed(&attributes)
+            .map(|listed| metadata_version(version.content(), &listed, policy))
+            .ok();
+        if attributes.kind() != FileKind::File || listed != Some(version) {
+            return unobserved;
+        }
+        crate::Written {
+            version,
+            observed: Some(ObservedEntry::new(
+                version,
+                Fingerprint::from_key(stat_key(&attributes), size, observed_at),
+            )),
+        }
+    }
+
     /// The version of an entry whose content is unchanged, from its
     /// current attributes.
     fn metadata_version_on(
@@ -1455,6 +1655,8 @@ impl SftpEndpoint {
             return Err(ScanError::Cancelled.into());
         }
         let mut session = self.session_unless_cancelled(control)?;
+        // Data kept from stopped copies follows the same retention.
+        self.prune_partials_on(&mut session, retention, now, control)?;
         let archive = self.remote(ARCHIVE_ROOT);
         let runs = match session.read_dir(&archive) {
             Ok(runs) => runs,
@@ -1478,6 +1680,39 @@ impl SftpEndpoint {
             pruned += 1;
         }
         Ok(pruned)
+    }
+
+    /// Remove staged partials not written to for longer than `retention`.
+    fn prune_partials_on(
+        &self,
+        session: &mut Session,
+        retention: Duration,
+        now: SystemTime,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<(), ApplyError> {
+        let directory = self.remote(PARTIAL_DIRECTORY);
+        let entries = match session.read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error(error).into()),
+        };
+        for (name, attributes) in entries {
+            if control() == ScanControl::Cancel {
+                return Err(ScanError::Cancelled.into());
+            }
+            let stale = now
+                .duration_since(modified(&attributes))
+                .is_ok_and(|age| age > retention);
+            if attributes.kind() != FileKind::File || !stale {
+                continue;
+            }
+            match session.remove_file(&[directory.as_slice(), b"/", &name].concat()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(error).into()),
+            }
+        }
+        Ok(())
     }
 
     fn remove_tree_on(
@@ -1948,6 +2183,28 @@ fn classify_listing_entry(
         return Ok(None);
     }
     Ok(Some((path, attributes)))
+}
+
+/// The stored observation of the regular file at `path`, when `trust`
+/// lets its listed stat prove it unchanged (ADR 0057). The stat must carry
+/// both size and modification time: `stat_key` writes placeholders for
+/// missing ones, which would match each other. Link targets are always
+/// read: a same-length retarget can keep every listed field.
+fn reusable(
+    path: &SyncPath,
+    attributes: &Attributes,
+    previous: &Cache<'_>,
+    trust: StatTrust,
+) -> Option<std::sync::Arc<ObservedEntry>> {
+    if trust != StatTrust::Reuse || attributes.kind() != FileKind::File {
+        return None;
+    }
+    let (size, _) = attributes.size.zip(attributes.modified())?;
+    let known = previous.get(path)?;
+    known
+        .fingerprint()
+        .proves_remote_unchanged(&stat_key(attributes), size, modified(attributes))
+        .then_some(known)
 }
 
 /// Keep what observing `path` found, or skip it when its error allows.

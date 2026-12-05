@@ -1,11 +1,12 @@
 //! The newest writing run's operations per pair, so that run can be undone
 //! (ADR 0029). Entries are stored with the base updates their writes
-//! caused, in one transaction.
+//! caused, in one transaction, beside the identities of the folders the
+//! run wrote.
 
 use foldover_db::{JournalChange, JournalRow};
-use foldover_types::{BaselineEntry, EntryVersion, PairId, Side, SyncPath};
+use foldover_types::{BaselineEntry, EndpointId, EntryVersion, PairId, Side, SyncPath};
 
-use super::{Error, PairStore, database_revision};
+use super::{Error, PairStore, SnapshotEntry, database_revision, identity};
 use crate::BaseUpdate;
 use crate::base::{decode, decode_entry, encode};
 
@@ -50,19 +51,32 @@ pub struct JournalEntry {
 /// A run's writes, named by its archive folder, e.g.
 /// `2026-10-18T09-30-00.123Z_0123456789abcdef0123456789abcdef_0123456789abcdef0123456789abcdef`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Journal {
+pub struct RunJournal {
     pub run: String,
     pub entries: Vec<JournalEntry>,
+    /// The identities of the folders the run wrote, left then right; a
+    /// run an older agent journaled has none.
+    pub identities: Option<[EndpointId; 2]>,
+}
+
+/// What Undo reverts: the newest writing run, or an interrupted run and
+/// the runs that continued it (ADR 0055), oldest first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Journal {
+    pub runs: Vec<RunJournal>,
 }
 
 /// How a base update touches the journal.
 #[derive(Clone, Copy, Debug)]
 pub enum JournalUpdate<'a> {
     None,
-    /// Writes of `run`; its first batch replaces the previous run's.
+    /// Writes of `run` in the folders with these identities, left then
+    /// right; its first batch replaces the previous run's, unless `run`
+    /// continues an interrupted one.
     Record {
         run: &'a str,
         entries: &'a [JournalEntry],
+        identities: [EndpointId; 2],
     },
     /// An undo is changing files: hold the pair's automatic syncs, across
     /// restarts, until a person syncs it.
@@ -72,10 +86,8 @@ pub enum JournalUpdate<'a> {
         run: &'a str,
         seqs: &'a [u64],
     },
-    /// `run` was undone; its entries are spent.
-    Spend {
-        run: &'a str,
-    },
+    /// The journal's runs were undone; their entries are spent.
+    Spend,
 }
 
 impl PairStore {
@@ -89,9 +101,26 @@ impl PairStore {
         updates: &[BaseUpdate],
         journal: JournalUpdate<'_>,
     ) -> Result<(), Error> {
+        self.update_base_observed(id, revision, updates, journal, &[], &[])
+    }
+
+    /// `update_base`, also storing each side's entries as the writes behind
+    /// the updates left them, so the next run reuses their versions unread
+    /// (ADR 0056), and dropping the stored entries of `forgotten` paths,
+    /// so the next run reads them (ADR 0057).
+    pub fn update_base_observed(
+        &mut self,
+        id: PairId,
+        revision: u64,
+        updates: &[BaseUpdate],
+        journal: JournalUpdate<'_>,
+        observed: &[(Side, SnapshotEntry)],
+        forgotten: &[(Side, SyncPath)],
+    ) -> Result<(), Error> {
         let revision = database_revision(revision)?;
         let rows: Vec<JournalRow>;
         let undone: Vec<i64>;
+        let wrote: [EndpointId; 2];
         let change = match journal {
             JournalUpdate::None => JournalChange::None,
             JournalUpdate::Hold => JournalChange::Hold,
@@ -103,13 +132,23 @@ impl PairStore {
                     .map_err(|_| Error::InvalidStored("journal sequence"))?;
                 JournalChange::Undid { run, seqs: &undone }
             }
-            JournalUpdate::Spend { run } => JournalChange::Spend { run },
-            JournalUpdate::Record { run, entries } => {
+            JournalUpdate::Spend => JournalChange::Spend,
+            JournalUpdate::Record {
+                run,
+                entries,
+                identities,
+            } => {
                 rows = entries.iter().map(row).collect::<Result<_, _>>()?;
-                JournalChange::Record { run, rows: &rows }
+                wrote = identities;
+                let [left, right] = &wrote;
+                JournalChange::Record {
+                    run,
+                    rows: &rows,
+                    identities: [left.as_bytes(), right.as_bytes()],
+                }
             }
         };
-        self.change_base(id, revision, updates, change)
+        self.change_base(id, revision, updates, change, observed, forgotten)
     }
 
     /// A person synced: automatic syncs may run again.
@@ -121,13 +160,26 @@ impl PairStore {
         Ok(self.database.automation_held(id.as_bytes())?)
     }
 
-    /// The pair's journaled run, if its newest writing run is not undone.
+    /// The pair's journaled runs, if its newest writing run is not undone.
     pub fn journal(&self, id: PairId) -> Result<Option<Journal>, Error> {
-        let Some((run, rows)) = self.database.journal(id.as_bytes())? else {
-            return Ok(None);
-        };
-        let entries = rows.into_iter().map(entry).collect::<Result<_, _>>()?;
-        Ok(Some(Journal { run, entries }))
+        let runs = self
+            .database
+            .journal(id.as_bytes())?
+            .into_iter()
+            .map(|run| {
+                let entries = run.rows.into_iter().map(entry).collect::<Result<_, _>>()?;
+                let identities = run
+                    .identities
+                    .map(|[left, right]| Ok::<_, Error>([identity(left)?, identity(right)?]))
+                    .transpose()?;
+                Ok(RunJournal {
+                    run: run.run,
+                    entries,
+                    identities,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok((!runs.is_empty()).then_some(Journal { runs }))
     }
 }
 

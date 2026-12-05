@@ -17,6 +17,8 @@ use crate::{CatalogFiles, Endpoint, HeldLease, LeaseHolder, LeaseTiming};
 ///
 /// - `ok` (the default): normal operation;
 /// - `fail-rename`: every RENAME is refused with `SSH_FX_FAILURE`;
+/// - `concurrent-create`: another writer publishes the destination before RENAME;
+/// - `omit-size`: LSTAT supplies the file kind only;
 /// - `hangup-on-rename`: the connection closes when a RENAME arrives;
 /// - `hangup`: the connection closes when the first MKDIR arrives.
 const FAKE_SERVER: &str = r##"
@@ -149,7 +151,10 @@ def main():
                 except NotADirectoryError:
                     status(ident, 4, "not a directory")
                 else:
-                    send_attrs(ident, st)
+                    if mode == "omit-size":
+                        reply(105, ident, struct.pack(">II", 4, st.st_mode))
+                    else:
+                        send_attrs(ident, st)
 
             elif kind == 14:  # MKDIR
                 if mode == "hangup":
@@ -246,6 +251,9 @@ def main():
                 source, rest = take_string(rest)
                 target, _ = take_string(rest)
                 try:
+                    if mode == "concurrent-create":
+                        with open(target, "xb") as other:
+                            other.write(b"already published")
                     if os.path.lexists(target):
                         status(ident, 4, "exists")
                     else:
@@ -308,9 +316,12 @@ def main():
                 path, _ = take_string(rest)
                 try:
                     st = os.lstat(path)
+                except FileNotFoundError:
+                    status(ident, 2, "no such file")
                 except OSError:
-                    st = os.lstat(ROOT)
-                send_name(ident, [(os.path.realpath(path).encode(), st)])
+                    status(ident, 4, "realpath failed")
+                else:
+                    send_name(ident, [(os.fsencode(os.path.realpath(path)), st)])
 
             elif kind == 19:  # READLINK
                 path, _ = take_string(rest)
@@ -406,6 +417,8 @@ fn sftp_catalog_roundtrip_read_list_remove() {
     fs::write(&control, "ok").unwrap();
     let catalog = catalog(root.path(), &control);
 
+    // SFTP v3 permits a regular file to omit its size attribute.
+    fs::write(&control, "omit-size").unwrap();
     assert_eq!(catalog.catalog_read("missing", 64).unwrap(), None);
     catalog
         .catalog_write("alpha", b"one", Durability::Standard)
@@ -424,7 +437,7 @@ fn sftp_catalog_roundtrip_read_list_remove() {
 
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["alpha", "beta", "format"]);
+    assert_eq!(names, ["alpha", "beta"]);
 
     catalog.catalog_remove("alpha").unwrap();
     assert_eq!(catalog.catalog_read("alpha", 64).unwrap(), None);
@@ -432,7 +445,7 @@ fn sftp_catalog_roundtrip_read_list_remove() {
     catalog.catalog_remove("alpha").unwrap();
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["beta", "format"]);
+    assert_eq!(names, ["beta"]);
 }
 
 #[test]
@@ -456,6 +469,23 @@ fn sftp_catalog_create_is_exclusive_and_never_overwrites() {
 }
 
 #[test]
+fn sftp_catalog_keeps_a_concurrent_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let control = root.path().join("control");
+    fs::write(&control, "ok").unwrap();
+    let catalog = catalog(root.path(), &control);
+    fs::write(&control, "concurrent-create").unwrap();
+
+    let result = catalog.catalog_write("alpha", b"new", Durability::Standard);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        catalog.catalog_read("alpha", 64).unwrap().unwrap(),
+        b"already published"
+    );
+    assert_eq!(catalog.catalog_list().unwrap(), ["alpha"]);
+}
+
+#[test]
 fn sftp_catalog_read_is_bounded_and_rejects_invalid_names() {
     let root = tempfile::tempdir().unwrap();
     let control = root.path().join("control");
@@ -476,6 +506,7 @@ fn sftp_catalog_read_is_bounded_and_rejects_invalid_names() {
     for name in [
         "",
         ".hidden",
+        "format",
         "UPPER",
         "a/b",
         "a\\b",
@@ -556,7 +587,7 @@ fn sftp_catalog_refuses_symlink_and_directory_injection() {
     );
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["format"]);
+    assert!(names.is_empty());
 }
 
 #[test]
@@ -595,11 +626,11 @@ fn sftp_catalog_failed_publication_leaves_no_final_file() {
 
     // The final name was never exposed, and the marker is untouched.
     assert_eq!(catalog.catalog_read("alpha", 64).unwrap(), None);
-    let names = catalog.catalog_list().unwrap();
-    assert!(!names.iter().any(|name| name == "alpha"));
+    let directory = state_directory(root.path());
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
     assert_eq!(
-        catalog.catalog_read("format", 64).unwrap().as_deref(),
-        Some(DIRECTORY_MARKER)
+        fs::read(directory.join("format")).unwrap(),
+        DIRECTORY_MARKER
     );
 }
 
@@ -673,7 +704,7 @@ fn catalog_files_roundtrip_and_lease_lifetime_over_sftp() {
     assert_eq!(files.read("missing", 64).unwrap(), None);
     let mut names = files.list().unwrap();
     names.sort();
-    assert_eq!(names, ["alpha", "beta", "format"]);
+    assert_eq!(names, ["alpha", "beta"]);
 
     // The content root's own lease is a different file: one run can hold it
     // while the catalog lease is alive.

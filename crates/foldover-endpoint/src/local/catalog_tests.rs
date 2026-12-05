@@ -51,7 +51,7 @@ fn local_catalog_roundtrip_read_list_remove() {
 
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["alpha", "beta", "format"]);
+    assert_eq!(names, ["alpha", "beta"]);
 
     catalog.catalog_remove("alpha").unwrap();
     assert_eq!(catalog.catalog_read("alpha", 64).unwrap(), None);
@@ -59,7 +59,7 @@ fn local_catalog_roundtrip_read_list_remove() {
     catalog.catalog_remove("alpha").unwrap();
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["beta", "format"]);
+    assert_eq!(names, ["beta"]);
 }
 
 #[test]
@@ -117,6 +117,7 @@ fn local_catalog_read_is_bounded_and_rejects_invalid_names() {
     for name in [
         "",
         ".hidden",
+        "format",
         "UPPER",
         "a/b",
         "a\\b",
@@ -185,13 +186,14 @@ fn local_catalog_refuses_symlink_and_directory_injection() {
     // The listing keeps only regular catalog files.
     let mut names = catalog.catalog_list().unwrap();
     names.sort();
-    assert_eq!(names, ["format"]);
+    assert!(names.is_empty());
     assert_eq!(fs::read(&outside).unwrap(), b"secret");
 }
 
 #[test]
 fn local_catalog_refuses_parent_symlink() {
-    for link in [".foldover", ".foldover/state"] {
+    let pair_directory = format!(".foldover/state/{}", pair());
+    for link in [".foldover", ".foldover/state", &pair_directory] {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let target = root.path().join(link);
@@ -283,7 +285,7 @@ fn catalog_files_roundtrip_and_lease_lifetime() {
     assert_eq!(files.read("missing", 64).unwrap(), None);
     let mut names = files.list().unwrap();
     names.sort();
-    assert_eq!(names, ["alpha", "beta", "format"]);
+    assert_eq!(names, ["alpha", "beta"]);
     assert_eq!(
         files
             .read("alpha", CATALOG_FILE_LIMIT + 1)

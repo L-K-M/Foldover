@@ -26,7 +26,8 @@ impl Database {
             "SELECT EXISTS(SELECT 1 FROM target_catalog t WHERE t.generation>0 AND (
                 EXISTS(SELECT 1 FROM base_entry b WHERE b.pair_id=t.pair_id) OR
                 EXISTS(SELECT 1 FROM snapshot_entry s WHERE s.pair_id=t.pair_id) OR
-                EXISTS(SELECT 1 FROM run_journal j WHERE j.pair_id=t.pair_id)))",
+                EXISTS(SELECT 1 FROM run_journal j WHERE j.pair_id=t.pair_id) OR
+                EXISTS(SELECT 1 FROM journal_identity i WHERE i.pair_id=t.pair_id)))",
             [],
             |row| row.get(0),
         )?;

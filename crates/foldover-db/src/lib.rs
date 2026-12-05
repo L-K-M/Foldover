@@ -8,7 +8,8 @@ mod database;
 #[cfg(unix)]
 pub use database::{
     AutomationSettingRow, BaseBlob, BaseChange, BaseRow, Database, DeviceRow, Error, HistoryRow,
-    IdentityRow, JournalChange, JournalRow, MountRow, PairRow, PairValues, PauseRow, Purge,
-    ReadView, ReadViewError, ResolutionRow, RunMarker, ShareRow, SnapshotBlob, SnapshotData,
-    SnapshotRow, StateLocation, TargetCatalogRow, WatchCursorRow,
+    IdentityRow, InterruptedRow, JournalChange, JournalRow, JournalRun, MountRow, PairRow,
+    PairValues, PauseRow, Purge, ReadView, ReadViewError, ResolutionRow, RunEnd, RunMarker,
+    ShareRow, SkipRow, SnapshotBlob, SnapshotData, SnapshotRow, StateLocation, TargetCatalogRow,
+    TargetJournalEffect, WatchCursorRow,
 };

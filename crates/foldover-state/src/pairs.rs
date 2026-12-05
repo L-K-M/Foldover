@@ -9,8 +9,8 @@ use foldover_db::{
 use foldover_types::{
     BaselineEntry, DailySchedule, Durability, EndpointId, Filters, FolderRecords, InvalidPair,
     LocalRoot, MetadataPolicy, PairConfig, PairDraft, PairId, PairOptions, PairRoot, Propagation,
-    RemovalProtection, Resolution, ReviewPolicy, Schedule, ScheduleInterval, Side, SyncMode,
-    SyncPath, TimeOfDay, Weekdays,
+    RemoteStats, RemovalProtection, Resolution, ReviewPolicy, Schedule, ScheduleInterval, Side,
+    Skip, SyncMode, SyncPath, TimeOfDay, Weekdays,
 };
 
 use crate::BaseUpdate;
@@ -19,6 +19,7 @@ use crate::base::{VERSION_BYTES, decode, decode_entry, encode};
 mod cursor;
 mod device;
 mod history;
+mod interrupted;
 mod journal;
 mod mounts;
 mod pause;
@@ -29,7 +30,8 @@ mod target;
 pub use cursor::WatchCursor;
 pub use device::Device;
 pub use history::{HISTORY_LIMIT, HistoryEntry, HistoryOutcome, RunTrigger};
-pub use journal::{Journal, JournalAction, JournalEntry, JournalUpdate};
+pub use interrupted::{InterruptedRun, Resume, RunEnd, WritingRun};
+pub use journal::{Journal, JournalAction, JournalEntry, JournalUpdate, RunJournal};
 pub use mounts::MountSources;
 pub use pause::Pause;
 pub use settings::LowPowerSyncs;
@@ -55,6 +57,8 @@ const REVIEW_AUTOMATIC: &str = "automatic";
 const REVIEW_REQUIRED: &str = "required";
 const REMOVAL_ENABLED: &str = "enabled";
 const REMOVAL_DISABLED: &str = "disabled";
+const REMOTE_STATS_TARGETS: &str = "targets";
+const REMOTE_STATS_EVERYWHERE: &str = "everywhere";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -233,20 +237,10 @@ impl RecordedIdentities {
 
 impl PairStore {
     pub fn identities(&self, id: PairId) -> Result<RecordedIdentities, Error> {
-        let decode = |bytes: Option<Vec<u8>>| {
-            bytes
-                .map(|bytes| {
-                    bytes
-                        .try_into()
-                        .map(EndpointId::from_bytes)
-                        .map_err(|_| Error::InvalidStored("endpoint identity"))
-                })
-                .transpose()
-        };
         let row = self.database.identities(id.as_bytes())?;
         Ok(RecordedIdentities::new(
-            decode(row.left)?,
-            decode(row.right)?,
+            row.left.map(identity).transpose()?,
+            row.right.map(identity).transpose()?,
         ))
     }
 
@@ -266,6 +260,14 @@ impl PairStore {
             right.as_bytes(),
         )?)
     }
+}
+
+/// A stored endpoint identity.
+fn identity(bytes: Vec<u8>) -> Result<EndpointId, Error> {
+    bytes
+        .try_into()
+        .map(EndpointId::from_bytes)
+        .map_err(|_| Error::InvalidStored("endpoint identity"))
 }
 
 const KEEP_LEFT: &str = "left";
@@ -425,6 +427,40 @@ impl PairStore {
             .collect()
     }
 
+    /// Changes a person chose to leave alone in the pair's next run.
+    pub fn skips(&self, id: PairId) -> Result<BTreeMap<SyncPath, Skip>, Error> {
+        self.database
+            .skips(id.as_bytes())?
+            .into_iter()
+            .map(|row| {
+                let path =
+                    SyncPath::try_from(row.path).map_err(|_| Error::InvalidStored("skip path"))?;
+                let version = |bytes: Option<Vec<u8>>| bytes.as_deref().map(decode).transpose();
+                let skip = Skip::new(version(row.left_version)?, version(row.right_version)?);
+                Ok((path, skip))
+            })
+            .collect()
+    }
+
+    /// Leave `path` alone in the pair's next run while both sides still
+    /// hold `skip`'s versions.
+    pub fn record_skip(&mut self, id: PairId, path: &SyncPath, skip: Skip) -> Result<(), Error> {
+        let version = |version: Option<foldover_types::EntryVersion>| {
+            version.map(|version| encode(version).to_vec())
+        };
+        let row = foldover_db::SkipRow {
+            path: path.as_bytes().to_vec(),
+            left_version: version(skip.left()),
+            right_version: version(skip.right()),
+        };
+        Ok(self.database.record_skip(id.as_bytes(), &row)?)
+    }
+
+    /// A run executed: the pair's skips are spent.
+    pub fn spend_skips(&mut self, id: PairId) -> Result<(), Error> {
+        Ok(self.database.spend_skips(id.as_bytes())?)
+    }
+
     /// Store a conflict choice, only while the pair keeps `revision`.
     pub fn record_resolution(
         &mut self,
@@ -469,6 +505,8 @@ impl PairStore {
         revision: i64,
         updates: &[BaseUpdate],
         journal: foldover_db::JournalChange<'_>,
+        observed: &[(Side, SnapshotEntry)],
+        forgotten: &[(Side, SyncPath)],
     ) -> Result<(), Error> {
         let encoded: Vec<_> = updates
             .iter()
@@ -492,8 +530,30 @@ impl PairStore {
                 },
             })
             .collect();
-        self.database
-            .change_base(id.as_bytes(), revision, &changes, journal)?;
+        let observed: Vec<_> = observed
+            .iter()
+            .map(|(side, entry)| {
+                (
+                    side_name(*side),
+                    EncodedSnapshot {
+                        entry,
+                        version: encode(entry.version),
+                    },
+                )
+            })
+            .collect();
+        let forgotten: Vec<_> = forgotten
+            .iter()
+            .map(|(side, path)| (side_name(*side), path.as_bytes()))
+            .collect();
+        self.database.change_base_observed(
+            id.as_bytes(),
+            revision,
+            &changes,
+            journal,
+            &observed,
+            &forgotten,
+        )?;
         Ok(())
     }
 
@@ -702,6 +762,11 @@ fn values(draft: &PairDraft) -> PairValues {
             RemovalProtection::Disabled => REMOVAL_DISABLED,
         }
         .to_owned(),
+        remote_stats: match options.remote_stats() {
+            RemoteStats::Targets => REMOTE_STATS_TARGETS,
+            RemoteStats::Everywhere => REMOTE_STATS_EVERYWHERE,
+        }
+        .to_owned(),
     }
 }
 
@@ -811,6 +876,11 @@ fn from_row(row: PairRow) -> Result<PairConfig, Error> {
         REMOVAL_DISABLED => RemovalProtection::Disabled,
         _ => return Err(Error::InvalidStored("removal protection")),
     };
+    let remote_stats = match row.values.remote_stats.as_str() {
+        REMOTE_STATS_TARGETS => RemoteStats::Targets,
+        REMOTE_STATS_EVERYWHERE => RemoteStats::Everywhere,
+        _ => return Err(Error::InvalidStored("remote stats")),
+    };
     let draft = PairDraft::new(
         row.values.name,
         PairRoot::from_bytes(row.values.left_root)?,
@@ -825,7 +895,8 @@ fn from_row(row: PairRow) -> Result<PairConfig, Error> {
             .with_records(records)
             .with_bandwidth_limit(bandwidth_limit)?
             .with_review_policy(review_policy)
-            .with_removal_protection(removal_protection),
+            .with_removal_protection(removal_protection)
+            .with_remote_stats(remote_stats),
     );
     let revision = u64::try_from(row.revision).map_err(|_| Error::InvalidStored("revision"))?;
     Ok(PairConfig::from_stored(id, revision, draft)?)
@@ -837,6 +908,12 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The identities of the folders the tests' journaled runs wrote.
+    const FOLDERS: [EndpointId; 2] = [
+        EndpointId::from_bytes([1; 16]),
+        EndpointId::from_bytes([2; 16]),
+    ];
+
     pub(super) fn location() -> (tempfile::TempDir, StateLocation) {
         let directory = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
@@ -846,7 +923,7 @@ mod tests {
         (directory, location)
     }
 
-    fn draft(mode: SyncMode) -> PairDraft {
+    pub(super) fn draft(mode: SyncMode) -> PairDraft {
         PairDraft::new(
             "Photos".into(),
             LocalRoot::from_bytes(b"/left/\xff".to_vec()).unwrap(),
@@ -1009,6 +1086,7 @@ mod tests {
                 bandwidth_limit: None,
                 review_policy: REVIEW_AUTOMATIC.into(),
                 removal_protection: REMOVAL_ENABLED.into(),
+                remote_stats: REMOTE_STATS_TARGETS.into(),
             })
             .unwrap();
         drop(database);
@@ -1045,6 +1123,7 @@ mod tests {
                 bandwidth_limit: None,
                 review_policy: REVIEW_AUTOMATIC.into(),
                 removal_protection: REMOVAL_ENABLED.into(),
+                remote_stats: REMOTE_STATS_TARGETS.into(),
             })
             .unwrap();
         let id = PairId::from_bytes(row.id.try_into().unwrap()).unwrap();
@@ -1153,6 +1232,7 @@ mod tests {
             JournalUpdate::Record {
                 run: "2026-10-19T10-00-00.000Z",
                 entries: &[unsourced],
+                identities: FOLDERS,
             },
         );
         assert!(recorded.is_err());
@@ -1217,14 +1297,18 @@ mod tests {
                 JournalUpdate::Record {
                     run: "2026-10-19T10-00-00.000Z",
                     entries: &entries,
+                    identities: FOLDERS,
                 },
             )
             .unwrap();
         assert_eq!(
             store.journal(pair.id()).unwrap(),
             Some(Journal {
-                run: "2026-10-19T10-00-00.000Z".into(),
-                entries: entries.to_vec(),
+                runs: vec![RunJournal {
+                    run: "2026-10-19T10-00-00.000Z".into(),
+                    entries: entries.to_vec(),
+                    identities: Some(FOLDERS),
+                }],
             })
         );
         assert_eq!(store.base(pair.id()).unwrap()[&path(b"edited")], new);
@@ -1235,9 +1319,7 @@ mod tests {
                 pair.id(),
                 pair.revision(),
                 &[BaseUpdate::Record(path(b"edited"), old)],
-                JournalUpdate::Spend {
-                    run: "2026-10-19T10-00-00.000Z",
-                },
+                JournalUpdate::Spend,
             )
             .unwrap();
         assert_eq!(store.journal(pair.id()).unwrap(), None);
@@ -1252,6 +1334,7 @@ mod tests {
                 JournalUpdate::Record {
                     run: "2026-10-19T11-00-00.000Z",
                     entries: &entries[..1],
+                    identities: FOLDERS,
                 },
             )
             .unwrap();
@@ -1297,6 +1380,7 @@ mod tests {
                         JournalUpdate::Record {
                             run: "2026-10-20T10-00-00.000Z",
                             entries: &journal[start..start + batch.len()],
+                            identities: FOLDERS,
                         },
                     )
                     .unwrap();
@@ -1442,6 +1526,28 @@ mod tests {
                 .schedule(),
             daily
         );
+    }
+
+    #[test]
+    fn skips_round_trip_until_spent() {
+        use foldover_types::{Digest, EntryContent, EntryVersion};
+
+        let (_directory, location) = location();
+        let mut store = PairStore::open(&location).unwrap();
+        let pair = store.create(&draft(SyncMode::Sync)).unwrap();
+        let version = EntryVersion::new(
+            EntryContent::File(Digest::from_bytes([5; Digest::BYTE_LEN])),
+            Digest::from_bytes([6; Digest::BYTE_LEN]),
+        );
+        let path = SyncPath::try_from(b"draft.txt".as_slice()).unwrap();
+        let skip = Skip::new(Some(version), None);
+        store.record_skip(pair.id(), &path, skip).unwrap();
+        assert_eq!(
+            store.skips(pair.id()).unwrap(),
+            BTreeMap::from([(path, skip)])
+        );
+        store.spend_skips(pair.id()).unwrap();
+        assert!(store.skips(pair.id()).unwrap().is_empty());
     }
 
     #[test]
@@ -2079,6 +2185,61 @@ mod tests {
             records.visit_base(|_, _| ()),
             Err(Error::InvalidStored(_))
         ));
+    }
+
+    #[test]
+    fn remote_stats_round_trip_through_db_and_state() {
+        let (_directory, location) = location();
+        let mut store = PairStore::open(&location).unwrap();
+        for stats in [RemoteStats::Targets, RemoteStats::Everywhere] {
+            let d =
+                draft(SyncMode::Sync).with_options(PairOptions::default().with_remote_stats(stats));
+            let saved = store.create(&d).unwrap();
+            assert_eq!(saved.draft().options().remote_stats(), stats);
+        }
+        drop(store);
+        let store = PairStore::open(&location).unwrap();
+        let mut stored: Vec<_> = store
+            .pairs()
+            .unwrap()
+            .iter()
+            .map(|pair| pair.draft().options().remote_stats())
+            .collect();
+        stored.sort_by_key(|stats| *stats == RemoteStats::Everywhere);
+        assert_eq!(stored, [RemoteStats::Targets, RemoteStats::Everywhere]);
+
+        // Updates, direct or saved for the next run, keep the choice.
+        let mut store = store;
+        let pair = store.create(&draft(SyncMode::Sync)).unwrap();
+        let everywhere = draft(SyncMode::Sync)
+            .with_options(PairOptions::default().with_remote_stats(RemoteStats::Everywhere));
+        let updated = store
+            .update(pair.id(), pair.revision(), &everywhere)
+            .unwrap();
+        assert_eq!(
+            updated.draft().options().remote_stats(),
+            RemoteStats::Everywhere
+        );
+        let targets = draft(SyncMode::Sync);
+        store
+            .defer_update(pair.id(), updated.revision(), &targets)
+            .unwrap();
+        store.activate_update(pair.id()).unwrap();
+        let active = store.pair(pair.id()).unwrap().unwrap();
+        assert_eq!(
+            active.draft().options().remote_stats(),
+            RemoteStats::Targets
+        );
+        let deferred = store
+            .defer_update(pair.id(), active.revision(), &everywhere)
+            .unwrap();
+        store.activate_update(pair.id()).unwrap();
+        let active = store.pair(pair.id()).unwrap().unwrap();
+        assert_eq!(active.revision(), deferred.revision());
+        assert_eq!(
+            active.draft().options().remote_stats(),
+            RemoteStats::Everywhere
+        );
     }
 
     #[test]

@@ -5,8 +5,14 @@ use super::*;
 use crate::{Engine, StateLocation};
 use foldover_state::{BaseUpdate, JournalAction, JournalEntry};
 use foldover_types::{
-    BaselineEntry, Digest, EntryContent, EntryVersion, LocalRoot, PairDraft, PairId, SyncPath,
+    BaselineEntry, Digest, EndpointId, EntryContent, EntryVersion, LocalRoot, PairDraft, PairId,
+    SyncPath,
 };
+
+const FOLDERS: [EndpointId; 2] = [
+    EndpointId::from_bytes([5; 16]),
+    EndpointId::from_bytes([8; 16]),
+];
 
 struct Fixture {
     _state: tempfile::TempDir,
@@ -75,10 +81,15 @@ fn migrate(fixture: &mut Fixture) -> TargetRun {
         .decode(pending, &mut || ScanControl::Continue)
         .unwrap();
     target
-        .acknowledge(&mut |expected, next, spent| {
-            fixture
-                .engine
-                .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent)
+        .acknowledge(&mut |expected, next, spent, effect| {
+            fixture.engine.acknowledge_target_catalog(
+                fixture.pair,
+                1,
+                expected,
+                next,
+                spent,
+                effect,
+            )
         })
         .unwrap();
     target
@@ -93,14 +104,23 @@ fn migration_retains_base_and_undo_then_removes_local_bulk_rows() {
             fixture.pair,
             1,
             Commit::Base {
+                identities: FOLDERS,
+                observed: &[],
+                forgotten: &[],
                 run: "legacy-run",
                 updates: &[BaseUpdate::Record(path(b"file"), baseline())],
                 journal: &[journal(7)],
             },
         )
         .unwrap();
+    let expected = fixture.engine.journal(fixture.pair).unwrap().unwrap();
+    assert_eq!(expected.runs[0].identities, Some(FOLDERS));
     let target = migrate(&mut fixture);
-    assert_eq!(target.journal().unwrap().unwrap().entries, [journal(7)]);
+    assert_eq!(target.journal().unwrap().unwrap(), expected);
+    assert_eq!(
+        target.journal().unwrap().unwrap().runs[0].entries,
+        [journal(7)]
+    );
     while fixture
         .engine
         .purge_target_catalog_rows(fixture.pair, 1)
@@ -125,7 +145,124 @@ fn migration_retains_base_and_undo_then_removes_local_bulk_rows() {
         .visit_base(&reopened.store, &mut |p, b| rows.push((p, b)))
         .unwrap();
     assert_eq!(rows, [(path(b"file"), baseline())]);
-    assert_eq!(reopened.journal().unwrap().unwrap().entries, [journal(7)]);
+    assert_eq!(reopened.journal().unwrap().unwrap(), expected);
+}
+
+#[test]
+fn opening_a_preview_preserves_a_replacement_target() {
+    let mut fixture = fixture();
+    fixture
+        .engine
+        .commit_run(
+            fixture.pair,
+            1,
+            Commit::Identities {
+                left: FOLDERS[0],
+                right: FOLDERS[1],
+            },
+        )
+        .unwrap();
+    fixture.engine.begin_target_catalog(fixture.pair).unwrap();
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    let directory = fixture.target.path();
+    assert!(fs::read_dir(directory).unwrap().next().is_none());
+
+    let reject = || {
+        let result = TargetRun::open(&pending, &mut || ScanControl::Continue);
+        assert!(result.err().unwrap().to_string().contains("replaced"));
+    };
+    reject();
+    assert!(
+        fs::read_dir(directory).unwrap().next().is_none(),
+        "preview created files on an empty replacement disk"
+    );
+
+    let endpoint = foldover_endpoint::LocalEndpoint::open(directory).unwrap();
+    let other = endpoint
+        .ensure_identity(foldover_types::Durability::Standard)
+        .unwrap();
+    assert_ne!(other, FOLDERS[1]);
+    reject();
+    assert_eq!(endpoint.identity().unwrap(), Some(other));
+    assert!(
+        !directory.join(".foldover/state").exists(),
+        "preview initialized a catalog on another known disk"
+    );
+}
+
+#[test]
+fn a_published_catalog_requires_an_existing_identity_before_the_first_sync() {
+    let mut fixture = fixture();
+    drop(migrate(&mut fixture));
+    assert!(!fixture.engine.first_synced(fixture.pair).unwrap());
+    let directory = fixture.target.path();
+    fs::rename(directory, fixture._state.path().join("original-target")).unwrap();
+    fs::create_dir(directory).unwrap();
+
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    assert!(TargetRun::open(&pending, &mut || ScanControl::Continue).is_err());
+    assert!(
+        fs::read_dir(directory).unwrap().next().is_none(),
+        "opening an acknowledged catalog initialized a replacement disk"
+    );
+}
+
+#[test]
+fn catalog_binding_refuses_a_target_swapped_before_content_scan() {
+    let mut fixture = fixture();
+    let target = migrate(&mut fixture);
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    let inputs = target
+        .decode(pending, &mut || ScanControl::Continue)
+        .unwrap();
+    let directory = fixture.target.path();
+    fs::rename(directory, fixture._state.path().join("original-target")).unwrap();
+    fs::create_dir(directory).unwrap();
+    let endpoint = foldover_endpoint::LocalEndpoint::open(directory).unwrap();
+    let replacement = endpoint
+        .ensure_identity(foldover_types::Durability::Standard)
+        .unwrap();
+    assert_ne!(replacement, target.files().identity());
+
+    let prepared =
+        crate::PairRun::prepare(inputs, &mut || ScanControl::Continue, &crate::NoProgress);
+    assert!(matches!(
+        prepared,
+        Err(crate::RunError::IdentityChanged { side: Side::Right })
+    ));
+    assert!(!fixture.engine.first_synced(fixture.pair).unwrap());
+}
+
+#[test]
+fn catalog_binding_refuses_a_target_swapped_before_the_first_write() {
+    let mut fixture = fixture();
+    fs::write(fixture._source.path().join("file"), b"content").unwrap();
+    let target = migrate(&mut fixture);
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    let inputs = target
+        .decode(pending, &mut || ScanControl::Continue)
+        .unwrap();
+    let run =
+        crate::PairRun::prepare(inputs, &mut || ScanControl::Continue, &crate::NoProgress).unwrap();
+    fs::write(
+        fixture.target.path().join(".foldover/id"),
+        FOLDERS[1].to_string(),
+    )
+    .unwrap();
+
+    let result = run.execute(
+        crate::Approval::default(),
+        crate::RunContext::Interactive,
+        std::time::SystemTime::now(),
+        &mut |_, _| Ok(()),
+        &mut || ScanControl::Continue,
+        &crate::NoProgress,
+    );
+    assert!(matches!(
+        result,
+        Err(crate::RunError::IdentityChanged { side: Side::Right })
+    ));
+    assert!(!fixture.target.path().join("file").exists());
 }
 
 #[test]
@@ -134,11 +271,16 @@ fn published_checkpoint_without_local_ack_is_recovered_exactly_once() {
     let mut target = migrate(&mut fixture);
     let old = target.catalog.checkpoint.clone();
     let commit = || Commit::Base {
+        identities: FOLDERS,
+        observed: &[],
+        forgotten: &[],
         run: "run",
         updates: &[],
         journal: &[],
     };
-    let mut fail = |_: &Checkpoint, _: &Checkpoint, _: &[SyncPath]| Err(Error::StaleRevision);
+    let mut fail = |_: &Checkpoint, _: &Checkpoint, _: &[SyncPath], _: TargetJournalEffect| {
+        Err(Error::StaleRevision)
+    };
     assert!(target.commit(commit(), &mut fail).is_err());
     let published = target.catalog.checkpoint.clone();
     assert_eq!(published.generation, old.generation + 1);
@@ -153,10 +295,15 @@ fn published_checkpoint_without_local_ack_is_recovered_exactly_once() {
         .unwrap();
     assert_eq!(target.catalog.checkpoint, published);
     target
-        .acknowledge(&mut |expected, next, spent| {
-            fixture
-                .engine
-                .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent)
+        .acknowledge(&mut |expected, next, spent, effect| {
+            fixture.engine.acknowledge_target_catalog(
+                fixture.pair,
+                1,
+                expected,
+                next,
+                spent,
+                effect,
+            )
         })
         .unwrap();
 }
@@ -170,6 +317,9 @@ fn lost_acknowledged_manifest_and_block_fail_closed() {
             fixture.pair,
             1,
             Commit::Base {
+                identities: FOLDERS,
+                observed: &[],
+                forgotten: &[],
                 run: "run",
                 updates: &[BaseUpdate::Record(path(b"file"), baseline())],
                 journal: &[],
@@ -204,14 +354,17 @@ fn lost_acknowledged_manifest_and_block_fail_closed() {
 fn undo_batches_update_target_base_and_journal_atomically() {
     let mut fixture = fixture();
     let mut target = migrate(&mut fixture);
-    let mut ack = |expected: &_, next: &_, spent: &[_]| {
+    let mut ack = |expected: &_, next: &_, spent: &[_], effect| {
         fixture
             .engine
-            .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent)
+            .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent, effect)
     };
     target
         .commit(
             Commit::Base {
+                identities: FOLDERS,
+                observed: &[],
+                forgotten: &[],
                 run: "run",
                 updates: &[BaseUpdate::Record(path(b"file"), baseline())],
                 journal: &[journal(1), journal(2)],
@@ -228,11 +381,13 @@ fn undo_batches_update_target_base_and_journal_atomically() {
             &mut ack,
         )
         .unwrap();
-    assert_eq!(target.journal().unwrap().unwrap().entries, [journal(2)]);
+    assert_eq!(
+        target.journal().unwrap().unwrap().runs[0].entries,
+        [journal(2)]
+    );
     target
         .commit(
             Commit::Undone {
-                run: "run",
                 updates: &[BaseUpdate::Forget(path(b"file"))],
             },
             &mut ack,
@@ -275,14 +430,17 @@ fn config_reset_uses_new_epoch_and_does_not_adopt_old_target_state() {
 fn undo_can_finish_more_than_one_table_batch_of_refilled_folders() {
     let mut fixture = fixture();
     let mut target = migrate(&mut fixture);
-    let mut ack = |expected: &_, next: &_, spent: &[_]| {
+    let mut ack = |expected: &_, next: &_, spent: &[_], effect| {
         fixture
             .engine
-            .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent)
+            .acknowledge_target_catalog(fixture.pair, 1, expected, next, spent, effect)
     };
     target
         .commit(
             Commit::Base {
+                identities: FOLDERS,
+                observed: &[],
+                forgotten: &[],
                 run: "run",
                 updates: &[],
                 journal: &[journal(1)],
@@ -294,13 +452,7 @@ fn undo_can_finish_more_than_one_table_batch_of_refilled_folders() {
         .map(|i| BaseUpdate::Record(path(format!("folder-{i:05}").as_bytes()), baseline()))
         .collect();
     target
-        .commit(
-            Commit::Undone {
-                run: "run",
-                updates: &updates,
-            },
-            &mut ack,
-        )
+        .commit(Commit::Undone { updates: &updates }, &mut ack)
         .unwrap();
     assert!(target.journal().unwrap().is_none());
     let mut count = 0;
@@ -309,4 +461,304 @@ fn undo_can_finish_more_than_one_table_batch_of_refilled_folders() {
         .visit_base(&target.store, &mut |_, _| count += 1)
         .unwrap();
     assert_eq!(count, 5000);
+}
+
+/// A successor can reuse the same sequence numbers as its predecessor.
+fn batch<'a>(run: &'a str, entries: &'a [JournalEntry], identities: [EndpointId; 2]) -> Commit<'a> {
+    Commit::Base {
+        run,
+        identities,
+        journal: entries,
+        updates: &[],
+        observed: &[],
+        forgotten: &[],
+    }
+}
+
+fn admit(fixture: &mut Fixture, second: u64) {
+    fixture
+        .engine
+        .admit_run(
+            fixture.pair,
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(second),
+            crate::WritingRun::Manual,
+            1,
+            crate::Resume::Auto,
+        )
+        .unwrap();
+}
+
+#[test]
+fn migration_retains_all_continued_runs_and_their_folder_identities() {
+    let mut fixture = fixture();
+    admit(&mut fixture, 1);
+    fixture
+        .engine
+        .commit_run(fixture.pair, 1, batch("first", &[journal(0)], FOLDERS))
+        .unwrap();
+    fixture
+        .engine
+        .end_run(fixture.pair, crate::RunEnd::Kept)
+        .unwrap();
+    admit(&mut fixture, 2);
+    let changed = [FOLDERS[0], EndpointId::from_bytes([42; 16])];
+    fixture
+        .engine
+        .commit_run(fixture.pair, 1, batch("second", &[journal(0)], changed))
+        .unwrap();
+    let expected = fixture.engine.journal(fixture.pair).unwrap().unwrap();
+    assert_eq!(expected.runs.len(), 2);
+    assert_eq!(expected.runs[0].identities, Some(FOLDERS));
+    assert_eq!(expected.runs[1].identities, Some(changed));
+    let mut target = migrate(&mut fixture);
+    while fixture
+        .engine
+        .purge_target_catalog_rows(fixture.pair, 1)
+        .unwrap()
+        == crate::Purge::Pending
+    {}
+    assert_eq!(target.journal().unwrap().unwrap(), expected);
+    target
+        .commit(
+            Commit::Undid {
+                run: "second",
+                seqs: &[0],
+            },
+            &mut |old, new, spent, effect| {
+                fixture
+                    .engine
+                    .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        target.journal().unwrap().unwrap().runs,
+        [expected.runs[0].clone()]
+    );
+}
+
+#[test]
+fn recovery_of_a_written_checkpoint_keeps_the_interrupted_journal_for_its_successor() {
+    let mut fixture = fixture();
+    let mut target = migrate(&mut fixture);
+    admit(&mut fixture, 1);
+    assert!(
+        target
+            .commit(batch("first", &[journal(0)], FOLDERS), &mut |_, _, _, _| {
+                Err(Error::StaleRevision)
+            })
+            .is_err()
+    );
+    drop(target);
+    assert_eq!(fixture.engine.interrupted_at_start(true).unwrap().len(), 1);
+    let mut target = migrate(&mut fixture);
+    admit(&mut fixture, 2);
+    let continuation = fixture
+        .engine
+        .target_journal_continuation(fixture.pair)
+        .unwrap();
+    assert_eq!(continuation, JournalContinuation::Continue);
+    target.set_journal_continuation(continuation);
+    target
+        .commit(
+            batch("second", &[journal(0)], FOLDERS),
+            &mut |old, new, spent, effect| {
+                fixture
+                    .engine
+                    .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+            },
+        )
+        .unwrap();
+    let journal = target.journal().unwrap().unwrap();
+    assert_eq!(
+        journal
+            .runs
+            .iter()
+            .map(|r| r.run.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    fixture
+        .engine
+        .end_run(fixture.pair, crate::RunEnd::Spent)
+        .unwrap();
+    admit(&mut fixture, 3);
+    let continuation = fixture
+        .engine
+        .target_journal_continuation(fixture.pair)
+        .unwrap();
+    assert_eq!(continuation, JournalContinuation::Replace);
+    target.set_journal_continuation(continuation);
+    target
+        .commit(
+            batch("third", &journal.runs[0].entries, FOLDERS),
+            &mut |old, new, spent, effect| {
+                fixture
+                    .engine
+                    .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+            },
+        )
+        .unwrap();
+    let replaced = target.journal().unwrap().unwrap();
+    assert_eq!(replaced.runs.len(), 1);
+    assert_eq!(replaced.runs[0].run, "third");
+}
+
+#[test]
+fn post_write_observations_and_undo_invalidations_follow_the_target_checkpoint() {
+    let mut fixture = fixture();
+    let mut target = migrate(&mut fixture);
+    let row = |name: &[u8], fingerprint| SnapshotEntry {
+        path: path(name),
+        version: version(),
+        fingerprint: vec![fingerprint],
+    };
+    let mut ack = |old: &_, new: &_, spent: &[_], effect| {
+        fixture
+            .engine
+            .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+    };
+    target
+        .snapshot(Side::Right, [row(b"a", 0), row(b"b", 1)], &mut ack)
+        .unwrap();
+    target
+        .commit(
+            Commit::Base {
+                run: "first",
+                identities: FOLDERS,
+                updates: &[],
+                journal: &[journal(0)],
+                observed: &[(Side::Right, row(b"b", 2))],
+                forgotten: &[(Side::Right, path(b"a")), (Side::Right, path(b"b"))],
+            },
+            &mut ack,
+        )
+        .unwrap();
+    let snapshot = |target: &TargetRun| {
+        let mut entries = Vec::new();
+        target
+            .catalog
+            .visit_snapshot(&target.store, Side::Right, &mut |entry| entries.push(entry))
+            .unwrap();
+        entries
+    };
+    assert_eq!(snapshot(&target), [row(b"b", 2)]);
+    target
+        .commit(
+            Commit::Undoing {
+                updates: &[],
+                forgotten: &[(Side::Right, path(b"b"))],
+            },
+            &mut ack,
+        )
+        .unwrap();
+    drop(target);
+    let target = migrate(&mut fixture);
+    assert!(snapshot(&target).is_empty());
+}
+
+#[test]
+fn recovered_inputs_require_the_retained_undo_blocks() {
+    let mut fixture = fixture();
+    fixture
+        .engine
+        .commit_run(fixture.pair, 1, batch("prior", &[journal(0)], FOLDERS))
+        .unwrap();
+    let target = migrate(&mut fixture);
+    // Only the journal contains rows, so this is its unique data block.
+    let blocks = target.catalog.files();
+    assert_eq!(blocks.len(), 1);
+    let directory = fixture
+        .target
+        .path()
+        .join(".foldover/state")
+        .join(fixture.pair.to_string());
+    drop(target);
+    fs::remove_file(directory.join(&blocks[0])).unwrap();
+
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    let target = TargetRun::open(&pending, &mut || ScanControl::Continue)
+        .unwrap()
+        .unwrap();
+    assert!(
+        target
+            .decode(pending, &mut || ScanControl::Continue)
+            .is_err()
+    );
+    assert!(!target.verified.get());
+}
+
+#[test]
+fn recovered_inputs_exclude_choices_spent_by_an_unacknowledged_checkpoint() {
+    let mut fixture = fixture();
+    let file = path(b"file");
+    fs::write(fixture._source.path().join("file"), b"source").unwrap();
+    let preview = |inputs| {
+        crate::PairRun::prepare(inputs, &mut || ScanControl::Continue, &crate::NoProgress)
+            .unwrap()
+            .preview()
+    };
+    let original = preview(fixture.engine.run_inputs(fixture.pair).unwrap());
+    let row = &original.items()[0];
+    assert_eq!(row.path(), &file);
+    assert!(matches!(
+        row.action(),
+        crate::Action::Copy {
+            to: Side::Right,
+            ..
+        }
+    ));
+    let (left, right) = row.versions();
+    let choice = foldover_types::Resolution::new(Side::Right, left, right);
+    fixture
+        .engine
+        .record_resolution(fixture.pair, 1, &file, choice)
+        .unwrap();
+    let mut target = migrate(&mut fixture);
+    // The executor already published the batch spending this choice. Local
+    // acknowledgement failed and both files again match the earlier preview.
+    let result = target.commit(
+        Commit::Base {
+            run: "run",
+            identities: FOLDERS,
+            updates: &[BaseUpdate::Forget(file.clone())],
+            journal: &[],
+            observed: &[],
+            forgotten: &[],
+        },
+        &mut |_, _, _, _| Err(Error::StaleRevision),
+    );
+    assert!(result.is_err());
+    drop(target);
+    let read = |fixture: &Fixture| {
+        let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+        let target = TargetRun::open(&pending, &mut || ScanControl::Continue)
+            .unwrap()
+            .unwrap();
+        let inputs = target
+            .decode(pending, &mut || ScanControl::Continue)
+            .unwrap();
+        (target, preview(inputs))
+    };
+    let (mut target, recovered) = read(&fixture);
+    assert_eq!(recovered.items()[0].action(), row.action());
+    target
+        .acknowledge(&mut |old, new, spent, effect| {
+            fixture
+                .engine
+                .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+        })
+        .unwrap();
+    drop(target);
+
+    // A fresh choice made after acknowledgement is still authoritative.
+    fixture
+        .engine
+        .record_resolution(fixture.pair, 1, &file, choice)
+        .unwrap();
+    let (_target, chosen) = read(&fixture);
+    assert_eq!(
+        chosen.items()[0].action(),
+        crate::Action::Archive { on: Side::Left }
+    );
 }

@@ -4,7 +4,7 @@ use foldover_fs::{DirectoryScope, NodeKind, WriteError};
 use foldover_types::{Durability, PairId, SyncPath};
 
 use super::LocalEndpoint;
-use crate::catalog::{CATALOG_ENTRIES_LIMIT, DIRECTORY_MARKER, invalid, other};
+use crate::catalog::{CATALOG_ENTRIES_LIMIT, DIRECTORY_MARKER, MARKER_NAME, invalid, other};
 
 fn path(name: &str) -> io::Result<SyncPath> {
     crate::catalog::validate_name(name)?;
@@ -16,6 +16,7 @@ fn write_error(error: WriteError) -> io::Error {
         WriteError::Exists => {
             io::Error::new(io::ErrorKind::AlreadyExists, "Catalog file already exists")
         }
+        WriteError::Io(error) => error,
         error => other(error),
     }
 }
@@ -28,7 +29,7 @@ impl LocalEndpoint {
     ) -> io::Result<Self> {
         let directory =
             SyncPath::try_from(format!(".foldover/state/{pair}").as_bytes()).map_err(other)?;
-        let marker = SyncPath::try_from(format!(".foldover/state/{pair}/format").as_bytes())
+        let marker = SyncPath::try_from(format!(".foldover/state/{pair}/{MARKER_NAME}").as_bytes())
             .map_err(other)?;
         let format = match self.root.read_private_file(&marker, 64)? {
             Some(bytes) => Some(bytes),
@@ -79,12 +80,12 @@ impl LocalEndpoint {
             if entry.metadata().kind() != NodeKind::File {
                 continue;
             }
-            if names.len() >= CATALOG_ENTRIES_LIMIT {
-                return Err(invalid("Too many catalog files"));
-            }
             if let Ok(name) = std::str::from_utf8(entry.name())
                 && crate::catalog::validate_name(name).is_ok()
             {
+                if names.len() >= CATALOG_ENTRIES_LIMIT {
+                    return Err(invalid("Too many catalog files"));
+                }
                 names.push(name.to_owned());
             }
         }

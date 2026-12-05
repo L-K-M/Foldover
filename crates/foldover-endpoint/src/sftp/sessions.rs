@@ -82,22 +82,25 @@ impl Sessions {
             drop(pool);
             return Ok(self.lend(session));
         }
+        if pool.open >= pool.limit || (connect.is_none() && pool.open > 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "All SFTP catalog connections are in use",
+            ));
+        }
         let connect = connect.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 "The SFTP catalog connection closed",
             )
         })?;
-        if pool.open >= pool.limit {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "All SFTP catalog connections are in use",
-            ));
-        }
         pool.open += 1;
         drop(pool);
         match panic::catch_unwind(AssertUnwindSafe(|| connect())) {
-            Ok(Ok(session)) => Ok(self.lend(session)),
+            Ok(Ok(session)) => {
+                self.connected();
+                Ok(self.lend(session))
+            }
             Ok(Err(error)) => {
                 self.lock().open -= 1;
                 self.returned.notify_one();
@@ -157,15 +160,7 @@ impl Sessions {
                 drop(pool);
                 match panic::catch_unwind(AssertUnwindSafe(|| connect())) {
                     Ok(Ok(session)) => {
-                        let mut pool = self.lock();
-                        pool.refusals = 0;
-                        // Grow back one slot per success rather than
-                        // straight to wanted: a server that stays
-                        // capped costs one probe per RETRY below
-                        // wanted, not a burst of refusals on recovery.
-                        pool.limit = pool.limit.saturating_add(1).min(pool.wanted);
-                        drop(pool);
-                        self.returned.notify_one();
+                        self.connected();
                         return Some(self.lend(session));
                     }
                     // The server takes no more: share the ones it took.
@@ -198,6 +193,18 @@ impl Sessions {
                 self.wait(pool)
             };
         }
+    }
+
+    fn connected(&self) {
+        let mut pool = self.lock();
+        pool.refusals = 0;
+        // Grow back one slot per success rather than
+        // straight to wanted: a server that stays
+        // capped costs one probe per RETRY below
+        // wanted, not a burst of refusals on recovery.
+        pool.limit = pool.limit.saturating_add(1).min(pool.wanted);
+        drop(pool);
+        self.returned.notify_one();
     }
 
     fn lend(&self, session: Session) -> Borrowed<'_> {
@@ -282,6 +289,22 @@ mod tests {
 
     fn spawn(server: &Path) -> io::Result<Session> {
         Session::spawn(server, &[OsStr::new("-d"), OsStr::new("/")])
+    }
+
+    #[test]
+    fn catalog_borrow_distinguishes_a_busy_session_from_a_lost_one() {
+        let Some(server) = server() else {
+            eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
+            return;
+        };
+        // One session can be live even when no connector can fill the other slot.
+        let sessions = Sessions::new(spawn(&server).unwrap(), 2);
+        let held = sessions.borrow_once(None).unwrap();
+        assert!(
+            matches!(sessions.borrow_once(None), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(held);
+        assert!(sessions.borrow_once(None).unwrap().real_path(b"/").is_ok());
     }
 
     #[test]

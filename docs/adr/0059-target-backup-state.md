@@ -1,4 +1,4 @@
-# ADR 0055: Keep one-way backup state on its target
+# ADR 0059: Keep one-way backup state on its target
 
 Status: accepted
 
@@ -21,8 +21,8 @@ Backup and Mirror pairs with records enabled use the target's private
 until it has a symmetric ownership policy. The explicit Source Only records
 option remains an exception: it forbids Foldover metadata on a Backup target.
 
-The target format has four immutable tables: baseline, left and right scan
-caches, and the newest writing run's undo journal. Content-addressed blocks
+The target stores immutable tables for the baseline, the two scan caches,
+and the journal of each run in the current undo chain. Content-addressed blocks
 are at most 1 MiB and carry a BLAKE3 digest, byte length and row count in their
 table descriptors. Entries are length-delimited byte keys and values, with
 an explicit tombstone. Paths retain their original bytes. A block reader
@@ -39,9 +39,10 @@ is needed, and no per-file persistent cache is kept on the source Mac.
 
 ## Publication and recovery
 
-A checkpoint binds all four table roots, pair and target identities, a
-migration epoch, generation, predecessor digest, journal run name and spent
-conflict choices. Its filename includes its epoch, generation and checksum.
+A checkpoint binds the table roots, pair and target identities, migration
+epoch, generation, and predecessor digest. For each journal it stores the
+run name and any recorded endpoint identities. It also records spent conflict
+choices and whether the run wrote entries or spent the journal. Its filename includes its epoch, generation and checksum.
 Table roots are bounded to 8 MiB each; a whole checkpoint is bounded to
 16 MiB. The target directory is protected by a separate heartbeat lease,
 using the existing takeover and fencing protocol. Ordinary content-root
@@ -61,15 +62,17 @@ paged directory listings. Both Macs must be updated; older peers refuse the
 connection before a catalog operation starts.
 
 After exact checkpoint readback and another lease and identity check, the
-agent commits its generation and digest locally. Spending conflict choices
-shares that local transaction. Base and undo changes share the target
+agent commits its generation, digest, spent conflict choices, and journal
+effect in one local transaction. Base and undo changes share the target
 checkpoint. A lost rename response is accepted only after exact readback.
 An ambiguous publication stops further commits in that session.
 
 On restart, the acknowledged checkpoint must still exist and match its
 checksum. Exactly one successor can be recovered if it names that checkpoint
 as its predecessor; this covers a crash between target publication and local
-acknowledgement. An older, missing, conflicting or unexpectedly advanced
+acknowledgement. Recovery applies that journal effect before admitting
+the next writing run, so its undo chain includes the recovered writes.
+An older, missing, conflicting or unexpectedly advanced
 catalog stops the run. There is no automatic fallback to an empty local
 database. This also detects acknowledged data lost by a server after a crash.
 
@@ -80,7 +83,7 @@ untouched. Cleanup failures are retried by later jobs.
 
 ## Migration and local disk space
 
-Schema 31 adds a small target routing marker and raises the minimum reader
+Schema 35 adds a small target routing marker and raises the minimum reader
 version. Older agents must not interpret removed local rows as an empty
 baseline. An epoch is reserved locally before target writes. Changes to
 roots, metadata policy, mode or record placement invalidate both the old
@@ -114,7 +117,8 @@ recreating local per-file state.
 
 Regression coverage checks merge tables against a reference map, tombstones,
 multiple blocks, malformed input, missing and corrupt objects, failed writes,
-migration of baseline and undo records, interrupted acknowledgement, epoch
+migration of schema 34 journal chains and endpoint identities, recovery of a
+published write before a resumed run, post-write cache invalidation, epoch
 changes and reclamation of the local database and upgrade backup. Endpoint
 tests cover bounded private files, publication and lease isolation. Service
 tests exercise the normal preview, sync and undo routes.

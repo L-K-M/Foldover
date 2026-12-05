@@ -68,12 +68,12 @@ impl Database {
             .checked_add(1)
             .ok_or(Error::InvalidState("Pair revision overflow"))?;
         transaction.execute(
-            &format!("INSERT OR REPLACE INTO pending_pair ({PAIR_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)"),
+            &format!("INSERT OR REPLACE INTO pending_pair ({PAIR_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"),
             params![id, next_revision, values.name, values.left_root, values.right_root, values.mode,
                 values.modification_times, values.extended_attributes, values.permissions, values.durability,
                 values.schedule, values.schedule_minutes, values.filters, values.size_limit, values.age_limit,
                 values.canary, values.schedule_time, values.schedule_days, values.records, values.bandwidth_limit,
-                values.review_policy, values.removal_protection],
+                values.review_policy, values.removal_protection, values.remote_stats],
         )?;
         let row = transaction.query_row(
             &format!("SELECT {PAIR_COLUMNS} FROM pending_pair WHERE id=?1"),
@@ -142,13 +142,16 @@ pub(super) fn apply_update(
     // these metadata categories; changing either invalidates them. So do
     // a changed mode or records, which reroute what the target must hold.
     // The target catalog marker is reset with them, so the next job
-    // imports a fresh baseline under a new epoch. Name, schedule and the
-    // other display-only edits keep the marker and the caches.
+    // imports a fresh baseline under a new epoch. That baseline invalidates
+    // the interrupted chain and skips. Name and schedule edits preserve both.
     for table in [
         "base_entry",
         "resolution",
         "snapshot_entry",
         "run_journal",
+        "journal_identity",
+        "interrupted_run",
+        "pending_skip",
         "target_catalog",
     ] {
         transaction.execute(
@@ -172,7 +175,7 @@ pub(super) fn apply_update(
             // with the source: a folder without records has an identity
             // only this agent knows. SET expressions read the row as it
             // was, so `records=?19` and `mode=?6` hold only when unchanged.
-            "UPDATE pair SET revision=?23,name=?3,left_root=?4,right_root=?5,mode=?6,modification_times=?7,extended_attributes=?8,permissions=?9,durability=?10,schedule=?11,schedule_minutes=?12,filters=?13,size_limit=?14,age_limit=?15,canary=?16,schedule_time=?17,schedule_days=?18,records=?19,bandwidth_limit=?20,review_policy=?21,removal_protection=?22,left_identity=CASE WHEN left_root=?4 AND records=?19 AND (records='both' OR mode=?6) THEN left_identity END,right_identity=CASE WHEN right_root=?5 AND records=?19 AND (records='both' OR mode=?6) THEN right_identity END,left_mount=CASE WHEN left_root=?4 THEN left_mount END,right_mount=CASE WHEN right_root=?5 THEN right_mount END WHERE id=?1 AND revision=?2",
+            "UPDATE pair SET revision=?23,remote_stats=?24,name=?3,left_root=?4,right_root=?5,mode=?6,modification_times=?7,extended_attributes=?8,permissions=?9,durability=?10,schedule=?11,schedule_minutes=?12,filters=?13,size_limit=?14,age_limit=?15,canary=?16,schedule_time=?17,schedule_days=?18,records=?19,bandwidth_limit=?20,review_policy=?21,removal_protection=?22,left_identity=CASE WHEN left_root=?4 AND records=?19 AND (records='both' OR mode=?6) THEN left_identity END,right_identity=CASE WHEN right_root=?5 AND records=?19 AND (records='both' OR mode=?6) THEN right_identity END,left_mount=CASE WHEN left_root=?4 THEN left_mount END,right_mount=CASE WHEN right_root=?5 THEN right_mount END WHERE id=?1 AND revision=?2",
             params![
                 id,
                 revision,
@@ -196,7 +199,8 @@ pub(super) fn apply_update(
                 values.bandwidth_limit,
                 values.review_policy,
                 values.removal_protection,
-                next_revision
+                next_revision,
+                values.remote_stats
             ],
         )?;
     if changed == 0 {
@@ -212,7 +216,7 @@ pub(super) fn apply_update(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{location, values};
+    use super::super::tests::{FOLDERS, location, values};
     use super::*;
 
     fn put<'a>(path: &'a [u8], version: &'a [u8]) -> BaseChange<'a> {
@@ -254,6 +258,7 @@ mod tests {
                         base: None,
                         source: None,
                     }],
+                    identities: FOLDERS,
                 },
             )
             .unwrap();
@@ -274,7 +279,7 @@ mod tests {
             .unwrap();
         assert_eq!(database.base_rows(&original.id).unwrap().len(), 1);
         assert_eq!(
-            database.journal(&original.id).unwrap().unwrap().0,
+            database.journal(&original.id).unwrap().pop().unwrap().run,
             "old-run"
         );
         assert_eq!(database.snapshot(&original.id, "left").unwrap().len(), 1);
@@ -288,7 +293,7 @@ mod tests {
             2
         );
         assert_eq!(database.base_rows(&original.id).unwrap().len(), 1);
-        assert!(database.journal(&original.id).unwrap().is_some());
+        assert!(!database.journal(&original.id).unwrap().is_empty());
         assert_eq!(database.snapshot(&original.id, "left").unwrap().len(), 1);
         assert_eq!(
             database.identities(&original.id).unwrap().left,
@@ -406,6 +411,7 @@ mod tests {
                             base: None,
                             source: None,
                         }],
+                        identities: FOLDERS,
                     },
                 )
                 .unwrap();
@@ -437,7 +443,7 @@ mod tests {
             database.activate_pair_update(&original.id).unwrap();
             assert!(database.base_rows(&original.id).unwrap().is_empty());
             assert!(database.snapshot(&original.id, "right").unwrap().is_empty());
-            assert!(database.journal(&original.id).unwrap().is_none());
+            assert!(database.journal(&original.id).unwrap().is_empty());
             assert!(database.resolutions(&original.id).unwrap().is_empty());
         }
     }
@@ -454,6 +460,7 @@ mod tests {
                 &[put(b"base", b"1")],
                 JournalChange::Record {
                     run: "old-run",
+                    identities: FOLDERS,
                     rows: &[JournalRow {
                         seq: 0,
                         path: b"base".to_vec(),
@@ -513,7 +520,7 @@ mod tests {
         assert_eq!(database.active_pair(&pair.id).unwrap().unwrap().revision, 2);
         assert_eq!(database.base_rows(&pair.id).unwrap().len(), 1);
         assert_eq!(database.snapshot(&pair.id, "left").unwrap().len(), 1);
-        assert_eq!(database.journal(&pair.id).unwrap().unwrap().1.len(), 1);
+        assert_eq!(database.journal(&pair.id).unwrap()[0].rows.len(), 1);
         assert_eq!(database.resolutions(&pair.id).unwrap().len(), 1);
 
         // So does a schedule-only direct edit.
@@ -527,7 +534,7 @@ mod tests {
         );
         assert_eq!(database.base_rows(&pair.id).unwrap().len(), 1);
         assert_eq!(database.snapshot(&pair.id, "left").unwrap().len(), 1);
-        assert_eq!(database.journal(&pair.id).unwrap().unwrap().1.len(), 1);
+        assert_eq!(database.journal(&pair.id).unwrap()[0].rows.len(), 1);
         assert_eq!(database.resolutions(&pair.id).unwrap().len(), 1);
 
         // Changing a metadata policy resets the marker and invalidates every
@@ -538,7 +545,7 @@ mod tests {
         assert_eq!(database.target_catalog(&pair.id).unwrap(), None);
         assert!(database.base_rows(&pair.id).unwrap().is_empty());
         assert!(database.snapshot(&pair.id, "left").unwrap().is_empty());
-        assert!(database.journal(&pair.id).unwrap().is_none());
+        assert!(database.journal(&pair.id).unwrap().is_empty());
         assert!(database.resolutions(&pair.id).unwrap().is_empty());
 
         // A new migration begins at generation zero under the new epoch,
@@ -684,9 +691,9 @@ mod tests {
         database
             .change_base(&pair.id, 1, &[put(b"kept", b"v")], JournalChange::None)
             .unwrap();
-        // V27 to V31 added tables and one column. Removing them and
+        // V27 to V35 added tables and two columns. Removing them and
         // restoring V26's metadata recreates a V26 state.
-        database.connection.execute_batch("ALTER TABLE automation_setting DROP COLUMN automatic_effort; DROP TABLE pair_pause; DROP TABLE pair_removal; DROP TABLE pending_pair; DROP TABLE target_catalog; UPDATE state_meta SET minimum_reader=26; PRAGMA user_version=26;").unwrap();
+        database.connection.execute_batch("DROP TABLE target_catalog; DROP TABLE journal_identity; ALTER TABLE pair DROP COLUMN remote_stats; DROP TABLE pending_skip; DROP TABLE interrupted_run; ALTER TABLE automation_setting DROP COLUMN automatic_effort; DROP TABLE pair_pause; DROP TABLE pair_removal; DROP TABLE pending_pair; UPDATE state_meta SET minimum_reader=26; PRAGMA user_version=26;").unwrap();
         drop(database);
 
         let mut database = Database::open(&location).unwrap();
@@ -706,6 +713,6 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(floor, 31);
+        assert_eq!(floor, 35);
     }
 }

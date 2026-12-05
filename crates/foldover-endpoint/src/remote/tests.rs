@@ -1635,9 +1635,7 @@ fn a_peer_catalog_round_trips_through_its_private_directory() {
 
     // The listing carries the names; removal makes them absent.
     let listed = catalog.catalog_list().unwrap();
-    assert!(listed.contains(&"checkpoint-1".to_owned()));
-    assert!(listed.contains(&"empty".to_owned()));
-    assert!(!listed.contains(&"absent".to_owned()));
+    assert_eq!(listed, ["checkpoint-1", "empty"]);
     catalog.catalog_remove("checkpoint-1").unwrap();
     assert_eq!(
         catalog

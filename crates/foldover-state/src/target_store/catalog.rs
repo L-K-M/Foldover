@@ -2,16 +2,20 @@
 //! Immutable blocks may arrive in any order; only a complete checkpoint
 //! makes them authoritative. Checksums detect corruption, not malicious edits.
 
+use std::collections::BTreeMap;
 use std::io;
 
 use foldover_types::{BaselineEntry, EndpointId, PairId, Side, SyncPath};
 
 use super::{BlobStore, Entry, TableRoot};
 use crate::base::{VERSION_BYTES, decode, decode_entry, encode};
-use crate::{BaseUpdate, Journal, JournalAction, JournalEntry, JournalUpdate, SnapshotEntry};
+use crate::{
+    BaseUpdate, Journal, JournalAction, JournalEntry, JournalUpdate, RunJournal, SnapshotEntry,
+    TargetJournalEffect,
+};
 
 pub const CHECKPOINT_LIMIT: usize = 16 * 1024 * 1024;
-const MAGIC: &[u8] = b"foldover-target-state\0\x01";
+const MAGIC: &[u8] = b"foldover-target-state\0\x02";
 const TEXT_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +53,22 @@ impl Checkpoint {
     }
 }
 
+/// How the admitted job relates to the journal of a previous writing run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JournalContinuation {
+    #[default]
+    Replace,
+    Continue,
+}
+
+/// Each run keeps its own sequence space and the identities of the folders
+/// it wrote. Runs imported from older agents may have no recorded identities.
+#[derive(Clone, Debug)]
+pub(crate) struct JournalTable {
+    pub(crate) identities: Option<[EndpointId; 2]>,
+    pub(crate) entries: TableRoot,
+}
+
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub pair: PairId,
@@ -58,8 +78,8 @@ pub struct Catalog {
     pub description: String,
     pub base: TableRoot,
     pub snapshots: [TableRoot; 2],
-    pub journal: TableRoot,
-    pub run: Option<String>,
+    pub(crate) journals: BTreeMap<String, JournalTable>,
+    pub journal_effect: TargetJournalEffect,
     pub spent: Vec<SyncPath>,
 }
 
@@ -78,8 +98,8 @@ impl Catalog {
             description,
             base: TableRoot::default(),
             snapshots: [TableRoot::default(), TableRoot::default()],
-            journal: TableRoot::default(),
-            run: None,
+            journals: BTreeMap::new(),
+            journal_effect: TargetJournalEffect::None,
             spent: Vec::new(),
         }
     }
@@ -107,11 +127,11 @@ impl Catalog {
         out.extend(self.checkpoint.generation.to_le_bytes());
         out.extend(self.previous);
         put(&mut out, self.description.as_bytes(), TEXT_LIMIT)?;
-        put(
-            &mut out,
-            self.run.as_deref().unwrap_or_default().as_bytes(),
-            TEXT_LIMIT,
-        )?;
+        out.push(match self.journal_effect {
+            TargetJournalEffect::None => 0,
+            TargetJournalEffect::Wrote => 1,
+            TargetJournalEffect::Spent => 2,
+        });
         if self.spent.len() > 4096 {
             return Err(invalid("Too many spent conflict choices"));
         }
@@ -119,13 +139,22 @@ impl Catalog {
         for path in &self.spent {
             put(&mut out, path.as_bytes(), TEXT_LIMIT)?;
         }
-        for table in [
-            &self.base,
-            &self.snapshots[0],
-            &self.snapshots[1],
-            &self.journal,
-        ] {
+        for table in [&self.base, &self.snapshots[0], &self.snapshots[1]] {
             put(&mut out, &table.to_bytes()?, CHECKPOINT_LIMIT)?;
+        }
+        out.extend(
+            u32::try_from(self.journals.len())
+                .map_err(other)?
+                .to_le_bytes(),
+        );
+        for (run, table) in &self.journals {
+            put(&mut out, run.as_bytes(), TEXT_LIMIT)?;
+            out.push(u8::from(table.identities.is_some()));
+            if let Some([left, right]) = table.identities {
+                out.extend(left.as_bytes());
+                out.extend(right.as_bytes());
+            }
+            put(&mut out, &table.entries.to_bytes()?, CHECKPOINT_LIMIT)?;
         }
         if out.len() > CHECKPOINT_LIMIT {
             return Err(invalid("Target checkpoint is too large"));
@@ -150,7 +179,12 @@ impl Catalog {
         }
         let previous = input.array()?;
         let description = input.text()?;
-        let run = input.text()?;
+        let journal_effect = match input.take(1)?[0] {
+            0 => TargetJournalEffect::None,
+            1 => TargetJournalEffect::Wrote,
+            2 => TargetJournalEffect::Spent,
+            _ => return Err(invalid("Invalid target journal effect")),
+        };
         let count = u32::from_le_bytes(input.array()?) as usize;
         if count > 4096 {
             return Err(invalid("Too many spent conflict choices"));
@@ -162,7 +196,30 @@ impl Catalog {
         let mut table = || TableRoot::from_bytes(input.bytes(CHECKPOINT_LIMIT)?);
         let base = table()?;
         let snapshots = [table()?, table()?];
-        let journal = table()?;
+        let run_count = u32::from_le_bytes(input.array()?);
+        let mut journals = BTreeMap::new();
+        for _ in 0..run_count {
+            let name = input.text()?;
+            if name.is_empty() || journals.contains_key(&name) {
+                return Err(invalid("Invalid target journal run"));
+            }
+            let identities = match input.take(1)?[0] {
+                0 => None,
+                1 => Some([
+                    EndpointId::from_bytes(input.array()?),
+                    EndpointId::from_bytes(input.array()?),
+                ]),
+                _ => return Err(invalid("Invalid target journal folder identities")),
+            };
+            let entries = TableRoot::from_bytes(input.bytes(CHECKPOINT_LIMIT)?)?;
+            journals.insert(
+                name,
+                JournalTable {
+                    identities,
+                    entries,
+                },
+            );
+        }
         input.end()?;
         Ok(Self {
             pair,
@@ -172,8 +229,8 @@ impl Catalog {
             description,
             base,
             snapshots,
-            journal,
-            run: (!run.is_empty()).then_some(run),
+            journals,
+            journal_effect,
             spent,
         })
     }
@@ -215,18 +272,22 @@ impl Catalog {
     }
 
     pub fn read_journal(&self, store: &dyn BlobStore) -> io::Result<Option<Journal>> {
-        let Some(run) = &self.run else {
-            return Ok(None);
-        };
-        let mut entries = Vec::new();
-        self.journal.visit(store, &mut |key, value| {
-            entries.push(decode_journal(key, value)?);
-            Ok(())
-        })?;
-        Ok((!entries.is_empty()).then(|| Journal {
-            run: run.clone(),
-            entries,
-        }))
+        let mut runs = Vec::new();
+        for (name, table) in &self.journals {
+            let mut entries = Vec::new();
+            table.entries.visit(store, &mut |key, value| {
+                entries.push(decode_journal(key, value)?);
+                Ok(())
+            })?;
+            if !entries.is_empty() {
+                runs.push(RunJournal {
+                    run: name.clone(),
+                    identities: table.identities,
+                    entries,
+                });
+            }
+        }
+        Ok((!runs.is_empty()).then_some(Journal { runs }))
     }
 
     /// Updating a clone preserves the old committed roots if any write fails.
@@ -235,6 +296,9 @@ impl Catalog {
         store: &dyn BlobStore,
         updates: &[BaseUpdate],
         journal: JournalUpdate<'_>,
+        continuation: JournalContinuation,
+        observed: &[(Side, SnapshotEntry)],
+        forgotten: &[(Side, SyncPath)],
     ) -> io::Result<Self> {
         let mut next = self.clone();
         next.spent = updates.iter().map(|update| update.path().clone()).collect();
@@ -250,28 +314,60 @@ impl Catalog {
                 }),
             )?;
         }
+        for side in [Side::Left, Side::Right] {
+            // SQLite applies invalidations before observations in the same batch.
+            let remove = forgotten
+                .iter()
+                .filter(|(s, _)| *s == side)
+                .map(|(_, path)| Entry {
+                    key: path.as_bytes().to_vec(),
+                    value: None,
+                });
+            let insert = observed
+                .iter()
+                .filter(|(s, _)| *s == side)
+                .map(|(_, row)| snapshot_entry(row));
+            next.snapshots[index(side)] =
+                self.snapshots[index(side)].update(store, remove.chain(insert))?;
+        }
+        next.journal_effect = TargetJournalEffect::None;
         match journal {
             JournalUpdate::None | JournalUpdate::Hold => {}
-            JournalUpdate::Record { run, entries } if !entries.is_empty() => {
+            JournalUpdate::Record {
+                run,
+                entries,
+                identities,
+            } if !entries.is_empty() => {
                 if run.is_empty() || run.len() > TEXT_LIMIT {
                     return Err(invalid("Invalid target journal run"));
                 }
-                if next.run.as_deref() != Some(run) {
-                    next.journal = TableRoot::default();
+                if continuation == JournalContinuation::Replace {
+                    next.journals.retain(|name, _| name == run);
                 }
-                next.run = Some(run.to_owned());
+                let table = next
+                    .journals
+                    .entry(run.to_owned())
+                    .or_insert_with(|| JournalTable {
+                        identities: Some(identities),
+                        entries: TableRoot::default(),
+                    });
+                if table.identities != Some(identities) {
+                    return Err(invalid("Target journal folder identities changed"));
+                }
                 let rows = entries
                     .iter()
                     .map(journal_entry)
                     .collect::<io::Result<Vec<_>>>()?;
-                next.journal = next.journal.update(store, rows)?;
+                table.entries = table.entries.update(store, rows)?;
+                next.journal_effect = TargetJournalEffect::Wrote;
             }
             JournalUpdate::Record { .. } => {}
             JournalUpdate::Undid { run, seqs } => {
-                if next.run.as_deref() != Some(run) {
-                    return Err(invalid("Target undo journal changed"));
-                }
-                next.journal = next.journal.update(
+                let table = next
+                    .journals
+                    .get_mut(run)
+                    .ok_or_else(|| invalid("Target undo journal changed"))?;
+                table.entries = table.entries.update(
                     store,
                     seqs.iter().map(|seq| Entry {
                         key: seq.to_be_bytes().to_vec(),
@@ -279,12 +375,9 @@ impl Catalog {
                     }),
                 )?;
             }
-            JournalUpdate::Spend { run } => {
-                if next.run.as_deref() != Some(run) {
-                    return Err(invalid("Target undo journal changed"));
-                }
-                next.run = None;
-                next.journal = TableRoot::default();
+            JournalUpdate::Spend => {
+                next.journals.clear();
+                next.journal_effect = TargetJournalEffect::Spent;
             }
         }
         Ok(next)
@@ -298,6 +391,7 @@ impl Catalog {
     ) -> io::Result<Self> {
         let mut next = self.clone();
         next.spent.clear();
+        next.journal_effect = TargetJournalEffect::None;
         next.snapshots[index(side)] = TableRoot::from_sorted(
             store,
             entries.into_iter().map(|entry| Ok(snapshot_entry(&entry))),
@@ -306,15 +400,17 @@ impl Catalog {
     }
 
     pub fn files(&self) -> Vec<String> {
-        [
-            &self.base,
-            &self.snapshots[0],
-            &self.snapshots[1],
-            &self.journal,
-        ]
-        .into_iter()
-        .flat_map(TableRoot::files)
-        .collect()
+        self.tables().flat_map(TableRoot::files).collect()
+    }
+
+    pub fn tables(&self) -> impl Iterator<Item = &TableRoot> {
+        [&self.base, &self.snapshots[0], &self.snapshots[1]]
+            .into_iter()
+            .chain(self.journal_tables())
+    }
+
+    pub fn journal_tables(&self) -> impl Iterator<Item = &TableRoot> {
+        self.journals.values().map(|journal| &journal.entries)
     }
 }
 
@@ -431,7 +527,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 fn put(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> io::Result<()> {
-    if bytes.len() > limit {
+    if bytes.len() > limit || out.len().saturating_add(4 + bytes.len()) > CHECKPOINT_LIMIT {
         return Err(invalid("Target catalog field exceeds limit"));
     }
     out.extend((bytes.len() as u32).to_le_bytes());

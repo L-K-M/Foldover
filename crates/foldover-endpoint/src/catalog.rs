@@ -11,6 +11,7 @@ use crate::{Endpoint, LeaseHolder, LeaseTiming};
 
 pub const CATALOG_FILE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const CATALOG_ENTRIES_LIMIT: usize = 250_000;
+pub(crate) const MARKER_NAME: &str = "format";
 pub(crate) const DIRECTORY_MARKER: &[u8] = b"Foldover target catalog 1\n";
 
 pub struct CatalogFiles {
@@ -150,6 +151,7 @@ pub(crate) fn validate_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 128
         || name.starts_with('.')
+        || name == MARKER_NAME
         || !name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')

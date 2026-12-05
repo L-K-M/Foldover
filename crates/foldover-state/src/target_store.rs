@@ -3,7 +3,7 @@
 
 pub(crate) mod catalog;
 mod table;
-pub use catalog::{CHECKPOINT_LIMIT, Catalog, Checkpoint};
+pub use catalog::{CHECKPOINT_LIMIT, Catalog, Checkpoint, JournalContinuation};
 pub use table::{Entry, TableRoot};
 
 /// A private catalog directory. Implementations fence writes with its lease,

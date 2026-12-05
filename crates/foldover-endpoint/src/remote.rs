@@ -81,6 +81,19 @@ fn report_steps(
     *adopted = (*adopted).max(now);
 }
 
+/// Empty files have an end frame and no data frames. Each chunk must
+/// advance the transfer without exceeding either the frame or file budget.
+fn append_catalog_chunk(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> io::Result<()> {
+    if chunk.is_empty() || chunk.len() > CATALOG_CHUNK {
+        return Err(invalid("Invalid catalog chunk length"));
+    }
+    if chunk.len() > limit.saturating_sub(bytes.len()) {
+        return Err(invalid("Catalog file exceeds its limit"));
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// Report changes in a folder a paired Mac shares until the handle drops.
 /// Changes while the request was broken are unknown, so the first report
 /// after a break counts as a change.
@@ -310,10 +323,10 @@ impl PeerEndpoint {
             names: self.names,
             catalog: Some(CatalogScope { pair }),
         };
-        let op = scoped.catalog_call(CatalogOp::Open {
+        let mut exchange = scoped.ask_catalog(CatalogOp::Open {
             durability: pair_durability(durability),
         })?;
-        match scoped.reply(op).map_err(scan_io)? {
+        match catalog_reply(exchange.reply())? {
             PeerReply::Done => Ok(scoped),
             _ => Err(scan_io(unexpected())),
         }
@@ -322,16 +335,13 @@ impl PeerEndpoint {
     /// Read one catalog file, at most `limit` bytes. The file's bytes
     /// travel as data frames, not a JSON array.
     pub(crate) fn catalog_read(&self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
-        self.catalog_scope()?;
         if limit > CATALOG_FILE_LIMIT {
             return Err(invalid("Catalog read exceeds its limit"));
         }
-        let mut exchange = self
-            .ask_catalog(CatalogOp::Read {
-                name: name.to_owned(),
-                limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            })
-            .map_err(scan_io)?;
+        let mut exchange = self.ask_catalog(CatalogOp::Read {
+            name: name.to_owned(),
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        })?;
         match catalog_reply(exchange.reply())? {
             PeerReply::CatalogRead { found: false } => Ok(None),
             PeerReply::CatalogRead { found: true } => {
@@ -339,13 +349,13 @@ impl PeerEndpoint {
                 loop {
                     match exchange.next().map_err(link_io)? {
                         Incoming::Data(chunk) => {
-                            if chunk.len() > limit.saturating_sub(bytes.len()) {
-                                return Err(invalid("Catalog file exceeds its limit"));
-                            }
-                            bytes.extend_from_slice(&chunk);
+                            append_catalog_chunk(&mut bytes, &chunk, limit)?;
                         }
                         Incoming::End => break,
-                        Incoming::Reply(_) => return Err(scan_io(unexpected())),
+                        Incoming::Reply(reply) => {
+                            catalog_reply(Ok(reply))?;
+                            return Err(scan_io(unexpected()));
+                        }
                     }
                 }
                 match catalog_reply(exchange.reply())? {
@@ -365,16 +375,13 @@ impl PeerEndpoint {
         bytes: &[u8],
         durability: Durability,
     ) -> io::Result<()> {
-        self.catalog_scope()?;
         if bytes.len() > CATALOG_FILE_LIMIT {
             return Err(invalid("Catalog file exceeds its limit"));
         }
-        let mut exchange = self
-            .ask_catalog(CatalogOp::Write {
-                name: name.to_owned(),
-                durability: pair_durability(durability),
-            })
-            .map_err(scan_io)?;
+        let mut exchange = self.ask_catalog(CatalogOp::Write {
+            name: name.to_owned(),
+            durability: pair_durability(durability),
+        })?;
         for chunk in bytes.chunks(CATALOG_CHUNK) {
             exchange.send_data(chunk).map_err(link_io)?;
         }
@@ -392,8 +399,7 @@ impl PeerEndpoint {
     /// List the catalog's file names. The other Mac pages them, so a
     /// catalog of the 250,000-file limit never overflows one frame.
     pub(crate) fn catalog_list(&self) -> io::Result<Vec<String>> {
-        self.catalog_scope()?;
-        let mut exchange = self.ask_catalog(CatalogOp::List).map_err(scan_io)?;
+        let mut exchange = self.ask_catalog(CatalogOp::List)?;
         let mut names = Vec::new();
         loop {
             match catalog_reply(exchange.reply())? {
@@ -409,6 +415,10 @@ impl PeerEndpoint {
                     }
                     names.extend(page);
                     if !more {
+                        names.sort_unstable();
+                        if names.windows(2).any(|pair| pair[0] == pair[1]) {
+                            return Err(invalid("Duplicate catalog filename"));
+                        }
                         return Ok(names);
                     }
                 }
@@ -419,12 +429,9 @@ impl PeerEndpoint {
 
     /// Remove one catalog file; nothing to do if it is absent.
     pub(crate) fn catalog_remove(&self, name: &str) -> io::Result<()> {
-        self.catalog_scope()?;
-        let mut exchange = self
-            .ask_catalog(CatalogOp::Remove {
-                name: name.to_owned(),
-            })
-            .map_err(scan_io)?;
+        let mut exchange = self.ask_catalog(CatalogOp::Remove {
+            name: name.to_owned(),
+        })?;
         match catalog_reply(exchange.reply())? {
             PeerReply::Done => Ok(()),
             _ => Err(scan_io(unexpected())),
@@ -842,11 +849,8 @@ impl PeerEndpoint {
         })
     }
 
-    fn ask_catalog(&self, op: CatalogOp) -> Result<Exchange, ScanError> {
-        let op = self
-            .catalog_call(op)
-            .map_err(|error| ScanError::Peer(error.to_string()))?;
-        self.ask(op)
+    fn ask_catalog(&self, op: CatalogOp) -> io::Result<Exchange> {
+        self.ask(self.catalog_call(op)?).map_err(scan_io)
     }
 
     /// A lease operation. On a catalog endpoint it rides on a catalog

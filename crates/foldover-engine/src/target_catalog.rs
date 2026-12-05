@@ -11,7 +11,7 @@ use foldover_state::target_store::{BlobStore, CHECKPOINT_LIMIT, Catalog, Checkpo
 use foldover_state::{Journal, JournalUpdate, SnapshotEntry};
 use foldover_types::{FolderRecords, PairConfig, PairRoot, ScanControl, Side, SyncMode, SyncPath};
 
-use crate::{Commit, Error, PendingRunInputs, RunInputs};
+use crate::{Commit, Error, JournalContinuation, PendingRunInputs, RunInputs, TargetJournalEffect};
 
 pub(crate) fn target_side(pair: &PairConfig) -> Option<Side> {
     if pair.draft().options().records() == FolderRecords::SourceOnly {
@@ -64,11 +64,21 @@ pub struct TargetRun {
     catalog: Catalog,
     acknowledged: Checkpoint,
     previous: Option<Catalog>,
+    continuation: JournalContinuation,
     uncertain: bool,
     verified: Cell<bool>,
 }
 
 impl TargetRun {
+    pub fn uses_target_catalog(pair: &PairConfig) -> bool {
+        target_side(pair).is_some()
+    }
+
+    /// Set after recovering the previous checkpoint and admitting this writing run.
+    pub fn set_journal_continuation(&mut self, continuation: JournalContinuation) {
+        self.continuation = continuation;
+    }
+
     /// Open or migrate one pair. No local data is discarded by this operation.
     pub fn open(
         pending: &PendingRunInputs,
@@ -86,6 +96,21 @@ impl TargetRun {
             Side::Right => pair.draft().right(),
         };
         let endpoint = Arc::new(Endpoint::open(root, pending.reach())?);
+        // Opening the catalog creates private files. A previously identified
+        // target must prove itself before even a preview can create those.
+        let replaced = || {
+            io::Error::other("The backup target has been replaced; its catalog was not migrated")
+        };
+        let recorded = pending.identities().side(side);
+        let expected = if recorded.is_some() || checkpoint.generation > 0 {
+            let present = endpoint.identity()?.ok_or_else(replaced)?;
+            if recorded.is_some_and(|id| id != present) {
+                return Err(replaced().into());
+            }
+            Some(present)
+        } else {
+            None
+        };
         let files = Arc::new(CatalogFiles::open(
             endpoint,
             pair.id(),
@@ -96,15 +121,8 @@ impl TargetRun {
             pair.draft().options().durability(),
             control,
         )?);
-        if pending
-            .identities()
-            .side(side)
-            .is_some_and(|id| id != files.identity())
-        {
-            return Err(io::Error::other(
-                "The backup target has been replaced; its catalog was not migrated",
-            )
-            .into());
+        if expected.is_some_and(|id| id != files.identity()) {
+            return Err(replaced().into());
         }
         let store = Store(files);
         let mut candidates: Vec<_> = store
@@ -202,6 +220,7 @@ impl TargetRun {
             catalog,
             acknowledged: checkpoint.clone(),
             previous,
+            continuation: JournalContinuation::Replace,
             uncertain: false,
             verified: Cell::new(false),
         }))
@@ -233,7 +252,12 @@ impl TargetRun {
 
     pub fn acknowledge(
         &mut self,
-        ack: &mut impl FnMut(&Checkpoint, &Checkpoint, &[SyncPath]) -> Result<(), Error>,
+        ack: &mut impl FnMut(
+            &Checkpoint,
+            &Checkpoint,
+            &[SyncPath],
+            TargetJournalEffect,
+        ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if self.catalog.checkpoint != self.acknowledged {
             self.store.0.fence()?;
@@ -241,6 +265,7 @@ impl TargetRun {
                 &self.acknowledged,
                 &self.catalog.checkpoint,
                 &self.catalog.spent,
+                self.catalog.journal_effect,
             )?;
             self.acknowledged = self.catalog.checkpoint.clone();
         }
@@ -251,7 +276,12 @@ impl TargetRun {
         &mut self,
         side: Side,
         entries: impl IntoIterator<Item = SnapshotEntry>,
-        ack: &mut impl FnMut(&Checkpoint, &Checkpoint, &[SyncPath]) -> Result<(), Error>,
+        ack: &mut impl FnMut(
+            &Checkpoint,
+            &Checkpoint,
+            &[SyncPath],
+            TargetJournalEffect,
+        ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let next = self.catalog.replace_snapshot(&self.store, side, entries)?;
         self.save(next, ack)
@@ -262,20 +292,31 @@ impl TargetRun {
     pub fn commit(
         &mut self,
         commit: Commit<'_>,
-        ack: &mut impl FnMut(&Checkpoint, &Checkpoint, &[SyncPath]) -> Result<(), Error>,
+        ack: &mut impl FnMut(
+            &Checkpoint,
+            &Checkpoint,
+            &[SyncPath],
+            TargetJournalEffect,
+        ) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        if let Commit::Undone { run, updates } = &commit
+        if let Commit::Undone { updates } = &commit
             && updates.len() > crate::run::COMMIT_BATCH
         {
             // The undo executor gathers refilled directories until the end.
             // Persist them in bounded checkpoints before spending the journal;
             // an interruption leaves that journal available for another undo.
             for batch in updates.chunks(crate::run::COMMIT_BATCH) {
-                self.commit(Commit::Undoing { updates: batch }, ack)?;
+                self.commit(
+                    Commit::Undoing {
+                        updates: batch,
+                        forgotten: &[],
+                    },
+                    ack,
+                )?;
             }
-            return self.commit(Commit::Undone { run, updates: &[] }, ack);
+            return self.commit(Commit::Undone { updates: &[] }, ack);
         }
-        let (updates, journal) = match commit {
+        let (updates, journal, observed, forgotten) = match commit {
             Commit::Identities { .. } => {
                 return Err(
                     io::Error::other("Endpoint identities must be recorded locally").into(),
@@ -285,25 +326,50 @@ impl TargetRun {
                 run,
                 updates,
                 journal,
+                identities,
+                observed,
+                forgotten,
             } => (
                 updates,
                 JournalUpdate::Record {
                     run,
                     entries: journal,
+                    identities,
                 },
+                observed,
+                forgotten,
             ),
-            Commit::Undoing { updates } => (updates, JournalUpdate::Hold),
-            Commit::Undid { run, seqs } => (&[][..], JournalUpdate::Undid { run, seqs }),
-            Commit::Undone { run, updates } => (updates, JournalUpdate::Spend { run }),
+            Commit::Undoing { updates, forgotten } => {
+                (updates, JournalUpdate::Hold, &[][..], forgotten)
+            }
+            Commit::Undid { run, seqs } => (
+                &[][..],
+                JournalUpdate::Undid { run, seqs },
+                &[][..],
+                &[][..],
+            ),
+            Commit::Undone { updates } => (updates, JournalUpdate::Spend, &[][..], &[][..]),
         };
-        let next = self.catalog.change(&self.store, updates, journal)?;
+        let next = self.catalog.change(
+            &self.store,
+            updates,
+            journal,
+            self.continuation,
+            observed,
+            forgotten,
+        )?;
         self.save(next, ack)
     }
 
     fn save(
         &mut self,
         next: Catalog,
-        ack: &mut impl FnMut(&Checkpoint, &Checkpoint, &[SyncPath]) -> Result<(), Error>,
+        ack: &mut impl FnMut(
+            &Checkpoint,
+            &Checkpoint,
+            &[SyncPath],
+            TargetJournalEffect,
+        ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // A failed acknowledgement must stop the job. Never publish a second
         // unacknowledged successor, even if the executor retries a final batch.
@@ -390,12 +456,7 @@ fn publish(store: &Store, catalog: &Catalog, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn validate_tables(store: &dyn BlobStore, catalog: &Catalog) -> io::Result<()> {
-    for table in [
-        &catalog.base,
-        &catalog.snapshots[0],
-        &catalog.snapshots[1],
-        &catalog.journal,
-    ] {
+    for table in catalog.tables() {
         table.visit(store, &mut |_, _| Ok(()))?;
     }
     Ok(())

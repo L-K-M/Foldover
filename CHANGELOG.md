@@ -15,6 +15,13 @@ All notable changes to this project are documented here. The format follows
   reclaims the emptied local database and replaces large upgrade backups with
   a compact recovery copy. Two-way pairs and the explicit option to keep no
   Foldover records on a Backup target continue to use local state.
+- Undo reverts a pair's first sync that stopped before it finished, for
+  example because you cancelled it. It refused with "This pair has no
+  sync to undo: its newest sync changed nothing or was undone", although
+  that sync had copied files. Each sync now records which folders it
+  wrote, so Undo still refuses another disk mounted in their place. A
+  first sync that stopped under an earlier version cannot be undone, and
+  Undo now says so (schema v34, ADR 0029).
 - Enabled menu-bar actions use full-contrast text and icons instead of
   looking disabled. Unavailable sync actions remain dimmed.
 - Database upgrades keep one completed recovery backup instead of leaving a
@@ -59,9 +66,32 @@ All notable changes to this project are documented here. The format follows
   response".
 - A Mac advertising pairing on port 0 is ignored instead of being listed
   as open for pairing.
+- A copy to an SFTP server that stops because the connection broke off
+  is reported as a failed write. It used to say the source changed since
+  the preview.
 
 ### Changed
 
+- A large file copied from this Mac to an SFTP server continues where
+  it stopped if the sync is cancelled, the Mac restarts or the agent
+  stops, instead of starting over. Foldover keeps the part the server
+  confirmed in the server folder's `.foldover/partial` and sends only
+  the rest, as long as the file on this Mac has not been written since
+  (ADR 0058).
+- A Backup or Mirror to an SFTP server no longer reads every file in the
+  target on every sync. A file there that has not changed size, time,
+  permissions or owner, and was last changed more than an hour before
+  Foldover last read it, is taken as unchanged; each is still read again
+  about once a week. Sources, two-way folders and targets whose records
+  stay with the source are read in full as before, unless you turn on
+  Skip unchanged SFTP files in every folder in the pair editor, or pass
+  `--remote-stats everywhere` (local protocol 25, schema v33, ADR 0057).
+- The sync after one that copied files into a folder on this Mac, or
+  into a Backup or Mirror on an SFTP server, no longer reads those files
+  again to check them: the sync that writes a file records it as it
+  landed. This spares the second sync of a large
+  new backup, and a sync continuing one the agent stopped during, from
+  rereading everything already copied (ADR 0056).
 - Automatic syncs run gently by default: on this Mac's own disks they use
   at most one processor core, instead of keeping several busy for minutes
   and setting off macOS's CPU warning for foldoverd. They run one at a time
@@ -76,6 +106,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A sync that stops because the background agent stopped, for example at a
+  restart, now shows as interrupted instead of the pair reading Ready, and
+  continues by itself as soon as nothing holds it, without waiting for its
+  next scheduled time or for you. A sync you started continues as yours:
+  it still stops to ask before removing more than 50 items and 1% of a
+  folder, or whenever the pair requires review, and it waits for you if
+  you changed the pair's settings meanwhile. Choose Don't Resume in the
+  sidebar's menu, or run `foldover sync ID --cancel`, to decline it;
+  previewing or undoing the pair also keeps it from continuing by
+  itself. Undo after the continued sync reverts both parts, not only the
+  one after the restart. Where the agent was killed during the sync, by
+  a crash, a power loss or a restart, Undo leaves the last items that
+  sync wrote, up to about 256, which nothing had recorded yet. "Skip in
+  the next run" choices now survive a restart. A sync that keeps
+  crashing the agent stops continuing by itself after two attempts, and
+  its pair's schedule waits with it until you sync, preview or dismiss
+  the pair (local protocol 24, schema v32, ADR 0055).
 - Pause Pair and Resume Pair, in the sidebar's menu and the Pair menu, and
   `foldover pairs pause|resume ID`: a paused pair's automatic syncs wait
   until you resume it, while Sync Now still works.
