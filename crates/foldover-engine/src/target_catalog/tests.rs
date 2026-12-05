@@ -308,6 +308,133 @@ fn published_checkpoint_without_local_ack_is_recovered_exactly_once() {
         .unwrap();
 }
 
+fn check_retention_after_manifest_loss(damage: impl FnOnce(&std::path::Path)) {
+    let mut fixture = fixture();
+    let mut target = migrate(&mut fixture);
+    let directory = fixture
+        .target
+        .path()
+        .join(".foldover/state")
+        .join(fixture.pair.to_string());
+    let snapshot = |target: &mut TargetRun, fixture: &mut Fixture, name: &[u8]| {
+        let entry = SnapshotEntry {
+            path: path(name),
+            version: version(),
+            fingerprint: vec![1],
+        };
+        target
+            .snapshot(Side::Right, [entry], &mut |old, new, spent, effect| {
+                fixture
+                    .engine
+                    .acknowledge_target_catalog(fixture.pair, 1, old, new, spent, effect)
+            })
+            .unwrap();
+    };
+    snapshot(&mut target, &mut fixture, b"previous");
+    let previous = directory.join(target.catalog.checkpoint.filename());
+    let previous_block = directory.join(&target.catalog.files()[0]);
+    snapshot(&mut target, &mut fixture, b"current");
+    let current = directory.join(target.catalog.checkpoint.filename());
+    let current_block = directory.join(&target.catalog.files()[0]);
+    drop(target);
+    damage(&previous);
+
+    // Opening and reading the current catalog needs no predecessor. Its lost
+    // references make every unrecognized dependency unsafe to collect for now.
+    let mut target = migrate(&mut fixture);
+    let mut paths = Vec::new();
+    target
+        .catalog
+        .visit_snapshot(&target.store, Side::Right, &mut |row| paths.push(row.path))
+        .unwrap();
+    assert_eq!(paths, [path(b"current")]);
+    target.collect().unwrap();
+    assert!(previous_block.exists());
+
+    // The healthy current catalog becomes the next generation's predecessor.
+    snapshot(&mut target, &mut fixture, b"next");
+    target.collect().unwrap();
+    assert!(current.exists() && current_block.exists());
+    assert!(
+        directory
+            .join(target.catalog.checkpoint.filename())
+            .exists()
+    );
+    assert!(!previous_block.exists());
+}
+
+#[test]
+fn a_corrupt_retention_only_manifest_delays_cleanup_until_the_catalog_advances() {
+    check_retention_after_manifest_loss(|manifest| fs::write(manifest, b"damaged").unwrap());
+}
+
+#[test]
+fn a_missing_retention_only_manifest_delays_cleanup_until_the_catalog_advances() {
+    check_retention_after_manifest_loss(|manifest| fs::remove_file(manifest).unwrap());
+}
+
+#[test]
+fn an_oversized_retention_only_manifest_delays_cleanup_until_the_catalog_advances() {
+    check_retention_after_manifest_loss(|manifest| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(manifest)
+            .unwrap()
+            .set_len(CHECKPOINT_LIMIT as u64 + 1)
+            .unwrap();
+    });
+}
+
+#[test]
+fn retention_only_manifest_reads_propagate_ordinary_io_errors() {
+    struct Denied;
+    impl BlobStore for Denied {
+        fn read(&self, _: &str, _: usize) -> io::Result<Option<Vec<u8>>> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+        fn write_new(&self, _: &str, _: &[u8]) -> io::Result<()> {
+            unreachable!("reading the predecessor cannot write")
+        }
+    }
+    let position = Checkpoint {
+        epoch: [1; 16],
+        generation: 1,
+        digest: [3; 32],
+    };
+    assert_eq!(
+        retained_predecessor(&Denied, position).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn damaged_current_or_recoverable_successor_remains_an_error() {
+    let mut fixture = fixture();
+    let mut target = migrate(&mut fixture);
+    let directory = fixture
+        .target
+        .path()
+        .join(".foldover/state")
+        .join(fixture.pair.to_string());
+    let current = directory.join(target.catalog.checkpoint.filename());
+    assert!(
+        target
+            .commit(batch("new", &[journal(0)], FOLDERS), &mut |_, _, _, _| Err(
+                Error::StaleRevision
+            ))
+            .is_err()
+    );
+    let successor = directory.join(target.catalog.checkpoint.filename());
+    drop(target);
+    let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+    let successor_bytes = fs::read(&successor).unwrap();
+    fs::write(&successor, b"corrupt successor").unwrap();
+    assert!(TargetRun::open(&pending, &mut || ScanControl::Continue).is_err());
+    fs::write(successor, successor_bytes).unwrap();
+    fs::write(current, b"corrupt current").unwrap();
+    assert!(TargetRun::open(&pending, &mut || ScanControl::Continue).is_err());
+}
+
 #[test]
 fn lost_acknowledged_manifest_and_block_fail_closed() {
     let mut fixture = fixture();

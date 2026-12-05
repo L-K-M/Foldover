@@ -78,8 +78,10 @@ database. This also detects acknowledged data lost by a server after a crash.
 
 After a verified job, garbage collection retains the current and previous
 checkpoints and their blocks. It removes only recognized obsolete checkpoint,
-block and staging filenames, under the catalog lease. Foreign files are
-untouched. Cleanup failures are retried by later jobs.
+block and staging filenames under the catalog lease. If the retention-only
+predecessor is missing or corrupt, the job can use the verified current
+checkpoint. Collection waits until a new acknowledgement establishes a
+readable predecessor. Foreign files are untouched. Later jobs retry cleanup.
 
 ## Migration and local disk space
 

@@ -211,9 +211,7 @@ impl TargetRun {
                 generation: catalog.checkpoint.generation - 1,
                 digest: catalog.previous,
             };
-            if let Some(bytes) = store.read(&position.filename(), CHECKPOINT_LIMIT)? {
-                previous = Some(Catalog::decode(position, &bytes)?);
-            }
+            previous = retained_predecessor(&store, position)?;
         }
         Ok(Some(Self {
             store,
@@ -394,6 +392,12 @@ impl TargetRun {
         if !self.verified.get() || self.uncertain || self.catalog.checkpoint != self.acknowledged {
             return Ok(());
         }
+        // An unreadable predecessor may be the only reference to blocks the
+        // retention policy still protects. A successful save replaces it with
+        // the current, verified catalog and makes collection safe again.
+        if self.catalog.checkpoint.generation > 1 && self.previous.is_none() {
+            return Ok(());
+        }
         self.store.0.fence()?;
         let mut keep: BTreeSet<String> = self.catalog.files().into_iter().collect();
         keep.insert(self.catalog.checkpoint.filename());
@@ -427,6 +431,33 @@ impl Drop for TargetRun {
     fn drop(&mut self) {
         if let Err(error) = self.collect() {
             eprintln!("foldoverd: target catalog cleanup will retry: {error}");
+        }
+    }
+}
+
+/// Only the retention copy is optional. The current checkpoint and a successor
+/// awaiting acknowledgement always go through the strict loader below.
+fn retained_predecessor(
+    store: &dyn BlobStore,
+    position: Checkpoint,
+) -> io::Result<Option<Catalog>> {
+    let name = position.filename();
+    let decoded = match store.read(&name, CHECKPOINT_LIMIT) {
+        Ok(Some(bytes)) => Catalog::decode(position, &bytes),
+        Ok(None) => return Ok(None),
+        // The endpoint can reject a malformed or oversized file before its
+        // bytes reach the decoder. Transport, permission and lease errors
+        // still stop the open.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
+        Err(error) => return Err(error),
+    };
+    match decoded {
+        Ok(previous) => Ok(Some(previous)),
+        Err(error) => {
+            eprintln!(
+                "foldoverd: target catalog cleanup is deferred: invalid predecessor {name}: {error}"
+            );
+            Ok(None)
         }
     }
 }
