@@ -5,11 +5,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::time::SystemTime;
 
 use foldover_fs::{NativeMetadata, PARTIAL_MIN_BYTES, Resume};
 use foldover_net::sftp::{Attributes, FileKind, Session};
 use foldover_proto::peer::IncomingKind;
-use foldover_types::{EntryContent, EntryKind, EntryVersion, ScanControl, SyncPath};
+use foldover_types::{Digest, EntryContent, EntryKind, EntryVersion, ScanControl, SyncPath};
 
 use super::{DEFAULT_DIRECTORY, DEFAULT_FILE, PERMISSION_BITS, SftpEndpoint, write_error};
 use crate::local::{Archiving, Carried};
@@ -61,10 +62,12 @@ impl Source<'_> {
         }
     }
 
-    /// Push the file's data from byte `from`; a failure carries the
-    /// endpoint's error out through `error`, since the sink only speaks
-    /// `io::Error`. Another Mac was asked for that offset when the
-    /// source was opened.
+    /// Push the file's data from byte `from`; a failure of the source
+    /// carries the endpoint's error out through `error`, since the sink
+    /// only speaks `io::Error`. A failure of the sink is the
+    /// destination's and comes back as it was, with `error` left empty:
+    /// the source's reader would report it as its own. Another Mac was
+    /// asked for that offset when the source was opened.
     fn push(
         &self,
         path: &SyncPath,
@@ -73,7 +76,7 @@ impl Source<'_> {
         control: &mut dyn FnMut() -> ScanControl,
         sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
         error: &RefCell<Option<ApplyError>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Digest>> {
         // PLAN.md §4.9: the pair's bandwidth limit paces the data as it
         // goes. The wait asks the control too, so a cancel is not held
         // up; the reader asks it between chunks, never during a wait.
@@ -81,6 +84,9 @@ impl Source<'_> {
         // A cancel during a wait reaches the source as a failed write, so
         // it is noted here to come out as the cancel it is.
         let cancelled = Cell::new(false);
+        // What the destination failed a chunk with, kept here while the
+        // source's reader unwinds with a stand-in.
+        let refused = RefCell::new(None);
         let mut checked = || {
             let state = (*control.borrow_mut())();
             if state == ScanControl::Cancel {
@@ -96,22 +102,33 @@ impl Source<'_> {
                 cancelled.set(true);
                 return Err(io::Error::other("cancelled"));
             }
-            sink(chunk)
+            sink(chunk).map_err(|error| {
+                let kind = error.kind();
+                *refused.borrow_mut() = Some(error);
+                io::Error::from(kind)
+            })
         };
         let (control, sink) = (&mut checked, &mut paced);
         let pushed = match self {
-            Self::Local(endpoint, entry) => {
-                endpoint.read_entry_from(entry, from, control, &mut |chunk| sink(chunk))
-            }
+            // A local source reads the whole file, the skipped part too.
+            Self::Local(endpoint, entry) => endpoint
+                .read_entry_from(entry, from, control, &mut |chunk| sink(chunk))
+                .map(Some),
             Self::Sftp(endpoint, attributes) => endpoint
                 .read_file_from(path, attributes, from, control, sink)
+                .map(|()| None)
                 .map_err(|source| match source {
                     ScanError::Changed(_) => ApplyError::SourceChanged(path.clone()),
                     source => ApplyError::Scan(source),
                 }),
-            Self::Peer(source) => source.push(path, control, sink),
+            Self::Peer(source) => source.push(path, control, sink).map(|()| None),
         };
         pushed.map_err(|failure| {
+            if !cancelled.get()
+                && let Some(destination) = refused.take()
+            {
+                return destination;
+            }
             *error.borrow_mut() = Some(match cancelled.get() {
                 true => ApplyError::Scan(ScanError::Cancelled),
                 false => failure,
@@ -123,6 +140,32 @@ impl Source<'_> {
 
 /// Make `to`'s `path` hold `from`'s entry and return the version stored.
 pub(crate) fn copy(
+    to: &Endpoint,
+    from: &Endpoint,
+    path: &SyncPath,
+    planned: &ObservedEntry,
+    current: Expected<'_>,
+    run: &RunScope,
+    control: &mut impl FnMut() -> ScanControl,
+) -> Result<EntryVersion, ApplyError> {
+    copy_at(
+        SystemTime::now(),
+        to,
+        from,
+        path,
+        planned,
+        current,
+        run,
+        control,
+    )
+}
+
+/// `copy` begun at `began`, the time its source's timestamps are judged
+/// by. A test passes a later one, since nothing it does makes a change
+/// time old.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn copy_at(
+    began: SystemTime,
     to: &Endpoint,
     from: &Endpoint,
     path: &SyncPath,
@@ -189,7 +232,9 @@ pub(crate) fn copy(
                         &mut destination_control,
                         |sink| {
                             let mut source_control = || (*control.borrow_mut())();
-                            source.push(path, kept, run, &mut source_control, sink, &failure)
+                            source
+                                .push(path, kept, run, &mut source_control, sink, &failure)
+                                .map(|_| ())
                         },
                     );
                     received.map_err(|error| failure.into_inner().unwrap_or(error))
@@ -204,6 +249,23 @@ pub(crate) fn copy(
                 EntryKind::Symlink => Some(source.link_target(path, control)?),
                 EntryKind::File | EntryKind::Directory => None,
             };
+            // ADR 0058: a large file from this Mac to a folder that keeps
+            // records is staged where a stopped copy can resume. Only a
+            // local source returns the whole file's digest from a
+            // resumed read; a server that keeps nothing starts over.
+            // Nothing hashes what the server kept, so the staged file
+            // belongs to this file in this state alone: one written
+            // since, a duplicate, or a file changed too recently to tell
+            // starts its own.
+            let partial = match (&source, run.archiving(), expected) {
+                (Source::Local(_, entry), Archiving::Kept, EntryContent::File(content))
+                    if planned.size() >= PARTIAL_MIN_BYTES =>
+                {
+                    crate::LocalEndpoint::source_state(entry, began)
+                        .and_then(|state| remote.claim_partial(content, state, planned.size()))
+                }
+                _ => None,
+            };
             let mut session = remote.session_unless_cancelled(control)?;
             let destination = receiving_on(remote, &mut session, path, current, run, control)?;
             send_on(
@@ -215,6 +277,7 @@ pub(crate) fn copy(
                 link_target.as_deref(),
                 expected,
                 destination.as_ref(),
+                partial.as_ref(),
                 run,
                 control,
             )
@@ -246,7 +309,11 @@ pub(crate) fn copy(
                 carried,
                 run,
                 control,
-                |sink, checkpoint| source.push(path, kept, run, checkpoint, sink, &failure),
+                |sink, checkpoint| {
+                    source
+                        .push(path, kept, run, checkpoint, sink, &failure)
+                        .map(|_| ())
+                },
             );
             received.map_err(|error| match error {
                 error @ ApplyError::Write { .. } => failure.into_inner().unwrap_or(error),
@@ -452,6 +519,7 @@ fn send_on(
     link_target: Option<&[u8]>,
     expected: EntryContent,
     destination: Option<&Attributes>,
+    partial: Option<&super::Partial<'_>>,
     run: &RunScope,
     control: &mut impl FnMut() -> ScanControl,
 ) -> Result<EntryVersion, ApplyError> {
@@ -486,29 +554,65 @@ fn send_on(
         EntryKind::File => {
             let failure = RefCell::new(None);
             let digest = RefCell::new(blake3::Hasher::new());
-            let staged = remote
-                .upload_on(
+            // A resumed copy sends only the rest; the source's digest of
+            // the whole file stands for the bytes the server kept.
+            let whole = Cell::new(None);
+            let staged = match partial {
+                Some(partial) => {
+                    let staged = remote.upload_partial_on(
+                        session,
+                        partial,
+                        synced_mode(DEFAULT_FILE),
+                        options.durability(),
+                        |start, sink| {
+                            whole.set(source.push(path, start, run, control, sink, &failure)?);
+                            Ok(())
+                        },
+                    );
+                    // A copy of this file in this state takes up what this
+                    // one staged without reading it (ADR 0058), so the
+                    // staged file stays when a person or the server
+                    // stopped the copy. A source that failed while it was
+                    // read, changed for one, may have sent other bytes
+                    // and is in another state now: nothing would ever
+                    // continue what was staged, so it goes at once rather
+                    // than with the archive's retention.
+                    let source_failed = matches!(
+                        *failure.borrow(),
+                        Some(ref failure) if !matches!(failure, ApplyError::Scan(ScanError::Cancelled))
+                    );
+                    if staged.is_err() && source_failed {
+                        remote.discard_on(session, &partial.remote);
+                    }
+                    staged
+                }
+                None => remote.upload_on(
                     session,
                     path.as_bytes(),
                     synced_mode(DEFAULT_FILE),
                     options.durability(),
                     |sink| {
-                        source.push(
-                            path,
-                            0,
-                            run,
-                            control,
-                            &mut |chunk| {
-                                digest.borrow_mut().update(chunk);
-                                sink(chunk)
-                            },
-                            &failure,
-                        )
+                        source
+                            .push(
+                                path,
+                                0,
+                                run,
+                                control,
+                                &mut |chunk| {
+                                    digest.borrow_mut().update(chunk);
+                                    sink(chunk)
+                                },
+                                &failure,
+                            )
+                            .map(|_| ())
                     },
-                )
-                .map_err(|source| failure.take().unwrap_or_else(|| write_error(path, source)))?;
-            let digest =
-                foldover_types::Digest::from_bytes(*digest.into_inner().finalize().as_bytes());
+                ),
+            }
+            .map_err(|source| failure.take().unwrap_or_else(|| write_error(path, source)))?;
+            let digest = match whole.take() {
+                Some(digest) if partial.is_some() => digest,
+                _ => Digest::from_bytes(*digest.into_inner().finalize().as_bytes()),
+            };
             let version = remote.set_file_metadata_on(session, &staged, digest, metadata, policy);
             let version = match version {
                 Ok(version) if version.content() == expected => version,
