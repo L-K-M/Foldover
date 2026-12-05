@@ -25,7 +25,8 @@ use foldover_proto::peer::{
 };
 use foldover_types::{
     CaseMatching, Digest, Durability, EndpointId, EntryVersion, MetadataPolicy, NameMatching,
-    PairId, PairOptions, PeerRoot, Propagation, ScanControl, SyncPath, UnicodeMatching,
+    PairId, PairOptions, PathPrefixIndex, PeerRoot, Propagation, ScanControl, SyncPath,
+    UnicodeMatching,
 };
 
 use crate::catalog::{CATALOG_ENTRIES_LIMIT, CATALOG_FILE_LIMIT, invalid};
@@ -277,12 +278,10 @@ impl PeerEndpoint {
                     observation.unavailable.sort();
                     observation.unavailable.dedup();
                     observation.finish_entries();
-                    let unavailable = &observation.unavailable;
-                    observation.entries.retain(|path, _| {
-                        !unavailable
-                            .iter()
-                            .any(|root| root == path || root.is_ancestor_of(path))
-                    });
+                    if !observation.unavailable.is_empty() {
+                        let unavailable = PathPrefixIndex::from_paths(&observation.unavailable);
+                        observation.retain_available_paths(|path| !unavailable.contains(path));
+                    }
                     return Ok(observation);
                 }
                 Incoming::Reply(PeerReply::Failed { error }) => {

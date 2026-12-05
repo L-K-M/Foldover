@@ -889,27 +889,22 @@ fn observe(endpoint: &Endpoint) -> Result<Observation, ScanError> {
     )
 }
 
-/// Reports a chosen unstable directory before serving an ordinary observation.
-struct UnstableSharing {
+/// Sends one extra scan report before serving an ordinary observation.
+struct ReportingSharing {
     sharing: Sharing,
-    path: std::sync::Mutex<Option<Vec<u8>>>,
+    report: std::sync::Mutex<PeerReply>,
 }
 
-impl PeerHost for UnstableSharing {
+impl PeerHost for ReportingSharing {
     fn paired(&self, device: DeviceId, name: String) -> Result<(), NotRecorded> {
         self.sharing.paired(device, name)
     }
 
     fn serve(&self, device: DeviceId, call: PeerCall, answer: &mut Answer) {
         if matches!(&call, PeerCall::Folder { op, .. } if matches!(**op, FolderOp::Observe { .. }))
+            && answer.reply(&self.report.lock().unwrap()).is_err()
         {
-            let path = self.path.lock().unwrap().clone();
-            if answer
-                .reply(&PeerReply::UnstableDirectory { path })
-                .is_err()
-            {
-                return;
-            }
+            return;
         }
         self.sharing.serve(device, call, answer);
     }
@@ -923,14 +918,14 @@ fn unstable_peer_directories_preserve_entries_and_validate_paths() {
         .unwrap();
     let shared = tempfile::tempdir().unwrap();
     std::fs::write(shared.path().join("safe"), b"readable").unwrap();
-    let hosting = Arc::new(UnstableSharing {
+    let hosting = Arc::new(ReportingSharing {
         sharing: Sharing {
             root: LocalRoot::from_bytes(shared.path().as_os_str().as_encoded_bytes().to_vec())
                 .unwrap(),
             cache: FolderCache::default(),
             state: None,
         },
-        path: std::sync::Mutex::new(None),
+        report: std::sync::Mutex::new(PeerReply::UnstableDirectory { path: None }),
     });
     let identities = [Identity::generate().unwrap(), Identity::generate().unwrap()];
     let devices = identities
@@ -967,7 +962,7 @@ fn unstable_peer_directories_preserve_entries_and_validate_paths() {
     let root = PeerRoot::new(devices[1], ShareId::from_bytes([7; ShareId::BYTE_LEN]));
     let endpoint = Endpoint::Peer(PeerEndpoint::open(a, &root).unwrap());
     for path in [None, Some(b"docs".to_vec())] {
-        *hosting.path.lock().unwrap() = path.clone();
+        *hosting.report.lock().unwrap() = PeerReply::UnstableDirectory { path: path.clone() };
         let observed = observe(&endpoint).unwrap();
         let expected = path.map(|path| SyncPath::try_from(path).unwrap());
         assert_eq!(observed.unstable_directories(), &[expected]);
@@ -978,8 +973,49 @@ fn unstable_peer_directories_preserve_entries_and_validate_paths() {
                 .contains_key(&SyncPath::try_from(b"safe".as_slice()).unwrap())
         );
     }
-    *hosting.path.lock().unwrap() = Some(b"../outside".to_vec());
+    *hosting.report.lock().unwrap() = PeerReply::UnstableDirectory {
+        path: Some(b"../outside".to_vec()),
+    };
     assert!(matches!(observe(&endpoint), Err(ScanError::InvalidPath(_))));
+}
+
+#[test]
+fn peer_recovery_leaves_reported_unreadable_subtrees_alone() {
+    let shared = tempfile::tempdir().unwrap();
+    let blocked = "docs/.foldover-tmp-copy";
+    let safe = "docs-old/.foldover-tmp-copy";
+    for folder in ["docs", "docs-old"] {
+        std::fs::create_dir(shared.path().join(folder)).unwrap();
+    }
+    for file in [blocked, safe] {
+        std::fs::write(shared.path().join(file), b"partial").unwrap();
+    }
+    let host = Arc::new(ReportingSharing {
+        sharing: Sharing {
+            root: LocalRoot::from_bytes(shared.path().as_os_str().as_encoded_bytes().to_vec())
+                .unwrap(),
+            cache: FolderCache::default(),
+            state: None,
+        },
+        report: std::sync::Mutex::new(PeerReply::ScanIssue {
+            path: b"docs".to_vec(),
+            message: "Could not finish reading docs".into(),
+        }),
+    });
+    let (_runtime, peer, _host) = peer_endpoint(host);
+    let endpoint = Endpoint::Peer(peer);
+    let observation = observe(&endpoint).unwrap();
+    let run = RunScope::new(UNIX_EPOCH, crate::test_pair(), PairOptions::default());
+    for path in observation.leftovers() {
+        endpoint
+            .recover_leftover(path, &run, &mut || ScanControl::Continue)
+            .unwrap();
+    }
+    assert_eq!(
+        std::fs::read(shared.path().join(blocked)).unwrap(),
+        b"partial"
+    );
+    assert!(!shared.path().join(safe).exists());
 }
 
 /// A peer that goes away answers errors, never hangs: once its link

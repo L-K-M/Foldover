@@ -80,15 +80,18 @@ fn late_failed_subtrees_remove_previously_observed_children() {
     ] {
         observation.record(path(bytes), entry());
     }
+    let safe = path(b"a!/.foldover-tmp-copy");
+    observation.leftovers = vec![path(b"a/child/.foldover-tmp-copy"), safe.clone()];
     observation.finish_entries();
     let mut unavailable = UnavailablePaths::default();
     unavailable
         .skip_error(&mut observation, ScanError::Changed(Some(path(b"a"))))
         .unwrap();
     unavailable
-        .retain_entries(&mut observation, &mut || ScanControl::Continue)
+        .filter_observation(&mut observation, &mut || ScanControl::Continue)
         .unwrap();
 
+    assert_eq!(observation.leftovers(), &[safe]);
     assert_eq!(observation.unavailable(), &[path(b"a")]);
     assert_eq!(observation.issues()[0].path(), &path(b"a"));
     assert_eq!(
@@ -112,7 +115,7 @@ fn cancellation_during_filtering_stops_lookups_and_returns_an_error() {
     observation.finish_entries();
     let unavailable = UnavailablePaths::from_paths(&[path(b"unread")]);
     let mut checkpoints = 0;
-    let result = unavailable.retain_entries(&mut observation, &mut || {
+    let result = unavailable.filter_observation(&mut observation, &mut || {
         checkpoints += 1;
         if checkpoints == 3 {
             ScanControl::Cancel

@@ -69,6 +69,8 @@ All notable changes to this project are documented here. The format follows
 - A copy to an SFTP server that stops because the connection broke off
   is reported as a failed write. It used to say the source changed since
   the preview.
+- Recovery leaves interrupted writes in place when their folder could
+  not be scanned, and still recovers them in readable folders.
 
 ### Changed
 

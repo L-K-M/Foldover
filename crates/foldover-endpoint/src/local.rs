@@ -673,13 +673,13 @@ impl UnavailablePaths {
         self.index.contains(path)
     }
 
-    fn retain_entries(
+    fn filter_observation(
         &self,
         observation: &mut Observation,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<(), ScanError> {
         let mut cancelled = false;
-        observation.retain_entries(|path, _| {
+        observation.retain_available_paths(|path| {
             if cancelled {
                 return true;
             }
@@ -1025,17 +1025,17 @@ impl Observation {
         }
     }
 
-    pub(crate) fn retain_entries(
-        &mut self,
-        mut keep: impl FnMut(&SyncPath, &ObservedEntry) -> bool,
-    ) {
+    /// A late scan failure covers both planned entries and temporary files
+    /// that recovery would otherwise move or delete.
+    pub(crate) fn retain_available_paths(&mut self, mut available: impl FnMut(&SyncPath) -> bool) {
         self.entries.retain(|path, entry| {
-            let retained = keep(path, entry);
+            let retained = available(path);
             if !retained && let Some(comparison) = &mut self.comparison {
                 comparison.preserve_original(path, entry);
             }
             retained
         });
+        self.leftovers.retain(available);
     }
 
     /// Drop paths the other folder skipped, so both skip them.
@@ -1960,7 +1960,7 @@ impl LocalEndpoint {
         // A directory can fail after its children were inserted. Suppress
         // those children too, without repeating every failed-root comparison.
         observation.finish_entries();
-        unavailable.retain_entries(&mut observation, control)?;
+        unavailable.filter_observation(&mut observation, control)?;
         observation.unstable.sort();
         observation.unstable.dedup();
         Ok(observation)
