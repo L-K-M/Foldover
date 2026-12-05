@@ -32,7 +32,7 @@ use foldover_endpoint::{
     ApplyError, Bottleneck, Endpoint, EndpointPair, Expected, Filter, HeldLease, InvalidFilter,
     LeaseError, LeaseHolder, LeaseTiming, Observation, ObservationHints, ObserveStep,
     ObservedEntry, ObservedVersion, PairRootError, Pruning, Reach, RunScope, ScanError,
-    SnapshotBuilder, access_denied,
+    SnapshotBuilder, StatTrust, Written, access_denied,
 };
 use foldover_host::RunAwake;
 use foldover_state::{
@@ -43,8 +43,8 @@ pub use foldover_types::Effort;
 use foldover_types::{
     BaselineEntry, ChangeKind, ConflictKind, Durability, EndpointId, EntryContent, EntryDecision,
     EntryKind, EntryVersion, FolderRole, NameMatching, PairConfig, PairId, PairOptions, PathMap,
-    PathMapBuilder, PathPrefixIndex, Propagation, RemovalProtection, Resolution, ReviewPolicy,
-    ReviewToken, ScanControl, Side, Skip, SyncPath, UnicodeMatching,
+    PathMapBuilder, PathPrefixIndex, Propagation, RemoteStats, RemovalProtection, Resolution,
+    ReviewPolicy, ReviewToken, ScanControl, Side, Skip, SyncPath, UnicodeMatching,
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -63,6 +63,11 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 const SPACE_RESERVE: u64 = 256 * 1024 * 1024;
 /// Owner decision (PLAN.md §10): archived versions are kept for 30 days.
 const ARCHIVE_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How old a continued run's journal may get: its oldest archive folder
+/// must outlive the continuing run, which prunes by folder age at its end,
+/// so Undo can still put back what that folder holds (ADR 0055).
+pub(crate) const CHAIN_RETENTION: Duration =
+    ARCHIVE_RETENTION.saturating_sub(Duration::from_secs(24 * 60 * 60));
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -154,6 +159,11 @@ pub enum RunError {
     #[error("This pair has no sync to undo: its newest sync changed nothing or was undone")]
     NothingToUndo,
     #[error(
+        "This pair's newest sync cannot be undone: an earlier version of Foldover ran it without \
+         recording which folders it wrote, so Undo cannot confirm them"
+    )]
+    UndoUnconfirmed,
+    #[error(
         "The {side:?} folder keeps no archive, so this pair's syncs cannot be undone; files \
          replaced there are gone"
     )]
@@ -186,21 +196,39 @@ pub enum Commit<'a> {
     /// them (ADR 0029), so the run can be undone.
     Base {
         run: &'a str,
+        /// The identities of the folders the run writes, left then right,
+        /// kept with its entries: Undo writes only folders that still hold
+        /// them, which for a first sync that stopped are recorded nowhere
+        /// else.
+        identities: [EndpointId; 2],
         updates: &'a [BaseUpdate],
         journal: &'a [JournalEntry],
+        /// Entries as the writes behind `updates` left them, stored with
+        /// them so the next run reuses their versions unread (ADR 0056).
+        observed: &'a [(Side, SnapshotEntry)],
+        /// Paths a write changed, or failed on, without reporting what it
+        /// left: their stored entries are dropped, so the next run reads
+        /// them instead of trusting a stat the entry before the write had
+        /// too, or one the failure contradicted (ADR 0056, ADR 0057).
+        forgotten: &'a [(Side, SyncPath)],
     },
     /// An undo's base restorations for paths it is about to revert; the
     /// pair's automatic syncs are held from then on, so none redoes it.
-    Undoing { updates: &'a [BaseUpdate] },
+    ///
+    /// `forgotten` names the paths the undo is about to write: their
+    /// stored observations go, since a put-back can keep a file's size and
+    /// time, which on an SFTP folder would prove the wrong version
+    /// (ADR 0056, ADR 0057).
+    Undoing {
+        updates: &'a [BaseUpdate],
+        forgotten: &'a [(Side, SyncPath)],
+    },
     /// Entries of `run` an undo reverted, so undoing again after a cancel
     /// or crash skips them.
     Undid { run: &'a str, seqs: &'a [u64] },
-    /// An undo of `run` finished: the last base restorations, and `run`'s
-    /// journal is spent.
-    Undone {
-        run: &'a str,
-        updates: &'a [BaseUpdate],
-    },
+    /// An undo of the journal's runs finished: the last base
+    /// restorations, and the journal is spent.
+    Undone { updates: &'a [BaseUpdate] },
 }
 
 /// Where a run reports how far it got, for the agent to show while it
@@ -917,6 +945,7 @@ impl PairRun {
                     Arc::clone(&base),
                     side,
                     hints,
+                    stat_trust(draft, side),
                     &mut || control(),
                     &mut |step| progress.observed(side, step),
                 )
@@ -1361,18 +1390,25 @@ impl PairRun {
             scopes: &scopes,
             pending: Vec::new(),
             journal: Vec::new(),
+            observed: Vec::new(),
+            forgotten: Vec::new(),
             written: 0,
             failed: PathPrefixIndex::new(),
         };
         let mut commit_batch = |executor: &mut Executor<'_>| {
             let updates = Commit::Base {
                 run: &name,
+                identities,
                 updates: &executor.pending,
                 journal: &executor.journal,
+                observed: &executor.observed,
+                forgotten: &executor.forgotten,
             };
             commit(revision, updates).map_err(RunError::Commit)?;
             executor.pending.clear();
             executor.journal.clear();
+            executor.observed.clear();
+            executor.forgotten.clear();
             Ok::<_, RunError>(())
         };
 
@@ -1884,6 +1920,13 @@ struct Executor<'a> {
     pending: Vec<BaseUpdate>,
     /// The writes behind `pending`, committed with it.
     journal: Vec<JournalEntry>,
+    /// What those writes left, as observed right after each.
+    observed: Vec<(Side, SnapshotEntry)>,
+    /// Paths whose stored observation a write made stale without one to
+    /// replace it, by side, committed with `pending`. Every write the run
+    /// makes lands in one of the two lists: a stored observation never
+    /// outlives a write to its path.
+    forgotten: Vec<(Side, SyncPath)>,
     /// Writes journaled so far: the next entry's sequence number.
     written: u64,
     /// Paths whose change failed; their descendants are skipped.
@@ -1908,7 +1951,7 @@ impl Writer<'_> {
         &self,
         row: &PlanRow,
         control: &mut impl FnMut() -> ScanControl,
-    ) -> Result<EntryVersion, ApplyError> {
+    ) -> Result<Written, ApplyError> {
         let CandidateDecision::Entry(EntryDecision::Propagate { from, change }) = row.decision()
         else {
             unreachable!("only planned copies are handed out")
@@ -1948,17 +1991,17 @@ impl Writer<'_> {
         current: Option<&ObservedEntry>,
         change: ChangeKind,
         control: &mut impl FnMut() -> ScanControl,
-    ) -> Result<EntryVersion, ApplyError> {
+    ) -> Result<Written, ApplyError> {
         let endpoints = &self.run.endpoints;
         let from: &Endpoint = endpoints.endpoint(target.other());
         let to = endpoints.endpoint(target);
         match (change, current) {
             (ChangeKind::UpdateMetadata, Some(current)) => {
-                to.update_metadata_from(from, path, source, current, self.scope(target), control)
+                to.update_metadata_written(from, path, source, current, self.scope(target), control)
             }
             (_, current) => {
                 let current = current.map_or(Expected::Absent, Expected::Present);
-                to.copy_from(from, path, source, current, self.scope(target), control)
+                to.copy_written(from, path, source, current, self.scope(target), control)
             }
         }
     }
@@ -1994,7 +2037,7 @@ impl<'a> Executor<'a> {
     }
 
     /// Record the copy a worker made for `row`.
-    fn landed(&mut self, row: &PlanRow, result: Result<EntryVersion, ApplyError>) {
+    fn landed(&mut self, row: &PlanRow, result: Result<Written, ApplyError>) {
         let CandidateDecision::Entry(EntryDecision::Propagate { from, change }) = row.decision()
         else {
             unreachable!("only planned copies are handed out")
@@ -2002,8 +2045,8 @@ impl<'a> Executor<'a> {
         let source = self.run.observation(*from).entries().get(row.path());
         let source = source.expect("handed-out copies have a source").version();
         match result {
-            Ok(stored) => self.record(row.path(), *from, source, stored, *change),
-            Err(error) => self.fail(row.path(), &error),
+            Ok(written) => self.record(row.path(), *from, source, written, *change),
+            Err(error) => self.fail_copy(row.path(), *from, &error),
         }
     }
 
@@ -2020,7 +2063,7 @@ impl<'a> Executor<'a> {
             .version();
         match result {
             Ok(()) => self.record_archive(row.path(), *on, current),
-            Err(error) => self.fail(row.path(), &error),
+            Err(error) => self.fail_on(row.path(), *on, &error),
         }
     }
 
@@ -2028,6 +2071,8 @@ impl<'a> Executor<'a> {
         self.report.archived += 1;
         self.journal(path, on, JournalAction::Archive(version));
         self.pending.push(BaseUpdate::Forget(path.clone()));
+        // Whatever appears at the path next is not what was stored.
+        self.forgotten.push((on, path.clone()));
     }
 
     /// Data bytes `row` workers.
@@ -2071,8 +2116,8 @@ impl<'a> Executor<'a> {
                     self.writer()
                         .propagate(path, source, target, entry(target), change, control);
                 match stored {
-                    Ok(stored) => self.record(path, from, source.version(), stored, change),
-                    Err(error) => self.fail(path, &error),
+                    Ok(written) => self.record(path, from, source.version(), written, change),
+                    Err(error) => self.fail_copy(path, from, &error),
                 }
             }
             EntryDecision::Archive { on } => {
@@ -2086,7 +2131,7 @@ impl<'a> Executor<'a> {
                     .remove(path, current, self.scope(on), control)
                 {
                     Ok(()) => self.record_archive(path, on, current.version()),
-                    Err(error) => self.fail(path, &error),
+                    Err(error) => self.fail_on(path, on, &error),
                 }
             }
             // The row the entry moves to carries the move.
@@ -2113,7 +2158,12 @@ impl<'a> Executor<'a> {
             return self.fail_message(to, "Planned move entry is missing");
         };
         let target = run.endpoints.endpoint(on);
-        if let Err(error) = target.move_entry(from, current, to, self.scope(on), control) {
+        let moved = target.move_entry(from, current, to, self.scope(on), control);
+        // A move reports no observation, and a failed one may have found
+        // either path other than stored: the next run reads both.
+        self.forgotten.push((on, from.clone()));
+        self.forgotten.push((on, to.clone()));
+        if let Err(error) = moved {
             return self.fail(to, &error);
         }
         // The old path is gone either way; its base goes with it.
@@ -2156,29 +2206,54 @@ impl<'a> Executor<'a> {
         path: &SyncPath,
         from: Side,
         source: EntryVersion,
-        stored: EntryVersion,
+        written: Written,
         change: ChangeKind,
     ) {
+        let stored = written.version;
+        let target = from.other();
         // The write happened whatever the base says next.
         let action = match change {
             ChangeKind::Create => JournalAction::Create(stored),
             ChangeKind::ReplaceContent => JournalAction::Replace(stored),
             ChangeKind::UpdateMetadata => JournalAction::Metadata(stored),
         };
-        self.journal(path, from.other(), action);
+        self.journal(path, target, action);
         let (left, right) = match from {
             Side::Left => (source, stored),
             Side::Right => (stored, source),
         };
-        match BaselineEntry::new(left, right) {
+        let recorded = match BaselineEntry::new(left, right) {
             Ok(base) => {
                 match change {
                     ChangeKind::UpdateMetadata => self.report.updated += 1,
                     ChangeKind::Create | ChangeKind::ReplaceContent => self.report.copied += 1,
                 }
                 self.pending.push(BaseUpdate::Record(path.clone(), base));
+                true
             }
-            Err(_) => self.fail_message(path, "Stored content differs from the source"),
+            Err(_) => {
+                self.fail_message(path, "Stored content differs from the source");
+                false
+            }
+        };
+        // The observation stored before the run describes what this write
+        // replaced. What the write left takes its place; a write that
+        // reports nothing usable drops it instead, so the next run reads
+        // the entry. A file placed with its predecessor's size and time
+        // would otherwise pass for it on an SFTP folder (ADR 0057).
+        match written
+            .observed
+            .filter(|observed| recorded && observed.version() == stored)
+        {
+            Some(observed) => self.observed.push((
+                target,
+                SnapshotEntry {
+                    path: path.clone(),
+                    fingerprint: observed.fingerprint_bytes(),
+                    version: stored,
+                },
+            )),
+            None => self.forgotten.push((target, path.clone())),
         }
     }
 
@@ -2192,6 +2267,28 @@ impl<'a> Executor<'a> {
             moved_from: None,
         });
         self.written += 1;
+    }
+
+    /// `fail` for a write on `side` that may have found the entry there
+    /// other than its stored observation said: that observation is
+    /// dropped, so the next run reads the entry again (ADR 0057).
+    fn fail_on(&mut self, path: &SyncPath, side: Side, error: &ApplyError) {
+        self.forgotten.push((side, path.clone()));
+        self.fail(path, error);
+    }
+
+    /// `fail_on` for a copy from `from`. One that failed on the content it
+    /// read contradicts the source's stored observation too: where that
+    /// side's stats are trusted, the reused version would fail the same
+    /// copy every run until the file's weekly reread.
+    fn fail_copy(&mut self, path: &SyncPath, from: Side, error: &ApplyError) {
+        if matches!(
+            error,
+            ApplyError::SourceChanged(_) | ApplyError::ContentNotStored(_)
+        ) {
+            self.forgotten.push((from, path.clone()));
+        }
+        self.fail_on(path, from.other(), error);
     }
 
     fn fail(&mut self, path: &SyncPath, error: &ApplyError) {
@@ -2216,6 +2313,22 @@ use workers::Workers;
 
 mod undo;
 pub use undo::UndoReport;
+
+/// Whether a remote stat may prove a file on `side` unchanged (ADR 0057).
+/// By default only on a Backup's or Mirror's target that keeps records,
+/// which only Foldover writes, under a lease each run: elsewhere an edit
+/// that kept size and modification time would be overwritten or stay
+/// unseen for a week instead of raising a conflict, unless the pair's
+/// owner chose to accept that.
+fn stat_trust(draft: &foldover_types::PairDraft, side: Side) -> StatTrust {
+    if draft.options().remote_stats() == RemoteStats::Everywhere {
+        return StatTrust::Reuse;
+    }
+    match draft.role(side) {
+        FolderRole::Target if draft.unrecorded() != Some(side) => StatTrust::Reuse,
+        FolderRole::Target | FolderRole::Source | FolderRole::TwoWay => StatTrust::Read,
+    }
+}
 
 /// Whether `endpoint` takes renames for moves; another Mac's folder takes
 /// copies, so an older agent there never meets a request it lacks.

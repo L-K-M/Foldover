@@ -718,6 +718,13 @@ impl Service {
         environment: Environment,
         local_now: Option<LocalDateTime>,
     ) -> Vec<PairId> {
+        // A run the agent stopped during continues at the first chance
+        // its holds allow, a person's sync too (ADR 0055). Read before the
+        // engine lock, which the jobs lock never spans.
+        let resumable = self.jobs.resumable();
+        // One that stopped the agent repeatedly waits for a person, and
+        // its pair's schedule with it: no folder check is spent on it.
+        let crash_held = self.jobs.crash_held();
         let (mut candidates, held, last_run, effort) = {
             let Ok(engine) = self.engine.lock() else {
                 return Vec::new();
@@ -734,7 +741,10 @@ impl Service {
             };
             let candidates = pairs
                 .into_iter()
-                .filter(|pair| pair.draft().options().schedule() != Schedule::Manual)
+                .filter(|pair| {
+                    pair.draft().options().schedule() != Schedule::Manual
+                        || resumable.contains_key(&pair.id())
+                })
                 // After an undo; an unreadable hold counts as held.
                 .filter(|pair| !engine.automation_held(pair.id()).unwrap_or(true))
                 .collect::<Vec<_>>();
@@ -801,11 +811,13 @@ impl Service {
         let mut started = Vec::new();
         for pair in candidates {
             let recorded = last_run.get(&pair.id()).copied();
-            let due = self
-                .scheduler
-                .due(&pair, now, local_now, recorded.and_then(local_time))
+            let resume = resumable.get(&pair.id()).copied();
+            let due = resume.is_some()
+                || self
+                    .scheduler
+                    .due(&pair, now, local_now, recorded.and_then(local_time))
                 || self.scheduler.interval_passed(&pair, recorded);
-            if held.contains(&pair.id()) || !due {
+            if held.contains(&pair.id()) || crash_held.contains(&pair.id()) || !due {
                 continue;
             }
             match self.scheduler.gate(pair.id(), now) {
@@ -841,7 +853,7 @@ impl Service {
             // A busy pair is not due again until its job ends.
             if self
                 .jobs
-                .start(&self.engine, pair.id(), Work::Scheduled)
+                .start(&self.engine, pair.id(), resume.unwrap_or(Work::Scheduled))
                 .is_ok()
             {
                 self.scheduler.started_run(pair.id(), now);

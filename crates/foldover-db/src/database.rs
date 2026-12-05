@@ -13,6 +13,7 @@ mod cursor;
 mod device;
 mod history;
 mod hold;
+mod interrupted;
 mod journal;
 mod migration_backup;
 mod mounts;
@@ -23,11 +24,13 @@ mod read_view;
 mod removal;
 mod settings;
 mod share;
+mod skip;
 mod starts;
 pub use cursor::WatchCursorRow;
 pub use device::DeviceRow;
 pub use history::HistoryRow;
-pub use journal::{JournalChange, JournalRow};
+pub use interrupted::{InterruptedRow, RunEnd};
+pub use journal::{JournalChange, JournalRow, JournalRun};
 use migration_backup::create as backup;
 pub use mounts::MountRow;
 pub use pause::PauseRow;
@@ -35,6 +38,7 @@ pub use read_view::{BaseBlob, ReadView, ReadViewError, SnapshotBlob};
 pub use removal::Purge;
 pub use settings::AutomationSettingRow;
 pub use share::ShareRow;
+pub use skip::SkipRow;
 pub use starts::RunMarker;
 
 const APPLICATION_ID: i64 = 0x464f4c44; // FOLD
@@ -63,14 +67,15 @@ const HAS_RESOLUTIONS: &str = "SELECT EXISTS(SELECT 1 FROM resolution WHERE pair
 /// bounds both the owned rows held during the merge and the writes applied
 /// before the next page read.
 const SNAPSHOT_PAGE: usize = 256;
-const PAIR_COLUMNS: &str = "id, revision, name, left_root, right_root, mode, modification_times, extended_attributes, permissions, durability, schedule, schedule_minutes, filters, size_limit, age_limit, canary, schedule_time, schedule_days, records, bandwidth_limit, review_policy, removal_protection";
+const PAIR_COLUMNS: &str = "id, revision, name, left_root, right_root, mode, modification_times, extended_attributes, permissions, durability, schedule, schedule_minutes, filters, size_limit, age_limit, canary, schedule_time, schedule_days, records, bandwidth_limit, review_policy, removal_protection, remote_stats";
 // Step N upgrades schema N-1 to N. Steps are append-only: never edit one
 // that has shipped, because existing databases already ran it.
-const MIGRATIONS: [&str; 30] = [
+const MIGRATIONS: [&str; 34] = [
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
     SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16,
     SCHEMA_V17, SCHEMA_V18, SCHEMA_V19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23, SCHEMA_V24,
-    SCHEMA_V25, SCHEMA_V26, SCHEMA_V27, SCHEMA_V28, SCHEMA_V29, SCHEMA_V30,
+    SCHEMA_V25, SCHEMA_V26, SCHEMA_V27, SCHEMA_V28, SCHEMA_V29, SCHEMA_V30, SCHEMA_V31, SCHEMA_V32,
+    SCHEMA_V33, SCHEMA_V34,
 ];
 const SCHEMA_V1: &str = "
 CREATE TABLE state_meta (
@@ -486,6 +491,65 @@ const SCHEMA_V30: &str = "
 ALTER TABLE automation_setting ADD COLUMN automatic_effort TEXT NOT NULL DEFAULT 'gentle' CHECK(automatic_effort IN ('gentle','full'));
 ";
 
+// The pair's writing run the agent admitted and has not seen end
+// (ADR 0055): `running` while it works, `interrupted` once a start finds
+// it still running, `ended` after it stopped without finishing, which
+// keeps its journal for the run that continues it. Older agents ignore
+// the table: they replace the journal as before and show no interrupted
+// run, so the floor stays.
+const SCHEMA_V31: &str = "
+CREATE TABLE interrupted_run (
+    pair_id BLOB PRIMARY KEY NOT NULL REFERENCES pair(id) ON DELETE CASCADE,
+    started_ms INTEGER NOT NULL CHECK(started_ms >= 0),
+    trigger TEXT NOT NULL CHECK(trigger IN ('manual','scheduled')),
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    state TEXT NOT NULL CHECK(state IN ('running','interrupted','ended')),
+    resume TEXT NOT NULL CHECK(resume IN ('auto','manual')),
+    unclean INTEGER NOT NULL CHECK(unclean >= 0),
+    wrote INTEGER NOT NULL CHECK(wrote IN (0,1)),
+    keep_journal INTEGER NOT NULL CHECK(keep_journal IN (0,1)),
+    chain_ms INTEGER NOT NULL CHECK(chain_ms >= 0)
+) STRICT, WITHOUT ROWID;
+";
+
+// Changes a person chose to leave alone in the pair's next run, with the
+// versions each side held, so the choice outlives an agent restart and a
+// run continuing an interrupted one honors it (ADR 0055). Older agents
+// ignore the table and forget the choice, as they always did, so the
+// floor stays.
+const SCHEMA_V32: &str = "
+CREATE TABLE pending_skip (
+    pair_id BLOB NOT NULL REFERENCES pair(id) ON DELETE CASCADE,
+    path BLOB NOT NULL CHECK(length(path) > 0 AND substr(path,1,1) != x'2f' AND instr(path,x'00') = 0),
+    left_version BLOB,
+    right_version BLOB,
+    PRIMARY KEY (pair_id, path)
+) STRICT, WITHOUT ROWID;
+";
+
+// Which remote folders may take an unchanged stat as an unchanged file
+// (ADR 0057). Older agents ignore the column and read every remote file,
+// which is safe, so the floor stays.
+const SCHEMA_V33: &str = "
+ALTER TABLE pair ADD COLUMN remote_stats TEXT NOT NULL DEFAULT 'targets' CHECK(remote_stats IN ('targets','everywhere'));
+ALTER TABLE pending_pair ADD COLUMN remote_stats TEXT NOT NULL DEFAULT 'targets' CHECK(remote_stats IN ('targets','everywhere'));
+";
+
+// The identities of the folders each journaled run wrote, so Undo can
+// confirm them for a first sync that stopped before it recorded any with
+// the pair (ADR 0029). A row goes with its run's entries. A run an older
+// agent journaled has none, and Undo checks it against the pair's
+// identities, as before, so the floor stays.
+const SCHEMA_V34: &str = "
+CREATE TABLE journal_identity (
+    pair_id BLOB NOT NULL REFERENCES pair(id) ON DELETE CASCADE,
+    run TEXT NOT NULL CHECK(length(run) > 0),
+    left_identity BLOB NOT NULL CHECK(length(left_identity) = 16),
+    right_identity BLOB NOT NULL CHECK(length(right_identity) = 16),
+    PRIMARY KEY (pair_id, run)
+) STRICT, WITHOUT ROWID;
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("State I/O: {0}")]
@@ -647,6 +711,7 @@ pub struct PairValues {
     pub bandwidth_limit: Option<i64>,
     pub review_policy: String,
     pub removal_protection: String,
+    pub remote_stats: String,
 }
 
 #[derive(Clone, Debug)]
@@ -748,7 +813,7 @@ impl Database {
     pub fn create_pair(&mut self, values: &PairValues) -> Result<PairRow, Error> {
         let id = uuid::Uuid::new_v4().into_bytes();
         self.connection.execute(
-            "INSERT INTO pair (id,revision,name,left_root,right_root,mode,modification_times,extended_attributes,permissions,durability,schedule,schedule_minutes,filters,size_limit,age_limit,canary,schedule_time,schedule_days,records,bandwidth_limit,review_policy,removal_protection) VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            "INSERT INTO pair (id,revision,name,left_root,right_root,mode,modification_times,extended_attributes,permissions,durability,schedule,schedule_minutes,filters,size_limit,age_limit,canary,schedule_time,schedule_days,records,bandwidth_limit,review_policy,removal_protection,remote_stats) VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
             params![
                 id.as_slice(),
                 values.name,
@@ -770,7 +835,8 @@ impl Database {
                 values.records,
                 values.bandwidth_limit,
                 values.review_policy,
-                values.removal_protection
+                values.removal_protection,
+                values.remote_stats
             ],
         )?;
         self.pair(&id)?
@@ -1140,6 +1206,24 @@ impl Database {
         changes: &[BaseChange<'_>],
         journal: JournalChange<'_>,
     ) -> Result<(), Error> {
+        self.change_base_observed::<SnapshotRow>(pair, revision, changes, journal, &[], &[])
+    }
+
+    /// `change_base`, also storing each side's entries as the writes behind
+    /// the changes left them (ADR 0056), so the next run reuses their
+    /// versions unread, and deleting the stored rows of `forgotten` paths,
+    /// whose writes failed or reported nothing, so the next run reads them
+    /// (ADR 0057). A snapshot row never outlives the base it proves. Both
+    /// hold `(side, …)` pairs, `side` `left` or `right`.
+    pub fn change_base_observed<T: SnapshotData>(
+        &mut self,
+        pair: &[u8],
+        revision: i64,
+        changes: &[BaseChange<'_>],
+        journal: JournalChange<'_>,
+        observed: &[(&str, T)],
+        forgotten: &[(&str, &[u8])],
+    ) -> Result<(), Error> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1187,6 +1271,28 @@ impl Database {
                         }
                     }
                 }
+            }
+        }
+        if !forgotten.is_empty() {
+            let mut forget = transaction
+                .prepare("DELETE FROM snapshot_entry WHERE pair_id=?1 AND side=?2 AND path=?3")?;
+            for (side, path) in forgotten {
+                forget.execute(params![pair, side, path])?;
+            }
+        }
+        if !observed.is_empty() {
+            let mut store = transaction.prepare(
+                "INSERT INTO snapshot_entry (pair_id,side,path,fingerprint,version) VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(pair_id,side,path) DO UPDATE SET fingerprint=excluded.fingerprint,version=excluded.version",
+            )?;
+            for (side, row) in observed {
+                store.execute(params![
+                    pair,
+                    side,
+                    row.path(),
+                    row.fingerprint(),
+                    row.version()
+                ])?;
             }
         }
         journal::apply(&transaction, pair, journal)?;
@@ -1414,6 +1520,7 @@ fn pair_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PairRow> {
             bandwidth_limit: row.get(19)?,
             review_policy: row.get(20)?,
             removal_protection: row.get(21)?,
+            remote_stats: row.get(22)?,
         },
     })
 }
@@ -1424,6 +1531,9 @@ pub(super) mod tests {
     use std::cell::Cell;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::rc::Rc;
+
+    /// The identities of the folders the tests' journaled runs wrote.
+    pub(super) const FOLDERS: [&[u8]; 2] = [&[1; 16], &[2; 16]];
 
     pub(super) fn location() -> (tempfile::TempDir, StateLocation) {
         let directory = tempfile::Builder::new()
@@ -1463,6 +1573,7 @@ pub(super) mod tests {
             bandwidth_limit: None,
             review_policy: "automatic".into(),
             removal_protection: "enabled".into(),
+            remote_stats: "targets".into(),
         }
     }
 
@@ -1882,6 +1993,71 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn observed_writes_update_the_snapshot_with_their_base() {
+        let (_directory, location) = location();
+        let mut database = Database::open(&location).unwrap();
+        let pair = database.create_pair(&values()).unwrap();
+        let row = |path: &[u8], fingerprint: &[u8], version: &[u8]| SnapshotRow {
+            path: path.to_vec(),
+            fingerprint: fingerprint.to_vec(),
+            version: version.to_vec(),
+        };
+        database
+            .replace_snapshot(&pair.id, 1, "right", &[row(b"a", b"old", b"0")])
+            .unwrap();
+
+        database
+            .change_base_observed(
+                &pair.id,
+                1,
+                &[put(b"a", b"1"), put(b"b", b"2")],
+                JournalChange::None,
+                &[
+                    ("right", row(b"a", b"fa", b"1")),
+                    ("right", row(b"b", b"fb", b"2")),
+                ],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            database.snapshot(&pair.id, "right").unwrap(),
+            [row(b"a", b"fa", b"1"), row(b"b", b"fb", b"2")]
+        );
+        assert!(database.snapshot(&pair.id, "left").unwrap().is_empty());
+
+        // A failed write's path is read again next run.
+        database
+            .change_base_observed::<SnapshotRow>(
+                &pair.id,
+                1,
+                &[],
+                JournalChange::None,
+                &[],
+                &[("right", b"a"), ("left", b"b")],
+            )
+            .unwrap();
+        assert_eq!(
+            database.snapshot(&pair.id, "right").unwrap(),
+            [row(b"b", b"fb", b"2")]
+        );
+
+        // A stale revision stores neither the base nor the observation.
+        assert!(matches!(
+            database.change_base_observed(
+                &pair.id,
+                2,
+                &[put(b"c", b"3")],
+                JournalChange::None,
+                &[("right", row(b"c", b"fc", b"3"))],
+                &[("right", b"b")],
+            ),
+            Err(Error::StaleRevision)
+        ));
+        assert_eq!(database.snapshot(&pair.id, "right").unwrap().len(), 1);
+        assert_eq!(database.base_rows(&pair.id).unwrap().len(), 2);
+    }
+
+    #[test]
     fn root_changes_and_removal_discard_the_base_but_renames_keep_it() {
         let (_directory, location) = location();
         let mut database = Database::open(&location).unwrap();
@@ -2179,6 +2355,8 @@ pub(super) mod tests {
                         rusqlite::types::Value::Null,
                         rusqlite::types::Value::Text("automatic".into()),
                         rusqlite::types::Value::Text("enabled".into()),
+                        // v33: the default, trusting only record-keeping targets.
+                        rusqlite::types::Value::Text("targets".into()),
                     ]);
                 }
             }
@@ -3018,22 +3196,15 @@ pub(super) mod tests {
             .record_identities(&id, 2, &[1; 16], &[2; 16])
             .unwrap();
         legacy
-            .change_base(
-                &id,
-                2,
-                &[put(b"kept", b"version")],
-                JournalChange::Record {
-                    run: "writing-run",
-                    rows: &[JournalRow {
-                        seq: 1,
-                        path: b"kept".to_vec(),
-                        side: "right".into(),
-                        action: "create".into(),
-                        version: b"version".to_vec(),
-                        base: None,
-                        source: None,
-                    }],
-                },
+            .change_base(&id, 2, &[put(b"kept", b"version")], JournalChange::None)
+            .unwrap();
+        // The shipping schema's journal row; today's recording also reads
+        // tables this schema lacks.
+        legacy
+            .connection
+            .execute(
+                "INSERT INTO run_journal (pair_id,run,seq,path,side,action,version) VALUES (?1,'writing-run',1,?2,'right','create',?3)",
+                params![id.as_slice(), b"kept".as_slice(), b"version".as_slice()],
             )
             .unwrap();
         legacy.set_pause(Some(PauseRow { until_ms: None })).unwrap();
@@ -3050,6 +3221,8 @@ pub(super) mod tests {
                     row.extend([
                         rusqlite::types::Value::Text("automatic".into()),
                         rusqlite::types::Value::Text("enabled".into()),
+                        // v33: the default, trusting only record-keeping targets.
+                        rusqlite::types::Value::Text("targets".into()),
                     ]);
                 }
             }

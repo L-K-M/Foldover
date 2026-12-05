@@ -257,6 +257,12 @@ fn sftp_server() -> Option<std::path::PathBuf> {
         .find(|path| path.exists())
 }
 
+/// The identities of the folders a test's hand-made commits wrote.
+const FOLDERS: [EndpointId; 2] = [
+    EndpointId::from_bytes([1; 16]),
+    EndpointId::from_bytes([2; 16]),
+];
+
 /// The pair the fixture's runs belong to.
 fn fixture_pair() -> PairId {
     PairId::from_bytes([1; 16]).unwrap()
@@ -309,38 +315,47 @@ impl Store<'_> {
             }
             Commit::Base {
                 run,
+                identities,
                 updates,
                 journal,
+                ..
             } => {
+                // As the store does for a run continuing nothing: its
+                // first entries replace the journal's other runs.
                 match self.journal {
                     _ if journal.is_empty() => {}
-                    Some(current) if current.run == run => {
-                        current.entries.extend_from_slice(journal)
+                    Some(current) if current.runs.iter().any(|recorded| recorded.run == run) => {
+                        let recorded = current
+                            .runs
+                            .iter_mut()
+                            .find(|recorded| recorded.run == run)
+                            .expect("found above");
+                        recorded.entries.extend_from_slice(journal)
                     }
                     _ => {
                         *self.journal = Some(foldover_state::Journal {
-                            run: run.to_owned(),
-                            entries: journal.to_vec(),
+                            runs: vec![foldover_state::RunJournal {
+                                run: run.to_owned(),
+                                entries: journal.to_vec(),
+                                identities: Some(identities),
+                            }],
                         })
                     }
                 }
                 updates
             }
-            Commit::Undoing { updates } => updates,
+            Commit::Undoing { updates, .. } => updates,
             Commit::Undid { run, seqs } => {
-                if let Some(journal) = self.journal.as_mut().filter(|journal| journal.run == run) {
-                    journal.entries.retain(|entry| !seqs.contains(&entry.seq));
+                let recorded = self.journal.as_mut().and_then(|journal| {
+                    journal.runs.iter_mut().find(|recorded| recorded.run == run)
+                });
+                if let Some(recorded) = recorded {
+                    recorded.entries.retain(|entry| !seqs.contains(&entry.seq));
                 }
                 return Ok(());
             }
-            Commit::Undone { run, updates } => {
-                if self
-                    .journal
-                    .as_ref()
-                    .is_some_and(|journal| journal.run == run)
-                {
-                    *self.journal = None;
-                }
+            Commit::Undone { updates } => {
+                *self.journal = None;
                 updates
             }
         };
@@ -1570,11 +1585,14 @@ fn captured_run_inputs_decode_like_the_wrapper() {
             pair.revision(),
             Commit::Base {
                 run: "run",
+                identities: FOLDERS,
                 updates: &[BaseUpdate::Record(
                     base_path.clone(),
                     BaselineEntry::new(version, version).unwrap(),
                 )],
                 journal: &[],
+                observed: &[],
+                forgotten: &[],
             },
         )
         .unwrap();
@@ -1657,11 +1675,14 @@ fn captured_inputs_stay_at_their_revision_when_the_config_moves() {
             pair.revision(),
             Commit::Base {
                 run: "run",
+                identities: FOLDERS,
                 updates: &[BaseUpdate::Record(
                     base_path.clone(),
                     BaselineEntry::new(version, version).unwrap(),
                 )],
                 journal: &[],
+                observed: &[],
+                forgotten: &[],
             },
         )
         .unwrap();
@@ -1695,8 +1716,11 @@ fn captured_inputs_stay_at_their_revision_when_the_config_moves() {
             pair.revision(),
             Commit::Base {
                 run: "run",
+                identities: FOLDERS,
                 updates: &[],
                 journal: &[],
+                observed: &[],
+                forgotten: &[],
             },
         ),
         Err(crate::Error::StaleRevision)
@@ -1729,11 +1753,14 @@ fn captured_inputs_survive_pair_removal() {
             pair.revision(),
             Commit::Base {
                 run: "run",
+                identities: FOLDERS,
                 updates: &[BaseUpdate::Record(
                     base_path.clone(),
                     BaselineEntry::new(version, version).unwrap(),
                 )],
                 journal: &[],
+                observed: &[],
+                forgotten: &[],
             },
         )
         .unwrap();
@@ -2063,16 +2090,28 @@ fn failed_writes_skip_only_their_own_subtrees() {
     // Prepare, then occupy the new folder's path so its creation fails.
     let prepared = pair.prepare();
     fs::write(right.join("a"), b"blocker").unwrap();
+    let mut forgotten = Vec::new();
     let outcome = prepared
         .execute(
             Approval::default(),
             RunContext::Reviewed,
             STARTED,
-            &mut |_, _| Ok(()),
+            &mut |_, commit| {
+                if let Commit::Base {
+                    forgotten: paths, ..
+                } = commit
+                {
+                    forgotten.extend_from_slice(paths);
+                }
+                Ok(())
+            },
             &mut proceed,
             &NoProgress,
         )
         .unwrap();
+    // ADR 0057: the failed path's stored observation goes, so the next run
+    // reads it instead of trusting a stat the failure contradicted.
+    assert_eq!(forgotten, [(Side::Right, path(b"a"))]);
     let RunOutcome::Ran(report) = outcome else {
         panic!("expected a run");
     };
@@ -3968,6 +4007,382 @@ fn undo_reverts_the_newest_run_and_the_next_preview_shows_the_redo() {
     assert_eq!(pair.prepare().preview().items().len(), 5);
 }
 
+/// ADR 0056, ADR 0057: before an undo writes a path, it drops that path's
+/// stored observation, since a put-back can keep size and time.
+#[test]
+fn undo_forgets_the_observations_of_what_it_writes() {
+    let mut pair = fixture(SyncMode::Sync);
+    let left = pair.left.path().to_owned();
+    fs::write(left.join("edit.txt"), b"v1").unwrap();
+    fs::write(left.join("gone.txt"), b"g").unwrap();
+    pair.sync();
+    fs::write(left.join("edit.txt"), b"version 2").unwrap();
+    fs::remove_file(left.join("gone.txt")).unwrap();
+    fs::write(left.join("new.txt"), b"n").unwrap();
+    pair.ran(Approval::new(0, 1), at(1));
+
+    let journal = pair.journal.clone().expect("a journaled run");
+    let prepared = pair.prepare();
+    let mut store = pair.store();
+    let mut forgotten = Vec::new();
+    prepared
+        .undo(
+            journal,
+            at(2),
+            &mut |planned, commit| {
+                if let Commit::Undoing {
+                    forgotten: paths, ..
+                } = &commit
+                {
+                    forgotten.extend_from_slice(paths);
+                }
+                store.apply(planned, commit)
+            },
+            &mut proceed,
+        )
+        .unwrap();
+    forgotten.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        forgotten,
+        [
+            (Side::Right, path(b"edit.txt")),
+            (Side::Right, path(b"gone.txt")),
+            (Side::Right, path(b"new.txt")),
+        ]
+    );
+}
+
+/// What a run's commits did to the stored observations: the paths whose
+/// rows they replaced, and those whose rows they dropped, each sorted by
+/// side and then path.
+struct Observations {
+    report: RunReport,
+    stored: Vec<(Side, SyncPath)>,
+    forgotten: Vec<(Side, SyncPath)>,
+}
+
+fn observations(prepared: PairRun, pair: &mut Fixture, context: RunContext) -> Observations {
+    let mut store = pair.store();
+    let (mut stored, mut forgotten) = (Vec::new(), Vec::new());
+    let outcome = prepared
+        .execute(
+            Approval::new(0, 1),
+            context,
+            at(1),
+            &mut |planned, commit| {
+                if let Commit::Base {
+                    observed,
+                    forgotten: paths,
+                    ..
+                } = &commit
+                {
+                    stored.extend(
+                        observed
+                            .iter()
+                            .map(|(side, entry)| (*side, entry.path.clone())),
+                    );
+                    forgotten.extend_from_slice(paths);
+                }
+                store.apply(planned, commit)
+            },
+            &mut proceed,
+            &NoProgress,
+        )
+        .unwrap();
+    let RunOutcome::Ran(report) = outcome else {
+        panic!("expected a run");
+    };
+    let in_order = |a: &(Side, SyncPath), b: &(Side, SyncPath)| {
+        (a.0 as usize, &a.1).cmp(&(b.0 as usize, &b.1))
+    };
+    stored.sort_by(in_order);
+    forgotten.sort_by(in_order);
+    Observations {
+        report,
+        stored,
+        forgotten,
+    }
+}
+
+/// ADR 0056: a write stores what it left, or the next run reads the entry.
+/// The observation stored before the run describes what the write
+/// replaced, and on an SFTP folder a replacement with its size and time
+/// would pass for it (ADR 0057), so a write that reports nothing drops
+/// it. Memory folders report nothing.
+#[test]
+fn a_write_that_reports_no_observation_forgets_the_stored_one() {
+    let mut pair = fixture(SyncMode::Sync);
+    let folders = [
+        foldover_sim::MemoryEndpoint::new(foldover_sim::Quirks::default()),
+        foldover_sim::MemoryEndpoint::new(foldover_sim::Quirks::default()),
+    ];
+    pair.memory = Some(folders.clone());
+    let [left, right] = &folders;
+    left.put_file(b"new.txt", b"n").unwrap();
+    right.put_file(b"edit.txt", b"v1").unwrap();
+
+    let run = observations(pair.prepare(), &mut pair, RunContext::Reviewed);
+    assert_eq!(run.report.copied(), 2, "{:?}", run.report.failures());
+    assert!(run.stored.is_empty());
+    assert_eq!(
+        run.forgotten,
+        [
+            (Side::Left, path(b"edit.txt")),
+            (Side::Right, path(b"new.txt")),
+        ]
+    );
+}
+
+/// A copy into a local folder stores what it left. An archive and a move
+/// empty their old paths, and a move reports nothing for its new one:
+/// those stored observations go with the batch.
+#[test]
+fn archives_and_moves_forget_the_paths_they_change() {
+    let mut pair = fixture(SyncMode::Sync);
+    let left = pair.left.path().to_owned();
+    fs::write(left.join("gone.txt"), b"g").unwrap();
+    fs::write(left.join("old.txt"), b"moved").unwrap();
+    pair.sync();
+    fs::remove_file(left.join("gone.txt")).unwrap();
+    fs::rename(left.join("old.txt"), left.join("new.txt")).unwrap();
+    fs::write(left.join("made.txt"), b"m").unwrap();
+
+    let run = observations(pair.prepare(), &mut pair, RunContext::Interactive);
+    assert!(
+        run.report.failures().is_empty(),
+        "{:?}",
+        run.report.failures()
+    );
+    assert_eq!(
+        (
+            run.report.copied(),
+            run.report.archived(),
+            run.report.moved()
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(run.stored, [(Side::Right, path(b"made.txt"))]);
+    assert_eq!(
+        run.forgotten,
+        [
+            (Side::Right, path(b"gone.txt")),
+            (Side::Right, path(b"new.txt")),
+            (Side::Right, path(b"old.txt")),
+        ]
+    );
+}
+
+/// ADR 0057: a copy that fails on what its source held contradicts the
+/// source's stored observation as well. Where a pair trusts remote stats
+/// in every folder that may be a reused version, and the copy would fail
+/// the same way every run until the file's weekly reread.
+#[test]
+fn a_copy_that_finds_its_source_changed_forgets_both_sides() {
+    let mut pair = fixture(SyncMode::Sync);
+    let left = pair.left.path().to_owned();
+    fs::write(left.join("a.txt"), b"planned").unwrap();
+    let prepared = pair.prepare();
+    fs::write(left.join("a.txt"), b"changed since").unwrap();
+
+    let run = observations(prepared, &mut pair, RunContext::Reviewed);
+    assert_eq!(
+        run.report.failures().len(),
+        1,
+        "{:?}",
+        run.report.failures()
+    );
+    assert!(run.stored.is_empty());
+    assert_eq!(
+        run.forgotten,
+        [(Side::Left, path(b"a.txt")), (Side::Right, path(b"a.txt"))]
+    );
+}
+
+/// ADR 0055: a run continuing an interrupted one keeps its journal, and
+/// Undo reverts both, newest first, each from its own archive folder.
+#[test]
+fn undo_reverts_an_interrupted_run_and_the_run_that_continued_it() {
+    let mut pair = fixture(SyncMode::Sync);
+    let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+    fs::write(left.join("first.txt"), b"v1").unwrap();
+    fs::write(left.join("second.txt"), b"s1").unwrap();
+    fs::write(left.join("gone.txt"), b"g").unwrap();
+    pair.sync();
+    let before = pair.base.clone();
+
+    // The interrupted run got as far as one replace and one archive.
+    fs::write(left.join("first.txt"), b"version 2").unwrap();
+    fs::remove_file(left.join("gone.txt")).unwrap();
+    pair.ran(Approval::new(0, 1), at(1));
+    let interrupted = pair.journal.clone().expect("a journaled run");
+
+    // The run continuing it did the rest.
+    fs::write(left.join("second.txt"), b"s2").unwrap();
+    fs::write(left.join("new.txt"), b"n").unwrap();
+    pair.ran(Approval::default(), at(2));
+    let continued = pair.journal.clone().expect("a journaled run");
+    pair.journal = Some(foldover_state::Journal {
+        runs: interrupted.runs.into_iter().chain(continued.runs).collect(),
+    });
+
+    let undo = pair.undo_at(at(3));
+    assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
+    assert_eq!((undo.removed(), undo.restored()), (1, 3));
+    assert_eq!(fs::read(right.join("first.txt")).unwrap(), b"v1");
+    assert_eq!(fs::read(right.join("second.txt")).unwrap(), b"s1");
+    assert_eq!(fs::read(right.join("gone.txt")).unwrap(), b"g");
+    assert!(!right.join("new.txt").exists());
+    assert_eq!(pair.base, before);
+    assert!(pair.journal.is_none());
+}
+
+/// Review: a first sync records the pair's identities only when it
+/// finishes, so Undo refused one a person stopped, as a sync that
+/// "changed nothing", although its journal held every file it copied.
+/// It now reverts it, in the folders that run wrote and no other.
+#[test]
+fn undo_reverts_a_first_sync_that_stopped_before_it_finished() {
+    let directory = tempfile::tempdir().unwrap();
+    let left = directory.path().join("left");
+    let right = directory.path().join("right");
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    // More than a batch, so the stop comes after a commit.
+    let count = 2 * COMMIT_BATCH;
+    for index in 0..count {
+        fs::write(left.join(format!("file-{index}")), b"content").unwrap();
+    }
+    let location = foldover_state::StateLocation::Directory(directory.path().join("state"));
+    let mut engine = crate::Engine::open(&location).unwrap();
+    let draft = PairDraft::new(
+        "Stopped".into(),
+        root(&left),
+        root(&right),
+        SyncMode::Backup { source: Side::Left },
+    )
+    .unwrap();
+    let pair = engine.create_pair(&draft).unwrap();
+    let prepare = |engine: &crate::Engine| {
+        PairRun::prepare(
+            engine.run_inputs(pair.id()).unwrap(),
+            &mut proceed,
+            &NoProgress,
+        )
+        .unwrap()
+    };
+
+    // The person stops the first sync once its first batch is stored.
+    let committed = Cell::new(false);
+    let RunOutcome::Ran(report) = prepare(&engine)
+        .execute(
+            Approval::default(),
+            RunContext::Reviewed,
+            STARTED,
+            &mut |revision, commit| {
+                let batch = matches!(commit, Commit::Base { journal, .. } if !journal.is_empty());
+                engine.commit_run(pair.id(), revision, commit)?;
+                committed.set(committed.get() || batch);
+                Ok(())
+            },
+            &mut || match committed.get() {
+                true => ScanControl::Cancel,
+                false => ScanControl::Continue,
+            },
+            &NoProgress,
+        )
+        .unwrap()
+    else {
+        panic!("a reviewed first sync runs")
+    };
+    assert_eq!(report.completion(), Completion::Cancelled);
+    let copied = report.copied();
+    assert!(copied > 0 && copied < count as u64, "{copied}");
+    assert!(!engine.first_synced(pair.id()).unwrap());
+    let user_files = || {
+        fs::read_dir(&right)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != ".foldover")
+            .count() as u64
+    };
+    assert_eq!(user_files(), copied);
+
+    let undo = |engine: &mut crate::Engine, started| {
+        let journal = engine.journal(pair.id()).unwrap().expect("a journal");
+        prepare(engine).undo(
+            journal,
+            started,
+            &mut |revision, commit| engine.commit_run(pair.id(), revision, commit),
+            &mut proceed,
+        )
+    };
+
+    // Another folder at the same path is not the one the run wrote.
+    let identity = right.join(".foldover/id");
+    let wrote = fs::read(&identity).unwrap();
+    let other = EndpointId::from_bytes([9; 16]);
+    fs::write(&identity, format!("{other}\n")).unwrap();
+    let refused = undo(&mut engine, at(1));
+    assert!(
+        matches!(
+            refused,
+            Err(RunError::IdentityChanged { side: Side::Right })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(user_files(), copied);
+
+    fs::write(&identity, wrote).unwrap();
+    let undone = undo(&mut engine, at(2)).unwrap();
+    assert_eq!(undone.completion(), Completion::Finished);
+    assert!(undone.not_undone().is_empty(), "{:?}", undone.not_undone());
+    assert_eq!(undone.removed(), copied);
+    assert_eq!(user_files(), 0);
+    assert!(engine.journal(pair.id()).unwrap().is_none());
+    assert!(engine.run_inputs(pair.id()).unwrap().base.is_empty());
+    // Still a first sync: the next one is reviewed again.
+    assert!(!engine.first_synced(pair.id()).unwrap());
+}
+
+/// A run an older agent journaled kept no identities: Undo checks its
+/// folders against the pair's, as before, and refuses it while the pair
+/// has none rather than take whatever folders are there.
+#[test]
+fn undo_checks_a_run_journaled_without_identities_against_the_pairs() {
+    let mut pair = fixture(SyncMode::Sync);
+    let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+    fs::write(left.join("keep.txt"), b"k").unwrap();
+    pair.sync();
+    fs::write(left.join("new.txt"), b"n").unwrap();
+    pair.ran(Approval::default(), at(1));
+    for run in &mut pair.journal.as_mut().expect("a journaled run").runs {
+        run.identities = None;
+    }
+
+    let recorded = pair.identities;
+    pair.identities = RecordedIdentities::default();
+    let journal = pair.journal.clone().unwrap();
+    let prepared = pair.prepare();
+    let mut store = pair.store();
+    let refused = prepared.undo(
+        journal,
+        at(2),
+        &mut |planned, commit| store.apply(planned, commit),
+        &mut proceed,
+    );
+    assert!(
+        matches!(refused, Err(RunError::UndoUnconfirmed)),
+        "{refused:?}"
+    );
+    assert!(right.join("new.txt").exists());
+
+    pair.identities = recorded;
+    let undone = pair.undo_at(at(3));
+    assert!(undone.not_undone().is_empty(), "{:?}", undone.not_undone());
+    assert_eq!(undone.removed(), 1);
+    assert!(!right.join("new.txt").exists());
+    assert!(right.join("keep.txt").exists());
+}
+
 #[test]
 fn undo_preserves_unproven_archive_absences_but_removes_known_creates() {
     let mut pair = fixture(SyncMode::Mirror { source: Side::Left });
@@ -4537,4 +4952,68 @@ fn a_preview_outlives_its_prepared_run() {
             .collect::<Vec<_>>(),
         versions
     );
+}
+
+/// ADR 0057: only a record-keeping Backup's or Mirror's target, which only
+/// Foldover writes, trusts remote stats.
+#[test]
+fn only_record_keeping_targets_trust_remote_stats() {
+    let draft = |mode, records| {
+        let directory = tempfile::tempdir().unwrap();
+        PairDraft::new(
+            "Pair".into(),
+            root(&directory.path().join("left")),
+            root(&directory.path().join("right")),
+            mode,
+        )
+        .unwrap()
+        .with_options(PairOptions::default().with_records(records))
+    };
+    let backup = SyncMode::Backup { source: Side::Left };
+    let mirror = SyncMode::Mirror {
+        source: Side::Right,
+    };
+    for (mode, records, left, right) in [
+        (
+            SyncMode::Sync,
+            foldover_types::FolderRecords::Both,
+            StatTrust::Read,
+            StatTrust::Read,
+        ),
+        (
+            backup,
+            foldover_types::FolderRecords::Both,
+            StatTrust::Read,
+            StatTrust::Reuse,
+        ),
+        (
+            backup,
+            foldover_types::FolderRecords::SourceOnly,
+            StatTrust::Read,
+            StatTrust::Read,
+        ),
+        (
+            mirror,
+            foldover_types::FolderRecords::Both,
+            StatTrust::Reuse,
+            StatTrust::Read,
+        ),
+    ] {
+        let draft = draft(mode, records);
+        assert_eq!(stat_trust(&draft, Side::Left), left, "{mode:?} {records:?}");
+        assert_eq!(
+            stat_trust(&draft, Side::Right),
+            right,
+            "{mode:?} {records:?}"
+        );
+        // The owner's opt-in covers every folder of the pair.
+        let options = draft
+            .options()
+            .clone()
+            .with_remote_stats(RemoteStats::Everywhere);
+        let everywhere = draft.with_options(options);
+        for side in [Side::Left, Side::Right] {
+            assert_eq!(stat_trust(&everywhere, side), StatTrust::Reuse);
+        }
+    }
 }
