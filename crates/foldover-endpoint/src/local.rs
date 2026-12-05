@@ -3,7 +3,7 @@ pub(crate) mod archive;
 mod conflict;
 pub(crate) mod filter;
 mod foreign;
-pub(crate) use foreign::Carried;
+pub(crate) use foreign::{Carried, SourceState};
 mod fingerprint_key;
 mod identity;
 mod lock;
@@ -299,6 +299,10 @@ const RACY_WINDOW: Duration = Duration::from_secs(3);
 /// a week (PLAN.md §4.8). Each entry's share is spread by its stat, so a
 /// large folder is not reread in one run.
 const REREAD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long before it was read a remote file must have been modified for
+/// its stat to prove its version: the server's clock may differ from this
+/// Mac's by anything less (owner decision, 2026-11-15; ADR 0057).
+const REMOTE_SETTLED: Duration = Duration::from_secs(60 * 60);
 
 /// The exact stat a version was derived from. An identical later stat proves
 /// the version unchanged without rereading data, outside the racy window.
@@ -343,6 +347,26 @@ impl Fingerprint {
     /// Whether this fingerprint records the stat `key` of `size` bytes.
     pub(crate) fn same_stat(&self, key: &[u8], size: u64) -> bool {
         self.key.matches(key) && self.size == size
+    }
+
+    /// Whether a remote stat `key` of `size` bytes, last modified at
+    /// `modified` by the server's clock, proves this version (ADR 0057).
+    /// The key holds no file identity or change time, and the clocks
+    /// differ, so the file must have been modified more than
+    /// `REMOTE_SETTLED` before it was read.
+    pub(crate) fn proves_remote_unchanged(
+        &self,
+        key: &[u8],
+        size: u64,
+        modified: SystemTime,
+    ) -> bool {
+        let settled = self
+            .observed_at
+            .duration_since(modified)
+            .is_ok_and(|age| age > REMOTE_SETTLED);
+        settled
+            && self.same_stat(key, size)
+            && self.read_within(self.reread_after(), SystemTime::now())
     }
 
     fn proves_unchanged_by(&self, key: &[u8], modified: SystemTime) -> bool {
@@ -730,7 +754,7 @@ impl Observation {
         self.pending.push(path, entry);
     }
 
-    fn reuse(&mut self, path: SyncPath, known: Arc<ObservedEntry>) {
+    pub(crate) fn reuse(&mut self, path: SyncPath, known: Arc<ObservedEntry>) {
         if let Some(recycled) = &self.recycled {
             recycled
                 .lock()
@@ -2398,6 +2422,56 @@ mod tests {
                 .all(|limit| *limit >= REREAD / 2 && *limit < REREAD)
         );
         assert!(limits.len() > 32, "rereads are spread");
+    }
+
+    /// ADR 0058: a file has a source state once a later write must move
+    /// one of its times, so neither may lie within the racy window. A
+    /// write that puts the modification time back shows in the change
+    /// time alone, so an old modification time does not settle a file
+    /// just changed, nor an old change time one just modified.
+    #[test]
+    fn a_source_state_waits_for_both_of_the_files_times() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("file");
+        std::fs::write(&file, b"data").unwrap();
+        let endpoint = LocalEndpoint::open(directory.path()).unwrap();
+        let modified_at = |modified: SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            endpoint.entry_at(&path(b"file")).unwrap().unwrap()
+        };
+        let short = Duration::from_nanos(1);
+        let minute = Duration::from_secs(60);
+
+        let entry = modified_at(SystemTime::now() - minute);
+        let changed = entry.metadata().changed().unwrap();
+        assert!(changed > entry.metadata().modified() + RACY_WINDOW);
+        assert_eq!(
+            LocalEndpoint::source_state(&entry, changed + RACY_WINDOW - short),
+            None
+        );
+        let state = LocalEndpoint::source_state(&entry, changed + RACY_WINDOW);
+        assert!(state.is_some());
+        assert_eq!(LocalEndpoint::source_state(&entry, changed + minute), state);
+
+        let entry = modified_at(SystemTime::now() + minute);
+        let modified = entry.metadata().modified();
+        assert!(modified > entry.metadata().changed().unwrap() + RACY_WINDOW);
+        assert_eq!(
+            LocalEndpoint::source_state(&entry, modified + RACY_WINDOW - short),
+            None
+        );
+        assert!(LocalEndpoint::source_state(&entry, modified + RACY_WINDOW).is_some());
+
+        // A clock behind the file's times proves nothing about them.
+        assert_eq!(
+            LocalEndpoint::source_state(&entry, SystemTime::UNIX_EPOCH),
+            None
+        );
     }
 
     /// PLAN.md §4.8: a full second in the persisted nanosecond field used

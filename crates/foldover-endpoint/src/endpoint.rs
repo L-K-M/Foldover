@@ -148,6 +148,37 @@ impl Reach {
     }
 }
 
+/// Whether a remote folder's unchanged stat may prove a file's version
+/// without reading it (ADR 0057). Local folders always may: their stat
+/// key holds the file's identity and change time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatTrust {
+    /// Read every remote file's content to prove its version.
+    Read,
+    /// Reuse a settled remote file's version while its size, modification
+    /// time, mode and owner stay the same, rereading it about weekly.
+    Reuse,
+}
+
+/// What a write left at its path: the version stored, and, where the
+/// folder can tell, the entry as observed right after the write. Its
+/// stat lets the next run reuse the version without reading it again
+/// (ADR 0056).
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub version: EntryVersion,
+    pub observed: Option<ObservedEntry>,
+}
+
+impl Written {
+    pub(crate) fn unobserved(version: EntryVersion) -> Self {
+        Self {
+            version,
+            observed: None,
+        }
+    }
+}
+
 impl Endpoint {
     /// Open a root and read its first entry, so refused access shows here.
     pub fn open(root: &PairRoot, reach: &Reach) -> Result<Self, ScanError> {
@@ -252,6 +283,7 @@ impl Endpoint {
         base: Arc<PathMap<BaselineEntry>>,
         side: Side,
         hints: ObservationHints,
+        trust: StatTrust,
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
     ) -> Result<Observation, ScanError> {
@@ -260,7 +292,7 @@ impl Endpoint {
                 policy, filter, previous, base, side, hints, control, progress,
             ),
             Self::Sftp(endpoint) => endpoint.observe_owned(
-                policy, filter, previous, base, side, hints, control, progress,
+                policy, filter, previous, base, side, hints, trust, control, progress,
             ),
             // Peers keep a root-local cache on the serving Mac. Fold their
             // received observations into the caller's comparison afterward.
@@ -454,9 +486,24 @@ impl Endpoint {
         run: &RunScope,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<EntryVersion, ApplyError> {
-        match (self, source) {
+        self.copy_written(source, path, from, current, run, control)
+            .map(|written| written.version)
+    }
+
+    /// `copy_from`, with the entry as observed after the write where this
+    /// folder can tell, for the next run to reuse unread.
+    pub fn copy_written(
+        &self,
+        source: &Endpoint,
+        path: &SyncPath,
+        from: &ObservedEntry,
+        current: Expected<'_>,
+        run: &RunScope,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<Written, ApplyError> {
+        let version = match (self, source) {
             (Self::Local(to), Self::Local(from_endpoint)) => {
-                to.copy_from(from_endpoint, path, from, current, run, control)
+                return to.copy_written(from_endpoint, path, from, current, run, control);
             }
             #[cfg(feature = "simulation")]
             (Self::Memory(to), Self::Memory(from_endpoint)) => {
@@ -467,7 +514,11 @@ impl Endpoint {
                 Err(ApplyError::Unsupported(path.clone()))
             }
             _ => crate::sftp::copy(self, source, path, from, current, run, control),
-        }
+        }?;
+        Ok(match self {
+            Self::Sftp(to) => to.written(path, version, run.options().metadata(), control),
+            _ => Written::unobserved(version),
+        })
     }
 
     /// Give `path` `source`'s synced metadata, leaving content alone.
@@ -480,9 +531,31 @@ impl Endpoint {
         run: &RunScope,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<EntryVersion, ApplyError> {
-        match (self, source) {
+        self.update_metadata_written(source, path, from, current, run, control)
+            .map(|written| written.version)
+    }
+
+    /// `update_metadata_from`, with the entry as observed after the write
+    /// where this folder can tell.
+    pub fn update_metadata_written(
+        &self,
+        source: &Endpoint,
+        path: &SyncPath,
+        from: &ObservedEntry,
+        current: &ObservedEntry,
+        run: &RunScope,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<Written, ApplyError> {
+        let version = match (self, source) {
             (Self::Local(to), Self::Local(from_endpoint)) => {
-                to.update_metadata_from(from_endpoint, path, from, current, run, control)
+                return to.update_metadata_written(
+                    from_endpoint,
+                    path,
+                    from,
+                    current,
+                    run,
+                    control,
+                );
             }
             #[cfg(feature = "simulation")]
             (Self::Memory(to), Self::Memory(from_endpoint)) => {
@@ -493,7 +566,11 @@ impl Endpoint {
                 Err(ApplyError::Unsupported(path.clone()))
             }
             _ => crate::sftp::update_metadata(self, source, path, from, current, run, control),
-        }
+        }?;
+        Ok(match self {
+            Self::Sftp(to) => to.written(path, version, run.options().metadata(), control),
+            _ => Written::unobserved(version),
+        })
     }
 
     /// Delete archived runs past their expiry (`Pruning`). Another Mac's
