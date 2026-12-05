@@ -788,6 +788,8 @@ fn a_late_parent_listing_failure_suppresses_its_hashed_children() {
     let (directory, sessions) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     fs::create_dir(directory.path().join("parent")).unwrap();
     fs::write(directory.path().join("parent/child"), b"payload").unwrap();
+    fs::write(directory.path().join("parent/.foldover-tmp-copy"), b"keep").unwrap();
+    fs::write(directory.path().join(".foldover-tmp-safe"), b"recover").unwrap();
     let listed = sessions.path().join("listed");
     let Some(remote) = proxy_given(
         directory.path(),
@@ -805,6 +807,12 @@ fn a_late_parent_listing_failure_suppresses_its_hashed_children() {
             &mut proceed,
         )
         .unwrap();
+    assert!(observed.leftovers().contains(&path(b".foldover-tmp-safe")));
+    assert!(
+        !observed
+            .leftovers()
+            .contains(&path(b"parent/.foldover-tmp-copy"))
+    );
     assert_eq!(observed.unavailable(), &[path(b"parent")]);
     assert!(!observed.entries().contains_key(&path(b"parent")));
     assert!(!observed.entries().contains_key(&path(b"parent/child")));
