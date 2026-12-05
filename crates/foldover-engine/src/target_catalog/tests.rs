@@ -616,6 +616,79 @@ fn admit(fixture: &mut Fixture, second: u64) {
 }
 
 #[test]
+fn undo_after_reopening_a_target_uses_commit_order_when_the_clock_moves_back() {
+    let prepare = |fixture: &Fixture, target: &TargetRun| {
+        let pending = fixture.engine.capture_run_inputs(fixture.pair).unwrap();
+        let inputs = target
+            .decode(pending, &mut || ScanControl::Continue)
+            .unwrap();
+        crate::PairRun::prepare(inputs, &mut || ScanControl::Continue, &crate::NoProgress).unwrap()
+    };
+    let persist = |fixture: &mut Fixture, target: &mut TargetRun, revision, commit: Commit<'_>| {
+        if matches!(commit, Commit::Identities { .. }) {
+            return fixture.engine.commit_run(fixture.pair, revision, commit);
+        }
+        target.commit(commit, &mut |old, new, spent, effect| {
+            fixture.engine.acknowledge_target_catalog(
+                fixture.pair,
+                revision,
+                old,
+                new,
+                spent,
+                effect,
+            )
+        })
+    };
+    let mut fixture = fixture();
+    let source_folder = fixture._source.path().join("folder");
+    fs::create_dir(&source_folder).unwrap();
+    let at = |second| std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+    for second in [20, 10] {
+        let mut target = migrate(&mut fixture);
+        admit(&mut fixture, second);
+        target.set_journal_continuation(
+            fixture
+                .engine
+                .target_journal_continuation(fixture.pair)
+                .unwrap(),
+        );
+        prepare(&fixture, &target)
+            .execute(
+                crate::Approval::default(),
+                crate::RunContext::Interactive,
+                at(second),
+                &mut |revision, commit| persist(&mut fixture, &mut target, revision, commit),
+                &mut || ScanControl::Continue,
+                &crate::NoProgress,
+            )
+            .unwrap();
+        fixture
+            .engine
+            .end_run(fixture.pair, crate::RunEnd::Kept)
+            .unwrap();
+        if second == 20 {
+            assert!(fixture.target.path().join("folder").is_dir());
+            fs::write(source_folder.join("child"), b"child").unwrap();
+        }
+    }
+
+    assert!(fixture.target.path().join("folder/child").is_file());
+    let mut target = migrate(&mut fixture);
+    let journal = target.journal().unwrap().unwrap();
+    let undo = prepare(&fixture, &target)
+        .undo(
+            journal,
+            at(30),
+            &mut |revision, commit| persist(&mut fixture, &mut target, revision, commit),
+            &mut || ScanControl::Continue,
+        )
+        .unwrap();
+    assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
+    assert_eq!(undo.removed(), 2);
+    assert!(!fixture.target.path().join("folder").exists());
+}
+
+#[test]
 fn migration_retains_all_continued_runs_and_their_folder_identities() {
     let mut fixture = fixture();
     admit(&mut fixture, 1);

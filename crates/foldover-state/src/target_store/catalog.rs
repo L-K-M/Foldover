@@ -2,7 +2,7 @@
 //! Immutable blocks may arrive in any order; only a complete checkpoint
 //! makes them authoritative. Checksums detect corruption, not malicious edits.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::io;
 
 use foldover_types::{BaselineEntry, EndpointId, PairId, Side, SyncPath};
@@ -65,6 +65,7 @@ pub enum JournalContinuation {
 /// it wrote. Runs imported from older agents may have no recorded identities.
 #[derive(Clone, Debug)]
 pub(crate) struct JournalTable {
+    pub(crate) run: String,
     pub(crate) identities: Option<[EndpointId; 2]>,
     pub(crate) entries: TableRoot,
 }
@@ -78,7 +79,8 @@ pub struct Catalog {
     pub description: String,
     pub base: TableRoot,
     pub snapshots: [TableRoot; 2],
-    pub(crate) journals: BTreeMap<String, JournalTable>,
+    /// Oldest writing run first. Wall-clock names can sort out of order.
+    pub(crate) journals: Vec<JournalTable>,
     pub journal_effect: TargetJournalEffect,
     pub spent: Vec<SyncPath>,
 }
@@ -98,7 +100,7 @@ impl Catalog {
             description,
             base: TableRoot::default(),
             snapshots: [TableRoot::default(), TableRoot::default()],
-            journals: BTreeMap::new(),
+            journals: Vec::new(),
             journal_effect: TargetJournalEffect::None,
             spent: Vec::new(),
         }
@@ -147,8 +149,8 @@ impl Catalog {
                 .map_err(other)?
                 .to_le_bytes(),
         );
-        for (run, table) in &self.journals {
-            put(&mut out, run.as_bytes(), TEXT_LIMIT)?;
+        for table in &self.journals {
+            put(&mut out, table.run.as_bytes(), TEXT_LIMIT)?;
             out.push(u8::from(table.identities.is_some()));
             if let Some([left, right]) = table.identities {
                 out.extend(left.as_bytes());
@@ -178,7 +180,7 @@ impl Catalog {
             return Err(invalid("Target checkpoint identity mismatch"));
         }
         let previous = input.array()?;
-        let description = input.text()?;
+        let description = input.text()?.to_owned();
         let journal_effect = match input.take(1)?[0] {
             0 => TargetJournalEffect::None,
             1 => TargetJournalEffect::Wrote,
@@ -197,10 +199,11 @@ impl Catalog {
         let base = table()?;
         let snapshots = [table()?, table()?];
         let run_count = u32::from_le_bytes(input.array()?);
-        let mut journals = BTreeMap::new();
+        let mut journals = Vec::new();
+        let mut names = HashSet::new();
         for _ in 0..run_count {
             let name = input.text()?;
-            if name.is_empty() || journals.contains_key(&name) {
+            if name.is_empty() || !names.insert(name) {
                 return Err(invalid("Invalid target journal run"));
             }
             let identities = match input.take(1)?[0] {
@@ -212,13 +215,11 @@ impl Catalog {
                 _ => return Err(invalid("Invalid target journal folder identities")),
             };
             let entries = TableRoot::from_bytes(input.bytes(CHECKPOINT_LIMIT)?)?;
-            journals.insert(
-                name,
-                JournalTable {
-                    identities,
-                    entries,
-                },
-            );
+            journals.push(JournalTable {
+                run: name.to_owned(),
+                identities,
+                entries,
+            });
         }
         input.end()?;
         Ok(Self {
@@ -273,7 +274,7 @@ impl Catalog {
 
     pub fn read_journal(&self, store: &dyn BlobStore) -> io::Result<Option<Journal>> {
         let mut runs = Vec::new();
-        for (name, table) in &self.journals {
+        for table in &self.journals {
             let mut entries = Vec::new();
             table.entries.visit(store, &mut |key, value| {
                 entries.push(decode_journal(key, value)?);
@@ -281,7 +282,7 @@ impl Catalog {
             })?;
             if !entries.is_empty() {
                 runs.push(RunJournal {
-                    run: name.clone(),
+                    run: table.run.clone(),
                     identities: table.identities,
                     entries,
                 });
@@ -342,15 +343,16 @@ impl Catalog {
                     return Err(invalid("Invalid target journal run"));
                 }
                 if continuation == JournalContinuation::Replace {
-                    next.journals.retain(|name, _| name == run);
+                    next.journals.retain(|table| table.run == run);
                 }
-                let table = next
-                    .journals
-                    .entry(run.to_owned())
-                    .or_insert_with(|| JournalTable {
+                let table = match next.journals.iter().position(|table| table.run == run) {
+                    Some(index) => &mut next.journals[index],
+                    None => next.journals.push_mut(JournalTable {
+                        run: run.to_owned(),
                         identities: Some(identities),
                         entries: TableRoot::default(),
-                    });
+                    }),
+                };
                 if table.identities != Some(identities) {
                     return Err(invalid("Target journal folder identities changed"));
                 }
@@ -365,7 +367,8 @@ impl Catalog {
             JournalUpdate::Undid { run, seqs } => {
                 let table = next
                     .journals
-                    .get_mut(run)
+                    .iter_mut()
+                    .find(|table| table.run == run)
                     .ok_or_else(|| invalid("Target undo journal changed"))?;
                 table.entries = table.entries.update(
                     store,
@@ -410,7 +413,7 @@ impl Catalog {
     }
 
     pub fn journal_tables(&self) -> impl Iterator<Item = &TableRoot> {
-        self.journals.values().map(|journal| &journal.entries)
+        self.journals.iter().map(|journal| &journal.entries)
     }
 }
 
@@ -554,8 +557,8 @@ impl<'a> Reader<'a> {
         }
         self.take(length)
     }
-    fn text(&mut self) -> io::Result<String> {
-        String::from_utf8(self.bytes(TEXT_LIMIT)?.to_vec()).map_err(other)
+    fn text(&mut self) -> io::Result<&'a str> {
+        std::str::from_utf8(self.bytes(TEXT_LIMIT)?).map_err(other)
     }
     fn end(self) -> io::Result<()> {
         if self.0.is_empty() {
@@ -577,4 +580,42 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
         *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
     }
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_keeps_same_timestamp_runs_in_wire_order_and_refuses_duplicate_names() {
+        let pair = PairId::from_bytes([1; 16]).unwrap();
+        let mut catalog = Catalog::empty(
+            pair,
+            EndpointId::from_bytes([2; 16]),
+            Checkpoint {
+                epoch: [3; 16],
+                generation: 0,
+                digest: [0; 32],
+            },
+            String::new(),
+        );
+        let names = [2, 1].map(|suffix| format!("2026-12-05T12-00-00.000Z_{pair}_{suffix:032x}"));
+        for run in &names {
+            catalog.journals.push(JournalTable {
+                run: run.clone(),
+                identities: None,
+                entries: TableRoot::default(),
+            });
+        }
+        let (next, bytes) = catalog.next().unwrap();
+        let reopened = Catalog::decode(next.checkpoint, &bytes).unwrap();
+        let order: Vec<_> = reopened.journals.iter().map(|table| &table.run).collect();
+        assert_eq!(order, [&names[0], &names[1]]);
+
+        catalog.journals[1].run.clone_from(&names[0]);
+        let (next, bytes) = catalog.next().unwrap();
+        let error = Catalog::decode(next.checkpoint, &bytes).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Invalid target journal run");
+    }
 }

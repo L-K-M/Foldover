@@ -132,6 +132,7 @@ impl RunRecords {
                     .map_err(other)
             })?;
         }
+        let mut journals = Vec::new();
         self.view
             .journal_runs(|run, identities| {
                 let identities = identities
@@ -149,16 +150,15 @@ impl RunRecords {
                         })
                         .map_err(other)
                 })?;
-                catalog.journals.insert(
-                    run.to_owned(),
-                    JournalTable {
-                        identities,
-                        entries,
-                    },
-                );
+                journals.push(JournalTable {
+                    run: run.to_owned(),
+                    identities,
+                    entries,
+                });
                 Ok::<_, io::Error>(())
             })
             .map_err(other)?;
+        catalog.journals = journals;
         Ok(())
     }
 }

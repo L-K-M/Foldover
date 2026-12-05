@@ -41,8 +41,13 @@ is needed, and no per-file persistent cache is kept on the source Mac.
 
 A checkpoint binds the table roots, pair and target identities, migration
 epoch, generation, and predecessor digest. For each journal it stores the
-run name and any recorded endpoint identities. It also records spent conflict
-choices and whether the run wrote entries or spent the journal. Its filename includes its epoch, generation and checksum.
+run name and any recorded endpoint identities. Migration preserves the
+order supplied by the legacy journal. Each subsequent writing run appends
+its journal to the chain. Undo traverses the stored order newest first,
+including when the clock moves backwards or two runs share a timestamp.
+The checkpoint also records spent conflict choices and whether the run wrote
+entries or spent the journal. Its filename includes its epoch, generation
+and checksum.
 Table roots are bounded to 8 MiB each; a whole checkpoint is bounded to
 16 MiB. The target directory is protected by a separate heartbeat lease,
 using the existing takeover and fencing protocol. Ordinary content-root
