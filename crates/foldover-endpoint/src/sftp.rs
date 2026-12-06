@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use foldover_net::sftp::{Attributes, FileKind, Handle, Session, SshTarget};
 use foldover_types::{
     Digest, Durability, Effort, EndpointId, EntryKind, EntryVersion, MetadataPolicy,
-    PathPrefixIndex, ScanControl, SftpRoot, SyncPath,
+    PathPrefixIndex, Propagation, ScanControl, SftpRoot, SyncPath,
 };
 
 use crate::lease::{LEASE_LIMIT, LockFile};
@@ -1178,6 +1178,7 @@ impl SftpEndpoint {
         session: &mut Session,
         partial: &Partial<'_>,
         permissions: u32,
+        propagation: Propagation,
         durability: Durability,
         produce: impl FnOnce(u64, foldover_net::sftp::Chunks<'_>) -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
@@ -1197,16 +1198,12 @@ impl SftpEndpoint {
                 session.lstat(&directory).map_err(|_| error)?;
             }
         }
-        let start = match session.lstat(&partial.remote) {
+        let kept = match session.lstat(&partial.remote) {
             Ok(kept)
                 if kept.kind() == FileKind::File
                     && kept.size.is_some_and(|size| size <= partial.size) =>
             {
-                Some(
-                    kept.size
-                        .unwrap_or(0)
-                        .saturating_sub(foldover_net::sftp::WRITE_WINDOW_BYTES),
-                )
+                Some(kept)
             }
             // Longer than the file it would be, or not a file: not ours.
             Ok(_) => {
@@ -1216,14 +1213,96 @@ impl SftpEndpoint {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        let (handle, start) = match start {
-            Some(start) => (session.open_write(&partial.remote)?, start),
-            None => (session.create_new(&partial.remote, permissions)?, 0),
+        let (handle, start, final_mode) = if let Some(kept) = kept {
+            // An older agent could leave a read-only partial. Only the owning
+            // account's write bit is needed to reopen it. Synced permissions
+            // are applied before placement, as on a fresh copy.
+            let kept_mode = kept.permissions.unwrap_or(0) & PERMISSION_BITS;
+            let desired = match propagation {
+                Propagation::Sync => None,
+                Propagation::Ignore => Some(Self::default_partial_mode(session, &directory)?),
+            };
+            let (handle, writable_mode) = match session.open_write(&partial.remote) {
+                Ok(handle) => (handle, kept_mode),
+                Err(error)
+                    if error.kind() == io::ErrorKind::PermissionDenied
+                        && kept_mode & 0o200 == 0 =>
+                {
+                    let writable = kept_mode | 0o200;
+                    session.set_attributes(
+                        &partial.remote,
+                        &Attributes {
+                            permissions: Some(writable),
+                            ..Attributes::default()
+                        },
+                    )?;
+                    (session.open_write(&partial.remote)?, writable)
+                }
+                Err(error) => return Err(error),
+            };
+            let start = kept
+                .size
+                .unwrap_or(0)
+                .saturating_sub(foldover_net::sftp::WRITE_WINDOW_BYTES);
+            (handle, start, desired.filter(|mode| *mode != writable_mode))
+        } else {
+            (
+                session.create_new(&partial.remote, permissions | 0o200)?,
+                0,
+                None,
+            )
         };
-        let written = session.write_chunks_from(&handle, start, |sink| produce(start, sink));
+        let end = session
+            .write_chunks_from(&handle, start, |sink| produce(start, sink))
+            .and_then(|end| {
+                // A partial may outlive a settings change. Under Ignore, restore
+                // the mode a new file gets under the current server umask.
+                if let Some(mode) = final_mode {
+                    session.set_handle_attributes(
+                        &handle,
+                        &Attributes {
+                            permissions: Some(mode),
+                            ..Attributes::default()
+                        },
+                    )?;
+                }
+                Ok(end)
+            });
         let closed = session.close(handle);
-        written.and(closed)?;
+        let end = end?;
+        closed?;
+        if end != partial.size
+            || session
+                .lstat(&partial.remote)?
+                .size
+                .is_some_and(|size| size != partial.size)
+        {
+            session.remove_file(&partial.remote)?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SFTP partial has an unexpected length",
+            ));
+        }
         Ok(partial.remote.clone())
+    }
+
+    /// Measure the server's default mode in the directory where a fresh
+    /// partial would be created. SFTP v3 does not expose the server's umask.
+    fn default_partial_mode(session: &mut Session, directory: &[u8]) -> io::Result<u32> {
+        let temporary = [directory, b"/", &temporary_name()].concat();
+        let handle = session.create_new(&temporary, DEFAULT_FILE)?;
+        let attributes = session
+            .close(handle)
+            .and_then(|()| session.lstat(&temporary));
+        let removed = session.remove_file(&temporary);
+        let mode = attributes?.permissions.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SFTP server omitted the new file's permissions",
+            )
+        })?;
+        removed?;
+        Ok(mode & PERMISSION_BITS)
     }
 
     /// The version a staged file will have, from its attributes and the
@@ -1388,7 +1467,9 @@ impl SftpEndpoint {
                 target
             }
             // A partial stages away from its folder; find it as stored.
-            None if temporary.starts_with(&self.remote(PARTIAL_DIRECTORY)) => {
+            None if temporary.rsplitn(2, |byte| *byte == b'/').nth(1)
+                == Some(self.remote(PARTIAL_DIRECTORY).as_slice()) =>
+            {
                 self.fresh_on(session, path.as_bytes())
             }
             None => {
@@ -1703,7 +1784,11 @@ impl SftpEndpoint {
             let stale = now
                 .duration_since(modified(&attributes))
                 .is_ok_and(|age| age > retention);
-            if attributes.kind() != FileKind::File || !stale {
+            if attributes.kind() != FileKind::File
+                || attributes.modified().is_none()
+                || !stale
+                || !managed_partial_name(&name)
+            {
                 continue;
             }
             match session.remove_file(&[directory.as_slice(), b"/", &name].concat()) {
@@ -2144,6 +2229,28 @@ fn temporary_name() -> Vec<u8> {
     .concat()
 }
 
+/// The digest and source-state names used by `claim_partial`, and the
+/// temporary left if a server stopped during a default-mode query.
+fn managed_partial_name(name: &[u8]) -> bool {
+    let lower_hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    };
+    if let Some(uuid) = name.strip_prefix(TEMPORARY_PREFIX) {
+        return uuid.len() == 32
+            && lower_hex(uuid)
+            && uuid[12] == b'4'
+            && matches!(uuid[16], b'8' | b'9' | b'a' | b'b');
+    }
+    let Some((digest, suffix)) = name.split_at_checked(blake3::OUT_LEN * 2) else {
+        return false;
+    };
+    suffix.strip_prefix(b"-").is_some_and(|state| {
+        state.len() == crate::local::SourceState::HEX_LEN && lower_hex(digest) && lower_hex(state)
+    })
+}
+
 /// Classify one listing entry, recording exclusions. `Some` for an entry
 /// that joins the observation, `None` for a protected, filtered, oversized
 /// or unclassified name.
@@ -2201,6 +2308,9 @@ fn reusable(
     }
     let (size, _) = attributes.size.zip(attributes.modified())?;
     let known = previous.get(path)?;
+    if known.version().kind() != EntryKind::File {
+        return None;
+    }
     known
         .fingerprint()
         .proves_remote_unchanged(&stat_key(attributes), size, modified(attributes))

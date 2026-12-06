@@ -67,6 +67,10 @@ All notable changes to this project are documented here. The format follows
   response".
 - A Mac advertising pairing on port 0 is ignored instead of being listed
   as open for pairing.
+- Interrupted SFTP uploads resume read-only files and apply the pair's
+  current permission settings, including the server's defaults when
+  permissions are ignored. Archive pruning preserves unrelated files
+  in the server's partial-upload directory.
 - A copy to an SFTP server that stops because the connection broke off
   is reported as a failed write. It used to say the source changed since
   the preview.

@@ -563,6 +563,7 @@ fn send_on(
                         session,
                         partial,
                         synced_mode(DEFAULT_FILE),
+                        policy.permissions(),
                         options.durability(),
                         |start, sink| {
                             whole.set(source.push(path, start, run, control, sink, &failure)?);

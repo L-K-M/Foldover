@@ -231,8 +231,8 @@ impl EntryMetadata {
         key
     }
 
-    /// The fields no write to a file's data leaves as they were: its size,
-    /// modification time, change time and inode. Unlike `stat_key` it
+    /// Size, modification time, change time and inode, identifying a source
+    /// for resumed uploads on filesystems with reliable change times. It
     /// leaves out the device, which is numbered again whenever a volume is
     /// mounted, so an untouched file keeps this key across a restart.
     pub fn data_key(&self) -> Vec<u8> {

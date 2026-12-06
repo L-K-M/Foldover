@@ -42,11 +42,11 @@ about weekly (PLAN.md §4.8).
   read: a same-length retarget can keep every listed field.
 - **Settling across clocks.** The modification time is the server's
   clock and the read time this Mac's. A fingerprint is settled only
-  when the file's server time is more than one hour before this Mac's
-  read time (owner decision, 2026-11-15), so a server clock up to an
-  hour behind cannot make a same-second edit after the read look
-  settled. One hour costs little: nearly every file in a backup is
-  older. Skew of an hour or more is outside the guarantee.
+  when the file's server time is more than one hour before the start
+  of this Mac's read (owner decision, 2026-11-15). Exactly one hour
+  still requires a read. An ahead server clock delays reuse. A server
+  clock at least an hour behind can make a same-second edit look
+  settled, since SFTP reports modification times in whole seconds.
 - **Confirming reads settle.** On a trusting side, a read that finds
   the stored version records the new read time, so a fingerprint taken
   too soon after an edit, or one due for its weekly reread, can prove
@@ -71,8 +71,8 @@ about weekly (PLAN.md §4.8).
   Written content is likewise first verified by a read at that
   cadence, never at write time: the transfer digest covers the bytes
   sent.
-- The first run after this change reads everything and stores new read
-  times for every file it finds unchanged.
+- The first confirming read on a trusting side stores a new read time
+  for an unchanged regular file. Other sides retain the old fingerprint.
 - The simulation cannot cover this: it has no SFTP folder, and its
   memory folder's fingerprints never prove anything. Tests run against
   OpenSSH's `sftp-server` and count the requests.
