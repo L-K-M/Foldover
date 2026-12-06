@@ -316,6 +316,8 @@ impl LocalEndpoint {
             self.set_aside(displaced, path, run)?;
         }
 
+        #[cfg(test)]
+        tests::after_write();
         match version {
             Some((version, staged)) => {
                 Ok(self.confirm_written(path, version, &staged, policy, control))
@@ -386,18 +388,50 @@ impl LocalEndpoint {
                 WriteError::Changed => ApplyError::DestinationChanged(path.clone()),
                 error => write_error(path, error),
             })?;
-        let (metadata, extended) = updated
-            .snapshot(
-                super::capture_for(policy, destination.metadata.kind()),
-                &mut |_| control(),
-            )
-            .map_err(|source| super::metadata_error(Some(path.clone()), source))?;
-        let version = metadata_version(
-            current.version().content(),
-            &observed(&metadata, Some(&extended)),
-            policy,
-        );
-        Ok(self.confirm_written(path, version, &metadata, policy, control))
+        #[cfg(test)]
+        tests::after_write();
+        let capture = super::capture_for(policy, destination.metadata.kind());
+        let mut snapshot = |entry: foldover_fs::UpdatedEntry| {
+            let (stat, extended) = entry
+                .snapshot(capture, &mut |_| control())
+                .map_err(|error| super::metadata_error(Some(path.clone()), error))?;
+            let version = metadata_version(
+                current.version().content(),
+                &observed(&stat, Some(&extended)),
+                policy,
+            );
+            Ok::<_, ApplyError>((stat, version))
+        };
+        let (metadata, stored) = snapshot(updated)?;
+        // The driver strips special bits on chmod and derives executable
+        // bits from the destination when permissions are ignored. In those
+        // cases even a match with the raw source is not independent proof.
+        let special_modes =
+            (source_entry.metadata.permissions() | destination.metadata.permissions()) & 0o7000
+                != 0;
+        let executable_only = policy.permissions() == foldover_types::Propagation::Ignore
+            && source_entry.metadata.kind() == NodeKind::File
+            && source_entry.metadata.permissions() & 0o111 != 0;
+        if stored != from.version() || special_modes || executable_only {
+            // Measure the representation independently, including mtime rounding.
+            let reference = self
+                .root
+                .project_metadata(
+                    path,
+                    destination.metadata(),
+                    &source.root,
+                    source_entry.metadata(),
+                    &run.options,
+                )
+                .map_err(|error| {
+                    write_error(path, WriteError::MetadataVerification(Box::new(error)))
+                })?;
+            let (_, intended) = snapshot(reference)?;
+            if stored != intended {
+                return Ok(Written::unobserved(intended));
+            }
+        }
+        Ok(self.confirm_written(path, stored, &metadata, policy, control))
     }
 
     /// A rename can change ctime, and an independent edit can preserve the
@@ -411,8 +445,6 @@ impl LocalEndpoint {
         policy: MetadataPolicy,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Written {
-        #[cfg(test)]
-        tests::after_write();
         let observed_at = SystemTime::now();
         if let Ok(Some(placed)) = self.entry_at(path)
             && placed.metadata.identity() == expected.identity()

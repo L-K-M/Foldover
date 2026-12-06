@@ -32,7 +32,12 @@ cannot prove the placed file.
   same way a scan does. It confirms the placed regular file's content and
   synced metadata through one checked descriptor before pairing that stat
   with the staged version. Metadata-only writes also confirm the file
-  content before recording a fingerprint. If an independent edit is found,
+  content before recording a fingerprint. When the held destination reports
+  different metadata than requested, or the policy transforms mode bits,
+  Foldover applies the same policy to a
+  private, empty sibling to measure the target’s representation, including
+  timestamp rounding. If that representation cannot be measured, the path
+  reports a verification failure. If an independent edit is found,
   the base keeps the content Foldover wrote or previously verified and the
   next scan reads the edit. Directories and symbolic links report the entry
   the write placed or created.
@@ -64,6 +69,8 @@ cannot prove the placed file.
 
 - Confirming a local regular file costs one read at write time. A later
   scan can reuse a matching, settled fingerprint until its periodic reread.
+  The first scan after upgrading rechecks local files and directories with
+  older fingerprints, which could have recorded an unconfirmed write.
 - Moves still report only a version; a moved file is read again by the
   next run.
 - **Undo forgets what it writes.** Before an undo batch writes its

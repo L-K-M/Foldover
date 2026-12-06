@@ -188,11 +188,57 @@ fn post_write_metadata_does_not_adopt_an_independent_permission_change() {
     assert!(stored.observed.is_none());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn post_write_metadata_does_not_adopt_an_independent_attribute_change() {
+    let (stored, expected) = metadata_write_before_edit(|target| {
+        #[cfg(target_os = "linux")]
+        let name = "user.ch.lkmc.foldover.test";
+        #[cfg(target_os = "macos")]
+        let name = "ch.lkmc.foldover.test";
+        let handle = fs::File::open(target).unwrap();
+        rustix::fs::fsetxattr(&handle, name, b"new tag", rustix::fs::XattrFlags::empty()).unwrap();
+    });
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
 #[test]
 fn post_write_metadata_keeps_the_completed_write_when_the_file_disappears() {
     let (stored, expected) = metadata_write_before_edit(|target| fs::remove_file(target).unwrap());
     assert_eq!(stored.version, expected);
     assert!(stored.observed.is_none());
+}
+
+#[test]
+fn post_write_metadata_preserves_the_targets_mode_representation() {
+    let pair = pair();
+    let file = path(b"file");
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o1755)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    assert_ne!(stored.version, left.entries()[&file].version());
+    assert_eq!(
+        stored.version,
+        observe(&pair.right).entries()[&file].version()
+    );
+    assert!(stored.observed.is_some());
+    assert_eq!(names(pair.right_directory.path()), ["file"]);
 }
 
 #[test]

@@ -199,9 +199,11 @@ impl EntryMetadata {
     /// observations across processes. Persisted to skip unchanged entries.
     pub fn stat_key(&self) -> Vec<u8> {
         let mut key = Vec::with_capacity(STAT_KEY_BYTES);
+        // Earlier regular-file and directory keys could be paired with a
+        // version the destination never confirmed after a write (ADR 0056).
         key.push(match self.kind {
-            NodeKind::File => 1,
-            NodeKind::Directory => 2,
+            NodeKind::File => 5,
+            NodeKind::Directory => 6,
             NodeKind::Symlink => 3,
             NodeKind::Other => 4,
         });
