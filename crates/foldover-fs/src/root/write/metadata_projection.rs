@@ -38,10 +38,8 @@ impl Root {
 
         // apply_permissions can leave an existing mode alone. Starting at
         // the pre-update bits reproduces that decision, including set-ID.
-        rustix::fs::fchmod(
-            &probe,
-            Mode::from_raw_mode((original.permissions() & 0o7777) as _),
-        )?;
+        let original_mode = original.permissions() & 0o7777;
+        seed_mode(&probe, original_mode, rustix::fs::fchmod)?;
         metadata::apply(
             &source_file,
             source_expected,
@@ -54,6 +52,20 @@ impl Root {
         }
         Ok(UpdatedEntry(probe))
     }
+}
+
+fn seed_mode<'a>(
+    probe: &'a OwnedFd,
+    expected: u32,
+    chmod: impl FnOnce(&'a OwnedFd, Mode) -> rustix::io::Result<()>,
+) -> Result<(), WriteError> {
+    chmod(probe, Mode::from_raw_mode(expected as _))?;
+    // Some filesystems silently clear set-ID bits. Applying the policy from
+    // a different starting mode cannot explain the existing entry's result.
+    if EntryMetadata::from_file(probe)?.permissions() & 0o7777 != expected {
+        return Err(WriteError::UnsupportedEntry);
+    }
+    Ok(())
 }
 
 struct ProbeName<'a> {
@@ -116,6 +128,20 @@ mod tests {
         MetadataPolicy::new(Propagation::Sync, Propagation::Sync, Propagation::Sync),
         Durability::Standard,
     );
+
+    #[test]
+    fn projection_refuses_a_mode_bit_dropped_by_the_filesystem() {
+        let probe = tempfile::tempfile().unwrap().into();
+        // A filesystem may report successful chmod while clearing set-group-ID.
+        let result = seed_mode(&probe, 0o2640, |fd, requested| {
+            rustix::fs::fchmod(fd, requested & !Mode::SGID)
+        });
+        assert_eq!(
+            EntryMetadata::from_file(&probe).unwrap().permissions() & 0o7777,
+            0o640
+        );
+        assert!(matches!(result, Err(WriteError::UnsupportedEntry)));
+    }
 
     #[test]
     fn file_projection_strips_set_id_without_touching_payload_or_target() {
