@@ -153,6 +153,48 @@ fn post_write_scan_sees_same_size_edit_after_metadata_update() {
     check_next_scan(&pair, &file, stored);
 }
 
+fn metadata_write_before_edit(
+    edit: impl FnOnce(std::path::PathBuf) + 'static,
+) -> (Written, EntryVersion) {
+    let pair = pair();
+    let file = path(b"file");
+    let target = pair.right_directory.path().join("file");
+    let source = pair.left_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    AFTER_WRITE.set(Some(Box::new(move || edit(target))));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    (stored, left.entries()[&file].version())
+}
+
+#[test]
+fn post_write_metadata_does_not_adopt_an_independent_permission_change() {
+    let (stored, expected) = metadata_write_before_edit(|target| {
+        fs::set_permissions(target, fs::Permissions::from_mode(0o600)).unwrap();
+    });
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
+#[test]
+fn post_write_metadata_keeps_the_completed_write_when_the_file_disappears() {
+    let (stored, expected) = metadata_write_before_edit(|target| fs::remove_file(target).unwrap());
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
 #[test]
 fn run_scopes_started_together_have_distinct_canonical_names() {
     let first = RunScope::new(std::time::UNIX_EPOCH, crate::test_pair(), OPTIONS);

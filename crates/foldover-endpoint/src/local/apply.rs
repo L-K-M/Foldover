@@ -11,9 +11,10 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use foldover_fs::{Displaced, Placement, WriteError};
+use foldover_fs::{Displaced, EntryMetadata, Placement, WriteError};
 use foldover_types::{
-    EntryContent, EntryKind, EntryVersion, InvalidSyncPath, PairId, PairOptions, SyncPath,
+    EntryContent, EntryKind, EntryVersion, InvalidSyncPath, MetadataPolicy, PairId, PairOptions,
+    SyncPath,
 };
 
 use super::archive::{ARCHIVE_ROOT, unique_run_name};
@@ -315,29 +316,13 @@ impl LocalEndpoint {
             self.set_aside(displaced, path, run)?;
         }
 
-        #[cfg(test)]
-        tests::after_write();
-        let observed_at = SystemTime::now();
         match version {
-            // A rename can move ctime. Even the same inode with the
-            // staged size and mtime may now contain an independent edit.
             Some((version, staged)) => {
-                let placed = self.entry_at(path).ok().flatten().filter(|placed| {
-                    placed.metadata.identity() == staged.identity()
-                        && placed.metadata.size() == staged.size()
-                        && placed.metadata.modified() == staged.modified()
-                });
-                Ok(match placed {
-                    Some(placed)
-                        if self.entry_version(&placed, policy, control).ok() == Some(version) =>
-                    {
-                        written(version, &placed, observed_at)
-                    }
-                    _ => Written::unobserved(version),
-                })
+                Ok(self.confirm_written(path, version, &staged, policy, control))
             }
             // Links carry no copied metadata; record what was placed.
             None => {
+                let observed_at = SystemTime::now();
                 let placed = self
                     .entry_at(path)?
                     .ok_or_else(|| ApplyError::DestinationChanged(path.clone()))?;
@@ -387,8 +372,10 @@ impl LocalEndpoint {
             // Link metadata is not copied; the content already matches.
             return Ok(Written::unobserved(current.version()));
         }
-        self.root
-            .update_metadata(
+        let policy = run.options.metadata();
+        let updated = self
+            .root
+            .update_metadata_observed(
                 path,
                 destination.metadata(),
                 &source.root,
@@ -399,46 +386,44 @@ impl LocalEndpoint {
                 WriteError::Changed => ApplyError::DestinationChanged(path.clone()),
                 error => write_error(path, error),
             })?;
+        let (metadata, extended) = updated
+            .snapshot(
+                super::capture_for(policy, destination.metadata.kind()),
+                &mut |_| control(),
+            )
+            .map_err(|source| super::metadata_error(Some(path.clone()), source))?;
+        let version = metadata_version(
+            current.version().content(),
+            &observed(&metadata, Some(&extended)),
+            policy,
+        );
+        Ok(self.confirm_written(path, version, &metadata, policy, control))
+    }
+
+    /// A rename can change ctime, and an independent edit can preserve the
+    /// inode, size and mtime. Only a confirming read can bind the live stat
+    /// to the version of the completed write. This observation is optional.
+    fn confirm_written(
+        &self,
+        path: &SyncPath,
+        version: EntryVersion,
+        expected: &EntryMetadata,
+        policy: MetadataPolicy,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Written {
         #[cfg(test)]
         tests::after_write();
         let observed_at = SystemTime::now();
-        let updated = self
-            .entry_at(path)?
-            .ok_or_else(|| ApplyError::DestinationChanged(path.clone()))?;
-        let policy = run.options.metadata();
-        if updated.metadata.kind() == NodeKind::File
-            && let Ok(actual) = self.entry_version(&updated, policy, control)
+        if let Ok(Some(placed)) = self.entry_at(path)
+            && placed.metadata.identity() == expected.identity()
+            && placed.metadata.kind() == expected.kind()
+            && placed.metadata.size() == expected.size()
+            && placed.metadata.modified() == expected.modified()
+            && self.entry_version(&placed, policy, control).ok() == Some(version)
         {
-            // An independent write is a change for the next run. Keep the
-            // verified content in the base even if the new stat shows that edit.
-            let version = EntryVersion::new(current.version().content(), actual.metadata());
-            return Ok(
-                if updated.metadata.identity() == destination.metadata.identity()
-                    && actual == version
-                {
-                    written(version, &updated, observed_at)
-                } else {
-                    Written::unobserved(version)
-                },
-            );
+            return written(version, &placed, observed_at);
         }
-        let mut checkpoint = |_| control();
-        let extended = self.optional_extended_metadata(&updated, policy, &mut checkpoint)?;
-        let version = metadata_version(
-            current.version().content(),
-            &observed(&updated.metadata, extended.as_ref()),
-            run.options.metadata(),
-        );
-        Ok(
-            if updated.metadata.kind() == NodeKind::Directory
-                && destination.metadata.kind() == NodeKind::Directory
-                && updated.metadata.identity() == destination.metadata.identity()
-            {
-                written(version, &updated, observed_at)
-            } else {
-                Written::unobserved(version)
-            },
-        )
+        Written::unobserved(version)
     }
 
     /// Move the file or link at `from`, still `current`, to `to`, creating
