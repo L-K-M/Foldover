@@ -74,6 +74,9 @@ All notable changes to this project are documented here. The format follows
   the preview.
 - Recovery leaves interrupted writes in place when their folder could
   not be scanned, and still recovers them in readable folders.
+- The pair editor shows the option to skip unchanged SFTP files only when it
+  changes how the selected folders are checked. Swift clients using the
+  previous pair-options initializer again get target-only checks by default.
 
 ### Changed
 
