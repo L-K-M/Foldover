@@ -509,8 +509,9 @@ impl Engine {
         Ok(self.pairs.end_run(id, end)?)
     }
 
-    /// At an agent start, the runs the agent before it never saw end;
-    /// `unclean` when that agent stopped uncleanly.
+    /// Returns the runs the previous agent left unfinished. If `previous` is
+    /// unclean, Foldover counts a crash for each newly interrupted run. If the
+    /// stop is unknown, interrupted runs wait for a person to resume them.
     pub fn interrupted_at_start(
         &mut self,
         previous: foldover_state::PreviousStop,
