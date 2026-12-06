@@ -83,9 +83,12 @@ impl PairStore {
 
     /// At an agent start, the runs the agent before it never saw end;
     /// `unclean` when that agent stopped uncleanly.
-    pub fn interrupted_at_start(&mut self, unclean: bool) -> Result<Vec<InterruptedRun>, Error> {
+    pub fn interrupted_at_start(
+        &mut self,
+        previous: foldover_db::PreviousStop,
+    ) -> Result<Vec<InterruptedRun>, Error> {
         self.database
-            .interrupted_at_start(unclean)?
+            .interrupted_at_start(previous)?
             .into_iter()
             .map(interrupted)
             .collect()
@@ -135,6 +138,8 @@ fn milliseconds(time: SystemTime) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::PreviousStop::{Clean, Unclean};
+
     use foldover_types::SyncMode;
 
     use super::super::tests::{draft, location};
@@ -157,7 +162,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.interrupted_at_start(true).unwrap(),
+            store.interrupted_at_start(Unclean).unwrap(),
             [InterruptedRun {
                 pair: pair.id(),
                 started,
@@ -168,7 +173,7 @@ mod tests {
             }]
         );
         store.forget_interrupted(pair.id()).unwrap();
-        assert!(store.interrupted_at_start(false).unwrap().is_empty());
+        assert!(store.interrupted_at_start(Clean).unwrap().is_empty());
 
         store
             .admit_run(
@@ -181,6 +186,6 @@ mod tests {
             )
             .unwrap();
         store.end_run(pair.id(), RunEnd::Spent).unwrap();
-        assert!(store.interrupted_at_start(false).unwrap().is_empty());
+        assert!(store.interrupted_at_start(Clean).unwrap().is_empty());
     }
 }

@@ -115,33 +115,21 @@ row (`wrote`, `keep_journal`) rather than a list of names, since the
 journal itself holds exactly the chain. Manual-pair resume
 (`Work::Resume`, persisted skips, schema v32) is implemented too.
 
-- **Marker table, not a history row.** A new table in a v31 migration
-  (`SCHEMA_VERSION` was 30 when this was planned):
-  `interrupted_run (pair_id PRIMARY KEY REFERENCES pair ON DELETE CASCADE,
-  started_ms, trigger, revision, resume, unclean, chain)`. Keying by
-  pair means a new admission replaces an older marker, so a stale
-  marker can never outlive a newer run. `run_history` is unchanged: no
-  open rows, no new outcome, no `minimum_reader` bump, and the
-  scheduler's history readers (`schedule.rs:745-755,979-986`) keep
-  seeing only finished runs. Older agents refuse the newer
-  `user_version` (`database.rs:1330-1335`); the migration backup covers
-  downgrades.
-- **Write at admission.** Capture `started` once in `Jobs::start` and
-  write the marker there while `engine_guard` is held
-  (`sync.rs:566-576`). `publish_claim` holds the jobs lock and has no
-  engine handle, and the lock order is engine before jobs
-  (`sync.rs:455-457`). Pass that same `started` into the worker
-  (today it captures its own at :589) so the marker and the history row
-  agree. Only Sync and Scheduled work write markers. Previews write
-  nothing, and Undo writes none: a killed Undo leaves its unspent
-  journal rows, and undoing again continues it.
+- **Marker table.** Schema v31 added `interrupted_run`, keyed by pair.
+  It stores `started_ms`, `trigger`, `revision`, `resume`, `state`,
+  `unclean`, `wrote`, `keep_journal` and `chain_ms`. Admitting a new
+  run replaces its predecessor's marker. History holds finished runs.
+- **Write at admission.** A writing run's marker and its history share
+  one start time. Local catalog runs are admitted in `Jobs::start`;
+  target catalog runs first reconcile their checkpoint. The pair's job
+  reservation lasts through completion. Preview and Undo do not admit
+  a writing run.
 - **Chain instead of name continuation.** Each attempt keeps its own
-  run name and archive folder, minted as today inside `execute`
-  (`run.rs:1319`). The run's first non-empty journal batch appends its
-  name to the marker's `chain` in the same transaction, and
-  `REPLACE_OTHER_RUNS` deletes only runs outside the chain. A new
-  admission copies the previous marker's chain. An attempt killed before
-  its first write adds nothing, which is correct because it wrote
+  run name and archive folder. The first nonempty journal batch marks
+  the run as having written in the same transaction. When the new
+  admission continues a journal, its first batch keeps the earlier
+  rows. Otherwise it replaces them. An attempt killed before its first
+  committed batch contributes no journal entries, because it recorded
   nothing. This avoids the costs of reusing a name: no name injection
   (`RunScope::named` is `pub(crate)` and drops `pace`,
   `local/apply.rs:84-97`), no `seq` seeding against
@@ -150,44 +138,34 @@ journal itself holds exactly the chain. Manual-pair resume
   after the new content is already placed (`foldover-fs/src/root/write.rs:530-545`,
   `local/apply.rs:273-285`), and on SFTP the rename fails before
   placement (`sftp.rs:1255-1278`).
-- **Undo spans the chain.** `Database::journal` reads only `max(run)`
-  (`journal.rs:122-126`). It becomes "every run left in the pair's
-  journal, newest run first, `seq` descending"; `REPLACE_OTHER_RUNS`
-  guarantees those runs form one chain. `JournalEntry` carries its own
-  run, so archive lookups (`run/undo.rs:321-347`) use the entry's run,
-  and spending deletes every run undone. Run names start with their
-  start time, so name order is chronological.
+- **Undo spans the chain.** The journal holds the runs being continued.
+  Undo visits their entries newest first, identifies each entry's
+  archive by its run and spends the journal on completion.
 - **Retention bound.** Archive folders are pruned by the time in their
   name at the end of every finished run (`run.rs:1495-1513`,
   `local/archive.rs:505-522`). A chain whose oldest run is older than
-  `ARCHIVE_RETENTION` minus one day is dropped at admission: the run
-  starts a fresh journal, and the status says Undo will not cover the
-  earlier attempt.
+  `ARCHIVE_RETENTION` minus one day is ineligible for continuation.
+  The next first nonempty batch starts a fresh journal.
 - **Clear on every exit path.** In `spawn` after `catch_unwind`
   (`sync.rs:848-861`), so a panicking job (published as "The job
   crashed", with no history row) does not leave a resumable marker:
   - `Finished`: delete the marker.
   - A person's cancel: delete it. The journal halves stay until the
     next run replaces them, as for any cancelled run today.
-  - `NeedsApproval`, `Failed`, a crash: keep the chain and set
-    `resume = off`. The next admitted run continues the chain, and
-    scheduled pairs re-run on their cadence as today.
-  - Agent killed: the row stays with `resume = auto`.
-- **Saved edits at startup.** `Engine::open` activates saved edits
-  before anything else runs (`configuration.rs:133-136`,
-  `database/pending.rs:97-115`), so "refuse to resume over a saved
-  edit" can never fire. Instead, resume always runs under the activated
-  revision. When activation changes roots or metadata categories,
-  `apply_update` deletes the base, resolutions, snapshot and journal
-  (`pending.rs:143-156`); it deletes the marker in the same transaction,
-  because nothing is left to continue. The marker's `revision` lets the
-  manual-pair branch below tell that settings changed.
-- **Crash-loop bound.** `note_start` already reports whether this start
-  found the previous agent stopped uncleanly
-  (`crates/foldover-db/src/database/starts.rs:24-37`). On an unclean
-  start, increment `unclean` on every `auto` marker; at 2, set
-  `resume = off` and show why. Clean stops (SIGTERM, reboots) never
-  count, because the reason to resume is the reboot case. Safe mode alone
+  - A failure, panic or request for approval marks the attempt ended.
+    A later writing run can continue its journal.
+  - A killed agent leaves a running marker.
+- **Saved edits at startup.** The engine activates saved edits first.
+  Changes to roots or metadata categories clear the marker with the base
+  and journal. Other revision changes hold a person's interrupted run
+  and its ordinary schedule. A scheduled continuation uses the active
+  settings and retains its scheduled history trigger.
+- **Crash-loop bound.** The running marker identifies an unclean stop.
+  A graceful shutdown clears it; a power loss or forced reboot can leave
+  it in place. Two unclean stops hold the interrupted run for a person.
+  An unreadable crash record also holds affected runs across restarts.
+  Failure to read interrupted runs from the database stops startup
+  before the scheduler or clients can start work. Safe mode alone
   is not enough: it needs three unclean stops in five minutes
   (`safe_mode.rs:12-13`), and with launchd's 30 s `ThrottleInterval`,
   restarts land at D+30, 2D+60 and 3D+90 seconds. A run that crashes the
@@ -219,30 +197,13 @@ journal itself holds exactly the chain. Manual-pair resume
   `automation_hold`, pair pause and environment holds are checked only in
   `run_due`/`run_due_at` (`schedule.rs:700-768`), not in `Jobs::start`.
   The gentle-effort slot rule still applies.
-- **Manual pairs resume automatically (owner decision, 2026-11-15).** A
-  marker written by manual work gets `resume = auto` like scheduled
-  work, and the scheduler starts it as a new `Work::Resume`. The
-  rejected alternative was `resume = off` with "Interrupted, sync again
-  to finish". Ship this as a second W3 slice, after the core marker,
-  status and chain: it needs persisted skips first. `Work::Scheduled`
-  is wrong for manual work:
-  - It runs `RunContext::Unattended`, whose fuse stops only above 50% of
-    a side's paths; an interactive run asks above 50 deletions and 1%
-    (`crates/foldover-engine/src/gates.rs:1-4,56-76`). A scheduled-mode
-    resume could archive half a folder nobody reviewed.
-  - It also uses gentle effort (`sync.rs:54-59`), never remounts a share
-    (`:977-982`), records the scheduled trigger
-    (`foldover-service/src/history.rs:57-60`) and never lifts an undo
-    hold (`:1093-1098`).
-
-  `Work::Resume` therefore runs with:
-  - interactive deletion gating;
-  - full effort, the share remount and the manual history trigger,
-    like a person's sync;
-  - persisted skips, so "skip in the next run" survives the restart
-    (a new table in the v31 migration, spent as today at `sync.rs:599`);
-  - a refusal when the marker's `revision` differs from the active one.
-    That pair shows "Interrupted, settings changed, sync again".
+- **Manual pairs resume automatically (owner decision, 2026-11-15).**
+  A continuation preserves the original trigger. Scheduled work uses
+  unattended deletion gating and the configured automatic effort.
+  A person's run uses interactive deletion gating, full effort, the
+  share remount and a manual history entry. Its saved skips persist
+  in `pending_skip` (schema v32). A new revision holds this run and
+  the pair's schedule until a person acts.
 
   It still stops with `NeedsApproval` above the interactive fuse and for
   `review_policy = required` (`run.rs:1234-1252`): it starts unattended
@@ -267,7 +228,7 @@ journal itself holds exactly the chain. Manual-pair resume
   - Journal: two attempts keep both runs, a third non-chain run
     replaces them, and Undo restores both halves newest first from their
     own archive folders.
-  - Extend `cargo xtask agent-smoke` with kill-mid-run-and-restart.
+  - The agent process smoke kills a real writing run after a batch commits.
 
 ### W2: post-write snapshots (local first, then SFTP)
 
@@ -275,9 +236,8 @@ journal itself holds exactly the chain. Manual-pair resume
 local folders and SFTP (one LSTAT after placement), with Undo dropping
 the rows of the paths it writes. Moves still report no observation.
 
-Files a run writes have no stored fingerprint, because the snapshot is
-taken before the run, so the continuing run re-reads the whole written
-set.
+Before W2, a scan observed the tree before writing. The continuing run
+had to read the written paths again.
 
 - **Endpoint API change.** Every write call returns only a version:
   `copy_from` and `update_metadata_from` return `EntryVersion`, and
@@ -325,14 +285,14 @@ set.
   nothing already written; asserting that needs a read counter. Undo
   drops reverted rows, put-backs included.
 
-### W1: stat-trust observation for SFTP targets (needs ADR + owner decision)
+### W1: stat-trust observation for SFTP targets
 
 **Status:** record-keeping targets are implemented as
 [ADR 0057](adr/0057-sftp-stat-trust.md). Two refinements: a failed copy,
 archive or move drops its path's row whatever the cause, which costs one
 reread; the per-pair opt-in is `remote_stats` (schema v33).
 
-Today the SFTP observe reads every file on every run. ADR 0028's
+Before W1, SFTP observation read every file on every run. ADR 0028's
 "contents and link targets are re-read" is a deliberate contract, so
 this is a policy change, not a refactor.
 
@@ -375,17 +335,12 @@ this is a policy change, not a refactor.
 - **Symlinks are out of scope.** Link targets stay read; a READLINK is
   one small round trip, and a same-length target swap with `touch -h -r`
   would otherwise reuse a stale target.
-- **Racy window across two clocks.** `observed_at` comes from this
-  Mac's clock (`sftp.rs:780`); `mtime` comes from the server's clock, in
-  whole seconds. If the server runs 3 s or more behind, a just-edited
-  file looks settled and a same-second, same-size edit reuses a stale
-  version. Owner decision (2026-11-15): a fixed SFTP window of one hour.
-  A fingerprint is settled only when the file's server mtime is more
-  than an hour before this Mac's `observed_at`. Nearly all backup files
-  are older, so it costs little and needs no clock measurement. The
-  rejected alternative was measuring the offset from files Foldover
-  creates. Skew beyond an hour is outside the guarantee, and the ADR
-  says so. Tests cover skew in both directions within the hour.
+- **Settling across two clocks.** An SFTP fingerprint qualifies only
+  when the server's file mtime is strictly more than one hour before
+  this Mac began reading it. At exactly one hour Foldover reads it
+  again. A server behind this Mac by an hour or more can make a recent
+  change appear settled too soon. A server ahead delays reuse. The
+  window avoids a remote clock probe ([ADR 0057](adr/0057-sftp-stat-trust.md)).
 - **Refresh on confirming reads, in scope only.** Today's post-read
   equality check returns `known` with its old `observed_at`
   (`sftp.rs:782-791`), so an aged fingerprint would be re-read forever
@@ -417,7 +372,7 @@ this is a policy change, not a refactor.
   - Matching stat → no session request; changed stat → read.
   - Clock skew in both directions.
   - Missing size or mtime → no reuse.
-  - A source side is never reused.
+  - A source side is always reread unless the pair opts in.
   - A confirming read refreshes the age on in-scope sides only.
   - A contradicted fingerprint is dropped.
 
@@ -426,46 +381,22 @@ this is a policy change, not a refactor.
   memory endpoint's empty-key fingerprint never reuses (`memory.rs:594`).
   The ADR says so.
 
-### W4: resume copies killed in flight (optional, last)
+### W4: resume copies killed in flight
 
-**Status:** implemented as [ADR 0058](adr/0058-sftp-resumed-uploads.md).
-No offset is persisted: every byte more than the write window before the
-kept file's end was acknowledged, so the resume point follows from the
-remote size. Copies from SFTP or paired-Mac sources still start over.
-Unlike the mechanism below, a partial is named for its content and the
-state of the file it was read from, so only that file, not written
-since, continues it.
+Implemented in [ADR 0058](adr/0058-sftp-resumed-uploads.md). For a
+local file of at least 16 MiB and a record-keeping SFTP destination,
+Foldover can continue an upload from a private partial named for the
+content and the source file's size, modification time, change time and
+inode. Both local timestamps must be at least three seconds old when
+the copy starts. On shares without reliable change times, matching
+coarse timestamps cannot prove that the source stayed unchanged.
 
-Killed staged copies go to the leftover pass on every endpoint kind, and
-SFTP destinations never keep partials.
-
-- **Mechanism:**
-  - Keep pipelined writes: 16 × 32 KiB in flight, with replies matched
-    first-in-first-out (`foldover-net/src/sftp.rs:31-35,493-556`).
-    Persist the contiguous acknowledged offset.
-  - On resume, clamp the offset to the remote file's size and truncate
-    beyond it.
-  - Keep the partial under `.foldover/partial/<digest>`, keyed as ADR
-    0034 keys local partials.
-  - Exclude `records=source` targets.
-- **Not sequential staging.** That drops the pipeline to one request in
-  flight, about 16× slower on exactly the large files this is for.
-- **Tell staged copies from displaced originals.** Both share the
-  `.foldover-tmp-*` prefix, so mark one, for example with a name suffix
-  or the partial marker itself.
-- **Trust decision in the ADR.** This reverses ADR 0034's refusal of
-  SFTP resume. ADR 0034's local resume hashes the kept destination bytes
-  (`partial.rs:74-110`). W4 hashes the source's prefix, which verifies
-  the source, not what the server stored, and a WRITE acknowledgement is
-  not durability. Owner decision (2026-11-15): trust the server's
-  acknowledgements and read nothing back. The rejected alternative was
-  reading the kept prefix back and hashing it. Clamping the offset to
-  the remote file's size still catches a short file. A prefix the server
-  acknowledged but lost or corrupted, for example on a NAS power loss,
-  goes undetected until the next full re-read: the weekly
-  re-verification under W1, or the next run without it. The ADR states
-  this trade and that it applies to SFTP destinations only; local and
-  paired-Mac partials keep ADR 0034's hash of the kept bytes.
+On restart, Foldover subtracts the maximum outstanding write window
+(16 × 32 KiB) from the remote partial's length, with a lower bound
+of zero, truncates there and sends the rest again. It persists no
+offset. The retained prefix relies on server acknowledgements. An
+oversized partial or a different source state starts a fresh upload.
+Copies from SFTP and paired-Mac sources also start over.
 
 ## Follow-ups outside this plan
 
@@ -492,8 +423,11 @@ SFTP destinations never keep partials.
 - SFTP: `sftp-server` fixture tests for W1.
 - `scripts/device-matrix.sh` for local post-write fingerprints on the
   four disk-image file systems; SMB checked manually.
-- `cargo xtask agent-smoke` extended: kill the agent mid-run, restart,
-  assert `Interrupted` then resume for a scheduled pair.
+- The process smoke with an authorized client kills a manual sync after
+  its first committed journal batch. With the pair paused, restart and
+  inspect the interruption, decline it and check that Undo rows survive.
+  Service tests cover a scheduled continuation on the first tick. The
+  standalone macOS client can verify refusal to start with unreadable state.
 - Performance: rerun the million-file SFTP pipeline
   (`perf/run-qualification.py`) before and after W1+W2; report observe
   wall time and remote request counts in `docs/performance/`.

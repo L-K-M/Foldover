@@ -74,24 +74,26 @@ impl Service {
     /// The agent's service over the default state. Its start is recorded,
     /// and a start after a crash loop enters safe mode (PLAN.md §4.2).
     pub fn open() -> Result<Self, foldover_engine::Error> {
-        let mut engine = Engine::open(&StateLocation::Default)?;
-        let now = std::time::SystemTime::now();
-        // Counting crashes must never be what keeps the agent from
-        // starting: without the record, it starts outside safe mode.
-        let stops = engine.note_start(now).unwrap_or_else(|error| {
-            eprintln!("foldoverd: unclean stops cannot be counted: {error}");
-            Vec::new()
-        });
-        // This start found the agent before it stopped uncleanly.
-        let unclean = stops.last() == Some(&now);
-        // Runs that ended with the agent before this one show as
-        // interrupted, before the scheduler can start anything (ADR 0055).
-        let interrupted = engine
-            .interrupted_at_start(unclean)
-            .unwrap_or_else(|error| {
-                eprintln!("foldoverd: interrupted runs cannot be read: {error}");
-                Vec::new()
-            });
+        Self::start(
+            Engine::open(&StateLocation::Default)?,
+            std::time::SystemTime::now(),
+        )
+    }
+
+    fn start(
+        mut engine: Engine,
+        now: std::time::SystemTime,
+    ) -> Result<Self, foldover_engine::Error> {
+        // The service remains available when crash counting fails. Interrupted
+        // runs wait for a person when the prior stop cannot be established.
+        let (previous_stop, stops) = match engine.note_start(now) {
+            Ok(start) => (start.previous_stop, start.unclean_stops),
+            Err(error) => {
+                eprintln!("foldoverd: unclean stops cannot be counted: {error}");
+                (foldover_engine::PreviousStop::Unknown, Vec::new())
+            }
+        };
+        let interrupted = engine.interrupted_at_start(previous_stop)?;
         // Without revisions, a person's interrupted sync waits for them.
         let revisions = match engine.pairs() {
             Ok(pairs) => pairs
@@ -771,6 +773,8 @@ async fn health(request: Request, safe_mode: Option<u32>) -> Result<Value, RpcEr
 
 #[cfg(test)]
 mod tests {
+    use foldover_engine::PreviousStop::{Clean, Unclean};
+
     use super::*;
     use foldover_engine::{
         Completion, Environment, MountSources, NetworkCost, PowerMode, local_time,
@@ -1157,7 +1161,7 @@ mod tests {
             engine.note_start(at(1)).unwrap();
             engine.note_start(at(2)).unwrap();
             engine.note_start(at(3)).unwrap();
-            engine.note_start(at(4)).unwrap()
+            engine.note_start(at(4)).unwrap().unclean_stops
         };
         service.safe_mode.judge(&stops, at(4));
 
@@ -1188,7 +1192,7 @@ mod tests {
         assert_eq!(status(&service).await.safe_mode, None);
         // The stops behind it are forgotten.
         let engine = service.engine.lock().unwrap();
-        assert_eq!(engine.note_start(at(5)).unwrap(), [at(5)]);
+        assert_eq!(engine.note_start(at(5)).unwrap().unclean_stops, [at(5)]);
     }
 
     #[tokio::test]
@@ -1708,7 +1712,9 @@ mod tests {
         engine
             .admit_run(id, SystemTime::now(), run, revision, resume)
             .unwrap();
-        let interrupted = engine.interrupted_at_start(unclean).unwrap();
+        let interrupted = engine
+            .interrupted_at_start(if unclean { Unclean } else { Clean })
+            .unwrap();
         let revisions = std::collections::HashMap::from([(id, revision)]);
         drop(engine);
         service.jobs.load_interrupted(&interrupted, &revisions);
@@ -1763,7 +1769,7 @@ mod tests {
                 .engine
                 .lock()
                 .unwrap()
-                .interrupted_at_start(false)
+                .interrupted_at_start(Clean)
                 .unwrap()
                 .is_empty()
         );
@@ -1844,7 +1850,8 @@ mod tests {
             false,
         );
 
-        let (cancel, _claim) = service.jobs.hold_claim(id, sync::Work::Scheduled);
+        let chosen = service.jobs.resumable()[&id];
+        let (cancel, _claim) = service.jobs.hold_claim(id, chosen);
         service
             .handle(Request::call(2, SYNC_CANCEL, Some(key)))
             .await
@@ -1885,7 +1892,7 @@ mod tests {
         );
         assert!(matches!(
             service.jobs.resumable().get(&id),
-            Some(Work::Resume)
+            Some(Work::Resume(foldover_engine::WritingRun::Manual))
         ));
         assert_eq!(run_due_started(&service, at(30)).await, [id]);
         assert_eq!(settled(&service, &key).await["state"], "finished");
@@ -1923,7 +1930,7 @@ mod tests {
                     foldover_engine::Resume::Auto,
                 )
                 .unwrap();
-            (revision, engine.interrupted_at_start(false).unwrap())
+            (revision, engine.interrupted_at_start(Clean).unwrap())
         };
         let changed = std::collections::HashMap::from([(id, revision + 1)]);
         service.jobs.load_interrupted(&interrupted, &changed);
@@ -1932,7 +1939,11 @@ mod tests {
         assert!(
             service
                 .jobs
-                .start(&service.engine, id, sync::Work::Resume)
+                .start(
+                    &service.engine,
+                    id,
+                    sync::Work::Resume(foldover_engine::WritingRun::Manual)
+                )
                 .is_err()
         );
         // A setting saved during the sync, still waiting when the agent
@@ -1962,7 +1973,11 @@ mod tests {
         assert!(
             service
                 .jobs
-                .start(&service.engine, id, sync::Work::Resume)
+                .start(
+                    &service.engine,
+                    id,
+                    sync::Work::Resume(foldover_engine::WritingRun::Manual)
+                )
                 .is_err()
         );
         let status = service
@@ -1973,6 +1988,138 @@ mod tests {
             (&status["state"], &status["resumes"]),
             (&json!("interrupted"), &json!(false))
         );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_crash_record_holds_the_interrupted_run() {
+        let (directory, service) = fixture();
+        let mut settings = input(directory.path(), "Notes");
+        settings["options"]["schedule"] = json!({"kind": "every", "minutes": 1});
+        let created = service
+            .handle(Request::call(1, PAIR_CREATE, Some(settings)))
+            .await
+            .unwrap();
+        let id: PairId = created["id"].as_str().unwrap().parse().unwrap();
+        {
+            let mut engine = service.engine.lock().unwrap();
+            let revision = engine.active_pair(id).unwrap().revision();
+            engine
+                .admit_run(
+                    id,
+                    SystemTime::now(),
+                    foldover_engine::WritingRun::Manual,
+                    revision,
+                    foldover_engine::Resume::Auto,
+                )
+                .unwrap();
+        }
+        drop(service);
+        let state = directory.path().join("state");
+        fs::create_dir(state.join("unclean-stops")).unwrap();
+        let reopen = || {
+            let engine = Engine::open(&StateLocation::Directory(state.clone())).unwrap();
+            Service::start(engine, SystemTime::now()).unwrap()
+        };
+        let service = reopen();
+        assert!(service.jobs.resumable().is_empty());
+        assert!(
+            service
+                .jobs
+                .start(&service.engine, id, sync::Work::Scheduled)
+                .is_err()
+        );
+        drop(service);
+        fs::remove_dir(state.join("unclean-stops")).unwrap();
+        let service = reopen();
+        assert!(matches!(
+            service.jobs.status(id),
+            foldover_proto::local::SyncStatus::Interrupted { resumes: false, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_due_schedule_cannot_replace_an_interrupted_persons_sync() {
+        let (directory, service) = fixture();
+        let mut settings = input(directory.path(), "Notes");
+        settings["options"]["schedule"] = json!({"kind": "every", "minutes": 1});
+        let created = service
+            .handle(Request::call(1, PAIR_CREATE, Some(settings)))
+            .await
+            .unwrap();
+        let key = json!({"id": created["id"]});
+        let id: PairId = created["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(first_sync(&service, &key).await["state"], "finished");
+        interrupt(
+            &service,
+            id,
+            foldover_engine::WritingRun::Manual,
+            foldover_engine::Resume::Auto,
+            false,
+        );
+        // A cadence tick that chose ordinary scheduled work before recovery was loaded.
+        assert!(
+            service
+                .jobs
+                .start(&service.engine, id, sync::Work::Scheduled)
+                .is_err()
+        );
+        let (revision, runs) = {
+            let mut engine = service.engine.lock().unwrap();
+            (
+                engine.active_pair(id).unwrap().revision(),
+                engine.interrupted_at_start(Clean).unwrap(),
+            )
+        };
+        service.jobs.load_interrupted(
+            &runs,
+            &std::collections::HashMap::from([(id, revision + 1)]),
+        );
+        let overdue = service.scheduler.started() + std::time::Duration::from_secs(120);
+        assert!(run_due_started(&service, overdue).await.is_empty());
+        assert!(
+            service
+                .jobs
+                .start(&service.engine, id, sync::Work::Scheduled)
+                .is_err()
+        );
+        assert!(matches!(
+            service.jobs.status(id),
+            foldover_proto::local::SyncStatus::Interrupted { resumes: false, .. }
+        ));
+        // A person can still preview the pair.
+        service
+            .jobs
+            .start(&service.engine, id, sync::Work::Preview)
+            .unwrap();
+        assert_eq!(settled(&service, &key).await["state"], "previewed");
+    }
+
+    #[tokio::test]
+    async fn a_stale_scheduled_continuation_cannot_start_after_dismissal() {
+        let (directory, service) = fixture();
+        let created = service
+            .handle(Request::call(
+                1,
+                PAIR_CREATE,
+                Some(input(directory.path(), "Notes")),
+            ))
+            .await
+            .unwrap();
+        let key = json!({"id": created["id"]});
+        let id: PairId = created["id"].as_str().unwrap().parse().unwrap();
+        interrupt(
+            &service,
+            id,
+            foldover_engine::WritingRun::Scheduled,
+            foldover_engine::Resume::Auto,
+            false,
+        );
+        let chosen = service.jobs.resumable()[&id];
+        service
+            .handle(Request::call(2, SYNC_CANCEL, Some(key)))
+            .await
+            .unwrap();
+        assert!(service.jobs.start(&service.engine, id, chosen).is_err());
     }
 
     #[tokio::test]
@@ -2016,7 +2163,7 @@ mod tests {
                 .engine
                 .lock()
                 .unwrap()
-                .interrupted_at_start(false)
+                .interrupted_at_start(Clean)
                 .unwrap()
                 .is_empty()
         );
@@ -2138,7 +2285,7 @@ mod tests {
                     .engine
                     .lock()
                     .unwrap()
-                    .interrupted_at_start(false)
+                    .interrupted_at_start(Clean)
                     .unwrap()
                     .is_empty(),
                 "{method}"
@@ -2200,7 +2347,7 @@ mod tests {
                 .engine
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .interrupted_at_start(false)
+                .interrupted_at_start(Clean)
                 .unwrap()
                 .is_empty()
         );
@@ -2894,7 +3041,7 @@ mod tests {
         drop(service);
         let mut engine =
             Engine::open(&StateLocation::Directory(directory.path().join("state"))).unwrap();
-        let interrupted = engine.interrupted_at_start(true).unwrap();
+        let interrupted = engine.interrupted_at_start(Unclean).unwrap();
         assert_eq!(interrupted.len(), 1);
         let service = Service::new(engine);
         service
@@ -2903,7 +3050,11 @@ mod tests {
         fs::write(left.join("second"), b"after restart").unwrap();
         service
             .jobs
-            .start(&service.engine, id, sync::Work::Resume)
+            .start(
+                &service.engine,
+                id,
+                sync::Work::Resume(foldover_engine::WritingRun::Manual),
+            )
             .unwrap();
         let finished = settled(&service, &key).await;
         assert_eq!(finished["result"]["copied"], 1, "{finished}");

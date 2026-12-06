@@ -41,7 +41,7 @@ pub use removal::Purge;
 pub use settings::AutomationSettingRow;
 pub use share::ShareRow;
 pub use skip::SkipRow;
-pub use starts::RunMarker;
+pub use starts::{AgentStart, PreviousStop, RunMarker};
 pub use target_catalog::{TargetCatalogRow, TargetJournalEffect};
 
 const APPLICATION_ID: i64 = 0x464f4c44; // FOLD

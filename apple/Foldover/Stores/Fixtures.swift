@@ -253,8 +253,8 @@ enum FixtureScenario: String {
     case syncingBackupRight = "syncing-backup-right"
     case failedRun = "failed-run"
     case foldApproval = "fold-approval"
-    /// The agent restarted during a sync a person started: Photos waits
-    /// to be synced again (ADR 0055).
+    /// Photos' settings changed after the agent stopped during a manual sync.
+    /// The pair waits for the person to sync or dismiss it (ADR 0055).
     case interrupted
 
     static var current: FixtureScenario? {

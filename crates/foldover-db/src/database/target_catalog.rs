@@ -297,6 +297,8 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
+    use crate::PreviousStop::Unclean;
+
     use super::super::tests::{location, put, remove_and_purge, snapshot_row, values};
     use super::super::{JournalChange, JournalRow, ResolutionRow, SnapshotRow};
     use super::*;
@@ -567,7 +569,7 @@ mod tests {
 
         // The target published the first write, but the agent stopped before it
         // recorded the local effect. Recover it before admitting the next run.
-        assert_eq!(database.interrupted_at_start(true).unwrap().len(), 1);
+        assert_eq!(database.interrupted_at_start(Unclean).unwrap().len(), 1);
         database
             .acknowledge_target_catalog_resolving(
                 &pair.id,
@@ -608,7 +610,7 @@ mod tests {
                 TargetJournalEffect::Spent,
             )
             .unwrap();
-        assert!(database.interrupted_at_start(true).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Unclean).unwrap().is_empty());
         database
             .admit_run(
                 &InterruptedRow {
