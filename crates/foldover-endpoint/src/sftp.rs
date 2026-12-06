@@ -823,7 +823,7 @@ impl SftpEndpoint {
         unavailable: PathPrefixIndex,
     ) -> Result<Observation, ScanError> {
         observation.finish_entries();
-        observation.retain_entries(|path, _| !unavailable.contains(path));
+        observation.retain_available_paths(|path| !unavailable.contains(path));
         observation
             .issues
             .sort_by(|left, right| left.path.cmp(&right.path));
