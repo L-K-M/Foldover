@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Local syncs detect independent changes to a file’s contents or permissions
+  made just after Foldover copies it or updates its metadata.
 - Backup and Mirror pairs keep their per-file baseline, scan caches and undo
   journal on the target instead of filling the Mac's Application Support
   folder. Existing records migrate on the next preview or run, with local

@@ -315,13 +315,12 @@ impl LocalEndpoint {
             self.set_aside(displaced, path, run)?;
         }
 
+        #[cfg(test)]
+        tests::after_write();
         let observed_at = SystemTime::now();
         match version {
-            // The placed file is the staged one when the rename kept its
-            // identity, size and modification time; then its stat proves
-            // the version computed from the staged file. Anything else,
-            // e.g. a write that raced the placement, leaves no
-            // fingerprint, and the next run reads the file.
+            // A rename can move ctime. Even the same inode with the
+            // staged size and mtime may now contain an independent edit.
             Some((version, staged)) => {
                 let placed = self.entry_at(path).ok().flatten().filter(|placed| {
                     placed.metadata.identity() == staged.identity()
@@ -329,8 +328,12 @@ impl LocalEndpoint {
                         && placed.metadata.modified() == staged.modified()
                 });
                 Ok(match placed {
-                    Some(placed) => written(version, &placed, observed_at),
-                    None => Written::unobserved(version),
+                    Some(placed)
+                        if self.entry_version(&placed, policy, control).ok() == Some(version) =>
+                    {
+                        written(version, &placed, observed_at)
+                    }
+                    _ => Written::unobserved(version),
                 })
             }
             // Links carry no copied metadata; record what was placed.
@@ -396,27 +399,46 @@ impl LocalEndpoint {
                 WriteError::Changed => ApplyError::DestinationChanged(path.clone()),
                 error => write_error(path, error),
             })?;
+        #[cfg(test)]
+        tests::after_write();
         let observed_at = SystemTime::now();
         let updated = self
             .entry_at(path)?
             .ok_or_else(|| ApplyError::DestinationChanged(path.clone()))?;
+        let policy = run.options.metadata();
+        if updated.metadata.kind() == NodeKind::File
+            && let Ok(actual) = self.entry_version(&updated, policy, control)
+        {
+            // An independent write is a change for the next run. Keep the
+            // verified content in the base even if the new stat shows that edit.
+            let version = EntryVersion::new(current.version().content(), actual.metadata());
+            return Ok(
+                if updated.metadata.identity() == destination.metadata.identity()
+                    && actual == version
+                {
+                    written(version, &updated, observed_at)
+                } else {
+                    Written::unobserved(version)
+                },
+            );
+        }
         let mut checkpoint = |_| control();
-        let extended =
-            self.optional_extended_metadata(&updated, run.options.metadata(), &mut checkpoint)?;
+        let extended = self.optional_extended_metadata(&updated, policy, &mut checkpoint)?;
         let version = metadata_version(
             current.version().content(),
             &observed(&updated.metadata, extended.as_ref()),
             run.options.metadata(),
         );
-        // The content is the verified file's, so only that file's stat may
-        // prove it: a replacement that raced the update leaves no
-        // fingerprint, and the next run reads it.
-        if updated.metadata.identity() != destination.metadata.identity()
-            || updated.metadata.size() != destination.metadata.size()
-        {
-            return Ok(Written::unobserved(version));
-        }
-        Ok(written(version, &updated, observed_at))
+        Ok(
+            if updated.metadata.kind() == NodeKind::Directory
+                && destination.metadata.kind() == NodeKind::Directory
+                && updated.metadata.identity() == destination.metadata.identity()
+            {
+                written(version, &updated, observed_at)
+            } else {
+                Written::unobserved(version)
+            },
+        )
     }
 
     /// Move the file or link at `from`, still `current`, to `to`, creating
