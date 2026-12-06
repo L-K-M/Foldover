@@ -30,12 +30,11 @@ file again.
   source been written to meanwhile, the staged file would hold bytes of
   neither version under the old content's name. The source state is a
   digest of the file's size, modification time, change time and inode,
-  as the copy found them on the file it opened. Every write to the file
-  moves its change time, so only a copy of that file, not written
-  since, finds the staged file: a duplicate, or the file put back as it
-  was, stages anew. A file whose modification or change time lies within
-  the last 3 s, where a coarse timestamp could hide another write,
-  stages beside its destination and keeps nothing. The change time
+  as the copy found them on the file it opened. On a filesystem that
+  advances change time on every write, a changed file or a duplicate
+  starts a fresh upload. Both timestamps must be at least 3 s before
+  the start of the copy. A more recent timestamp, or a missing change
+  time, stages the copy beside its destination and keeps nothing. The change time
   counts because a write that puts the modification time back shows in
   it alone. A copy whose source fails while it is read, changed for
   one, removes what it staged: nothing would continue it.
@@ -59,8 +58,15 @@ file again.
 - **Only from this Mac.** An SFTP or paired-Mac source reading from an
   offset proves nothing about the skipped part, so their copies stage
   beside the file and start over, as before.
-- **Retention.** Partials not written to for longer than the archive's
-  retention are pruned with it, as local ones are.
+- **Permissions on retry.** A reopened partial can accept the remaining
+  bytes even if an earlier copy left it read-only. The completed file
+  gets the source mode when permissions are synced. If they are
+  ignored, an empty temporary in the same directory measures the
+  server's default mode under its current umask. The executable bit
+  follows the source under either setting.
+- **Retention.** Pruning removes aged regular files with Foldover's
+  partial or temporary name and a reported modification time. Other
+  entries in the partial directory are preserved.
 
 ## Consequences
 
@@ -78,9 +84,10 @@ file again.
   if it is stopped, and the next one stages where it can continue.
 - Where a volume numbers its files anew each time it is mounted, a
   staged upload is not found after a remount, and the copy starts over.
-- The source state is as exact as the file system's stat. Where a file
-  system keeps no change time of its own, a rewrite that restores size
-  and modification time is not seen, as in a local folder's observation
-  (PLAN.md §4.8). On a share, the server's clock sets both times and
-  this Mac's measures the 3 s, so that margin shrinks by however far the
-  server runs behind.
+- A filesystem that supplies a coarse or synthetic change time can hide
+  a rewrite that restores the size and modification time within the
+  same clock tick. The resulting key can match an older partial.
+  Resuming depends on a filesystem that updates change time reliably
+  (PLAN.md §4.8). On a share, the server supplies the timestamps and
+  the Mac measures their age. Clock lag on the server shortens the
+  3 s margin. A server clock ahead delays eligibility.

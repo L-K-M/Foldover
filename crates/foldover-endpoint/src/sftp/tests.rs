@@ -61,6 +61,9 @@ fn counted(directory: &Path, log: &Path) -> Option<SftpEndpoint> {
                 log.as_os_str(),
                 OsStr::new("--"),
                 server.as_os_str(),
+                // Make the server's creation defaults independent of the test runner.
+                OsStr::new("-u"),
+                OsStr::new("027"),
                 OsStr::new("-d"),
                 OsStr::new("/"),
             ],
@@ -2971,14 +2974,18 @@ fn settled_remote_stats_prove_versions_only_where_trusted() {
 #[test]
 fn confirming_reads_refresh_fingerprints_only_where_trusted() {
     let directory = tempfile::tempdir().unwrap();
-    let Some(remote) = sftp(directory.path()) else {
-        return;
-    };
+    let logs = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("fresh"), b"fresh").unwrap();
-    for (trust, rewritten) in [(StatTrust::Read, false), (StatTrust::Reuse, true)] {
-        let first = observe_trusting(&remote, foldover_types::PathMap::new(), trust);
-        let mut again = observe_trusting(&remote, first.into_snapshot(), trust);
-        assert_eq!(again.finish_snapshot(), Some(rewritten), "{trust:?}");
+    for remote in [
+        sftp(directory.path()),
+        pooled(directory.path(), &logs.path().join("sessions")),
+    ] {
+        let Some(remote) = remote else { return };
+        for (trust, rewritten) in [(StatTrust::Read, false), (StatTrust::Reuse, true)] {
+            let first = observe_trusting(&remote, foldover_types::PathMap::new(), trust);
+            let mut again = observe_trusting(&remote, first.into_snapshot(), trust);
+            assert_eq!(again.finish_snapshot(), Some(rewritten), "{trust:?}");
+        }
     }
 
     // Folders and links are read every run and never proved by stat, so
@@ -2992,6 +2999,24 @@ fn confirming_reads_refresh_fingerprints_only_where_trusted() {
     let first = observe_trusting(&remote, foldover_types::PathMap::new(), StatTrust::Reuse);
     let mut again = observe_trusting(&remote, first.into_snapshot(), StatTrust::Reuse);
     assert_eq!(again.finish_snapshot(), Some(false));
+}
+
+#[test]
+fn remote_stat_reuse_requires_more_than_an_hour_at_read_start() {
+    let at = SystemTime::now();
+    let fingerprint = Fingerprint::from_key(b"sftp-stat".to_vec(), 5, at);
+    let hour = Duration::from_secs(3600);
+    for (modified, reusable) in [
+        (at - hour - Duration::from_secs(1), true),
+        (at - hour, false),
+        (at - hour + Duration::from_secs(1), false),
+        (at + hour, false),
+    ] {
+        assert_eq!(
+            fingerprint.proves_remote_unchanged(b"sftp-stat", 5, modified),
+            reusable
+        );
+    }
 }
 
 /// `stat_key` writes placeholders for a missing size or modification
@@ -3017,12 +3042,9 @@ fn incomplete_remote_stats_prove_nothing() {
         },
     ];
     let path = path(b"file");
-    let entry = |attributes: &Attributes| {
+    let entry = |attributes: &Attributes, content| {
         ObservedEntry::new(
-            EntryVersion::new(
-                foldover_types::EntryContent::Directory,
-                Digest::from_bytes([0; 32]),
-            ),
+            EntryVersion::new(content, Digest::from_bytes([0; 32])),
             Fingerprint::from_key(
                 stat_key(attributes),
                 attributes.size.unwrap_or(0),
@@ -3030,12 +3052,18 @@ fn incomplete_remote_stats_prove_nothing() {
             ),
         )
     };
-    let previous = BTreeMap::from([(path.clone(), entry(&complete))]);
+    let file = foldover_types::EntryContent::File(Digest::from_bytes([1; 32]));
+    let wrong = BTreeMap::from([(
+        path.clone(),
+        entry(&complete, foldover_types::EntryContent::Directory),
+    )]);
+    assert!(reusable(&path, &complete, &Cache::Borrowed(&wrong), StatTrust::Reuse).is_none());
+    let previous = BTreeMap::from([(path.clone(), entry(&complete, file))]);
     let cache = Cache::Borrowed(&previous);
     assert!(reusable(&path, &complete, &cache, StatTrust::Reuse).is_some());
     assert!(reusable(&path, &complete, &cache, StatTrust::Read).is_none());
     for attributes in incomplete {
-        let previous = BTreeMap::from([(path.clone(), entry(&attributes))]);
+        let previous = BTreeMap::from([(path.clone(), entry(&attributes, file))]);
         let cache = Cache::Borrowed(&previous);
         assert!(reusable(&path, &attributes, &cache, StatTrust::Reuse).is_none());
     }
@@ -3177,6 +3205,10 @@ impl Resumable {
     fn partial(&self) -> PathBuf {
         use std::os::unix::ffi::OsStrExt;
 
+        PathBuf::from(OsStr::from_bytes(&self.claimed().remote))
+    }
+
+    fn claimed(&self) -> Partial<'_> {
         let (Endpoint::Local(local), Endpoint::Sftp(remote)) = (&self.local, &self.remote) else {
             unreachable!()
         };
@@ -3189,18 +3221,21 @@ impl Resumable {
             .unwrap();
         let state = LocalEndpoint::source_state(&entry, self.later)
             .expect("the fixture's file is settled by then");
-        let claimed = remote
+        remote
             .claim_partial(content, state, self.entry.size())
-            .unwrap();
-        PathBuf::from(OsStr::from_bytes(&claimed.remote))
+            .unwrap()
     }
 
     /// `big` as the local folder holds it now.
     fn observed(&self) -> ObservedEntry {
+        self.observed_with(PairOptions::default().metadata())
+    }
+
+    fn observed_with(&self, policy: MetadataPolicy) -> ObservedEntry {
         let here = self
             .local
             .observe_from(
-                PairOptions::default().metadata(),
+                policy,
                 &Filter::none(),
                 &BTreeMap::new(),
                 &mut proceed,
@@ -3272,6 +3307,120 @@ fn a_stopped_copy_to_a_server_resumes_after_its_acknowledged_writes() {
     let sent = requests(&pair.log, SSH_FXP_WRITE) - writes;
     let rest = (RESUMABLE - (kept - window)).div_ceil(32 * 1024);
     assert_eq!(sent, rest);
+}
+
+#[test]
+fn a_short_partial_upload_does_not_report_completion() {
+    let Some(pair) = resumable() else { return };
+    let Endpoint::Sftp(remote) = &pair.remote else {
+        unreachable!()
+    };
+    let partial = pair.claimed();
+    let result = remote.upload_partial_on(
+        &mut remote.session(),
+        &partial,
+        DEFAULT_FILE,
+        Propagation::Ignore,
+        Durability::default(),
+        |_, sink| sink(b"short"),
+    );
+    assert!(result.is_err(), "the full file has not been written");
+}
+
+/// An older agent could leave the partial with the source's read-only mode.
+#[test]
+fn a_read_only_partial_resumes_with_the_sources_permissions() {
+    use foldover_types::Propagation::Sync;
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(mut pair) = resumable() else { return };
+    let readonly = fs::Permissions::from_mode(0o444);
+    fs::set_permissions(pair.local_directory.path().join("big"), readonly.clone()).unwrap();
+    pair.entry = pair.observed();
+    let partial = pair.partial();
+    fs::create_dir(partial.parent().unwrap()).unwrap();
+    let kept = RESUMABLE / 2;
+    fs::write(&partial, &pair.content[..kept]).unwrap();
+    fs::set_permissions(&partial, readonly).unwrap();
+    let policy = MetadataPolicy::new(Sync, Sync, Sync);
+    let run = RunScope::new(
+        UNIX_EPOCH,
+        crate::test_pair(),
+        PairOptions::default().with_metadata(policy),
+    );
+    let writes = requests(&pair.log, SSH_FXP_WRITE);
+    pair.copy_with(&pair.observed_with(policy), &run, &mut proceed)
+        .unwrap();
+    let target = pair.remote_directory.path().join("big");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert!(fs::read(target).unwrap() == pair.content);
+    let resent = RESUMABLE - kept + foldover_net::sftp::WRITE_WINDOW_BYTES as usize;
+    assert_eq!(
+        requests(&pair.log, SSH_FXP_WRITE) - writes,
+        resent.div_ceil(32 * 1024)
+    );
+}
+
+/// A resumed file gets the same permissions as a fresh copy under the current settings.
+#[test]
+fn a_resumed_partial_uses_the_current_permission_policy() {
+    use foldover_types::Propagation::{Ignore, Sync};
+    use std::os::unix::fs::PermissionsExt;
+
+    for (first, next) in [(Sync, Ignore), (Ignore, Sync)] {
+        let Some(mut pair) = resumable() else { return };
+        fs::set_permissions(
+            pair.local_directory.path().join("big"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        pair.entry = pair.observed();
+        let partial = pair.partial();
+        let run = |policy| {
+            RunScope::new(
+                UNIX_EPOCH,
+                crate::test_pair(),
+                PairOptions::default().with_metadata(policy),
+            )
+        };
+        let first = MetadataPolicy::new(Sync, Sync, first);
+        let stopped = pair.copy_with(&pair.observed_with(first), &run(first), &mut || {
+            if fs::metadata(&partial).is_ok_and(|file| file.len() >= 4 * 1024 * 1024) {
+                ScanControl::Cancel
+            } else {
+                ScanControl::Continue
+            }
+        });
+        assert!(matches!(
+            stopped,
+            Err(ApplyError::Scan(ScanError::Cancelled))
+        ));
+        let kept = fs::metadata(&partial).unwrap().len() as usize;
+        let writes = requests(&pair.log, SSH_FXP_WRITE);
+        let next = MetadataPolicy::new(Sync, Sync, next);
+        let entry = pair.observed_with(next);
+        pair.copy_with(&entry, &run(next), &mut proceed).unwrap();
+        let target = pair.remote_directory.path().join("big");
+        let resent = RESUMABLE - kept + foldover_net::sftp::WRITE_WINDOW_BYTES as usize;
+        assert_eq!(
+            requests(&pair.log, SSH_FXP_WRITE) - writes,
+            resent.div_ceil(32 * 1024)
+        );
+        assert!(fs::read(&target).unwrap() == pair.content);
+        let resumed_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        fs::remove_file(&target).unwrap();
+        pair.copy_with(&entry, &run(next), &mut proceed).unwrap();
+        let fresh_mode = fs::metadata(target).unwrap().permissions().mode() & 0o777;
+        let expected_mode = match next.permissions() {
+            Ignore => 0o640,
+            Sync => 0o600,
+        };
+        assert_eq!(fresh_mode, expected_mode);
+        assert_eq!(resumed_mode, fresh_mode, "{next:?}");
+    }
 }
 
 /// A partial longer than the file it would become is not this copy's.
@@ -3603,15 +3752,23 @@ fn stale_partials_on_a_server_are_pruned_with_the_archive() {
     let Some(pair) = resumable() else { return };
     let partials = pair.remote_directory.path().join(".foldover/partial");
     fs::create_dir(&partials).unwrap();
-    fs::write(partials.join("stale"), b"old").unwrap();
-    fs::write(partials.join("fresh"), b"new").unwrap();
+    let stale = pair.partial();
+    let fresh = partials.join(format!("{}-{}", "0".repeat(64), "0".repeat(32)));
+    let unrelated = partials.join("operator-notes");
+    let malformed = partials.join(format!("{}-{}", "0".repeat(64), "g".repeat(32)));
+    let probe = partials.join(String::from_utf8(temporary_name()).unwrap());
+    let notes = partials.join(".foldover-tmp-operator-notes");
     let retention = Duration::from_secs(30 * 24 * 60 * 60);
-    fs::File::options()
-        .write(true)
-        .open(partials.join("stale"))
-        .unwrap()
-        .set_modified(SystemTime::now() - retention - Duration::from_secs(60))
-        .unwrap();
+    fs::write(&fresh, b"new").unwrap();
+    for file in [&stale, &unrelated, &malformed, &probe, &notes] {
+        fs::write(file, b"old").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - retention - Duration::from_secs(60))
+            .unwrap();
+    }
     let Endpoint::Sftp(remote) = &pair.remote else {
         unreachable!()
     };
@@ -3623,6 +3780,10 @@ fn stale_partials_on_a_server_are_pruned_with_the_archive() {
             &mut proceed,
         )
         .unwrap();
-    assert!(!partials.join("stale").exists());
-    assert!(partials.join("fresh").exists());
+    assert!(!stale.exists());
+    assert!(fresh.exists());
+    assert!(unrelated.exists());
+    assert!(malformed.exists());
+    assert!(!probe.exists());
+    assert!(notes.exists());
 }

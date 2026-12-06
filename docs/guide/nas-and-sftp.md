@@ -132,10 +132,12 @@ changes, and compares everything hourly
 
 A large copy that breaks off resumes where it stopped when it lands in
 a local folder or on a paired Mac. A large copy from this Mac to an SFTP
-server resumes after the part the server confirmed, also after a
-restart, as long as the file on this Mac has not been written since;
-Foldover trusts the server's confirmations and does not read that part
-back. Copies from an SFTP server read each file once instead of twice
+server that keeps records can also resume after a restart. The file
+must be at least 16 MiB, its modification and change times must both
+be at least three seconds old when the copy starts, and its source
+state must still match. Foldover trusts the server's confirmations and
+resends the last write window and the rest of the file. Copies from an
+SFTP server read each file once instead of twice
 ([ADR 0034](../adr/0034-resumed-transfers.md),
 [ADR 0058](../adr/0058-sftp-resumed-uploads.md)).
 

@@ -547,7 +547,8 @@ impl Session {
     }
 
     /// `write_chunks` from byte `start` of the file, for a copy that
-    /// resumes. Returns the file's length after the last chunk.
+    /// resumes. Returns the end offset of the acknowledged writes. Any
+    /// existing bytes beyond that offset remain in the file.
     pub fn write_chunks_from(
         &mut self,
         handle: &Handle,

@@ -24,6 +24,8 @@ pub(crate) struct SourceState([u8; SOURCE_STATE_BYTES]);
 const SOURCE_STATE_BYTES: usize = 16;
 
 impl SourceState {
+    pub(crate) const HEX_LEN: usize = 2 * SOURCE_STATE_BYTES;
+
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }

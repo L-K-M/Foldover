@@ -177,8 +177,19 @@ you might expect. Only the last three below block saving
   unchanged SFTP files in every folder** in the pair editor
   (`--remote-stats everywhere`) does the same for the pair's other SFTP
   folders, where such an edit can be overwritten instead of reported as
-  a conflict. A server clock more than an hour off this Mac's is outside
-  this guarantee ([ADR 0057](../adr/0057-sftp-stat-trust.md)).
+  a conflict. Foldover compares the server's whole-second modification
+  time with the start of its last read on this Mac. At exactly one hour
+  it reads again. A server clock at least an hour behind can make a
+  recent edit appear old enough to skip. A clock ahead delays reuse
+  ([ADR 0057](../adr/0057-sftp-stat-trust.md)).
+- **Interrupted uploads from this Mac.** An SFTP folder that keeps
+  records can resume a file of at least 16 MiB when its modification
+  time and change time were both at least three seconds old at the
+  start of the copy. Foldover compares the source's inode, size and
+  both timestamps before resuming. A share that reports a stale or
+  coarse change time can hide a rewrite that restores the old size and
+  modification time. A share clock behind this Mac also shortens the
+  three-second margin ([ADR 0058](../adr/0058-sftp-resumed-uploads.md)).
 - Only OpenSSH's `sftp-server` is tested; other servers may order
   symlink arguments differently
   ([ADR 0028](../adr/0028-sftp-endpoints.md)).
