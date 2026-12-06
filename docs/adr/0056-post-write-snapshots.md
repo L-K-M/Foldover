@@ -5,8 +5,8 @@ Status: Implemented ([plan](../resume-interrupted-runs.md), W2)
 ## Context
 
 A run stores each side's observation before it writes anything
-(ADR 0052), so every file it copies or updates has no stored
-fingerprint. The next run reads each of them again to prove its
+(ADR 0052), so the stored fingerprint for a file it copies or updates
+describes the previous entry. The next run reads each of them again to prove its
 version, though nothing changed: after a first sync of a large folder,
 the second sync rereads everything the first one wrote. A run continuing
 an interrupted one (ADR 0055) rereads everything the stopped run wrote.
@@ -29,11 +29,20 @@ cannot prove the placed file.
   serving Mac keeps its own observation of it.
 - **Local: a stat after placement.** After the rename, and after the
   previous content is set aside, the endpoint stats the placed path the
-  same way a scan does. It reports the observation only if the file
-  still has the staged file's identity, size and modification time;
-  anything else means another writer got there first, and the next run
-  reads the file as before. Directories and symbolic links report the
-  entry the write placed or created.
+  same way a scan does. It confirms the placed regular file's content and
+  synced metadata through one checked descriptor before pairing that stat
+  with the staged version. Metadata-only writes also confirm the file
+  content before recording a fingerprint. When the held destination reports
+  different metadata than requested, or the policy transforms mode bits,
+  Foldover applies the same policy to a
+  private, empty sibling to measure the target’s representation, including
+  timestamp rounding. When that representation cannot be verified, the run
+  records the completed metadata update, preserves the previous baseline
+  and forgets both cached observations so the next run compares fresh
+  reads. If an independent edit is found,
+  the base keeps the content Foldover wrote or previously verified and the
+  next scan reads the edit. Directories and symbolic links report the entry
+  the write placed or created.
 - **SFTP: one LSTAT after placement.** After a file is written to a
   server, the endpoint lists it once more. It reports the observation
   only when the stat carries both size and modification time and yields
@@ -60,8 +69,10 @@ cannot prove the placed file.
 
 ## Consequences
 
-- The run after a sync reuses every version it wrote to a local folder
-  without reading the files, and finds no observation change to store.
+- Confirming a local regular file costs one read at write time. A later
+  scan can reuse a matching, settled fingerprint until its periodic reread.
+  The first scan after upgrading rechecks local files and directories with
+  older fingerprints, which could have recorded an unconfirmed write.
 - Moves still report only a version; a moved file is read again by the
   next run.
 - **Undo forgets what it writes.** Before an undo batch writes its

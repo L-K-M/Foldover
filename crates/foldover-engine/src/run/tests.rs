@@ -4133,6 +4133,52 @@ fn a_write_that_reports_no_observation_forgets_the_stored_one() {
     );
 }
 
+#[test]
+fn an_unverified_metadata_write_keeps_the_base_and_drops_both_snapshots() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut pair = fixture(SyncMode::Sync);
+    let directory = pair.left.path().join("folder");
+    fs::create_dir(&directory).unwrap();
+    let source = directory.join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(pair.sync().failures().is_empty());
+    let name = path(b"folder/file");
+    let before = pair.base[&name];
+    let target = pair.right.path().join("folder");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+    // A privileged test runner may be able to create files despite the mode.
+    let probe = target.join("permission-check");
+    if fs::File::create_new(&probe).is_ok() {
+        fs::remove_file(probe).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    fs::set_permissions(source, fs::Permissions::from_mode(0o755)).unwrap();
+    let outcome = observations(pair.prepare(), &mut pair, RunContext::Interactive);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        outcome.report.failures().is_empty(),
+        "{:?}",
+        outcome.report.failures()
+    );
+    assert_eq!(outcome.report.updated(), 1);
+    assert_eq!(pair.base[&name], before);
+    assert!(outcome.forgotten.contains(&(Side::Left, name.clone())));
+    assert!(outcome.forgotten.contains(&(Side::Right, name.clone())));
+    assert_ne!(
+        fs::metadata(target.join("file"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    assert!(pair.sync().failures().is_empty());
+    assert_ne!(pair.base[&name], before);
+}
+
 /// A copy into a local folder stores what it left. An archive and a move
 /// empty their old paths, and a move reports nothing for its new one:
 /// those stored observations go with the batch.

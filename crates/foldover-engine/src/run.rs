@@ -2277,12 +2277,19 @@ impl<'a> Executor<'a> {
         // The old path is gone either way; its base goes with it.
         self.pending.push(BaseUpdate::Forget(from.clone()));
         let stored = if current.version() == source.version() {
-            Ok(current.version())
+            Ok(Some(current.version()))
         } else {
             let from_side = run.endpoints.endpoint(on.other());
-            target.update_metadata_from(from_side, to, source, current, self.scope(on), control)
+            target
+                .update_metadata_written(from_side, to, source, current, self.scope(on), control)
+                .map(|written| written.baseline_version())
         };
-        let journaled = *stored.as_ref().unwrap_or(&current.version());
+        let journaled = stored
+            .as_ref()
+            .ok()
+            .copied()
+            .flatten()
+            .unwrap_or(current.version());
         self.journal.push(JournalEntry {
             seq: self.written,
             path: to.clone(),
@@ -2293,7 +2300,17 @@ impl<'a> Executor<'a> {
         });
         self.written += 1;
         let stored = match stored {
-            Ok(stored) => stored,
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                // The rename is complete. Carry the old base to its new path
+                // so a fresh scan can reconcile the unverified metadata.
+                if let Some(before) = run.base.get(from) {
+                    self.pending.push(BaseUpdate::Record(to.clone(), *before));
+                }
+                self.forgotten.push((on.other(), to.clone()));
+                self.report.moved += 1;
+                return;
+            }
             Err(error) => return self.fail(to, &error),
         };
         let (left, right) = match on {
@@ -2326,6 +2343,14 @@ impl<'a> Executor<'a> {
             ChangeKind::UpdateMetadata => JournalAction::Metadata(stored),
         };
         self.journal(path, target, action);
+        if written.baseline_version().is_none() {
+            // Both sides must be read and compared with the pre-write base.
+            // The change reached the file; its metadata has no verified baseline.
+            self.report.updated += 1;
+            self.forgotten.push((from, path.clone()));
+            self.forgotten.push((target, path.clone()));
+            return;
+        }
         let (left, right) = match from {
             Side::Left => (source, stored),
             Side::Right => (stored, source),

@@ -29,6 +29,7 @@ use rustix::io::Errno;
 use super::{EntryMetadata, HashError, NodeKind, Root};
 
 mod metadata;
+mod metadata_projection;
 mod partial;
 mod rename;
 use metadata::Destination;
@@ -127,6 +128,23 @@ impl StagedFile {
 
     pub fn into_staged(self) -> Staged {
         self.staged
+    }
+}
+
+/// The destination descriptor that received a metadata-only update.
+pub struct UpdatedEntry(rustix::fd::OwnedFd);
+
+impl UpdatedEntry {
+    /// Read the stored metadata from the same entry, even if its path is replaced.
+    pub fn snapshot(
+        self,
+        capture: super::MetadataCapture,
+        control: &mut impl FnMut(u64) -> ScanControl,
+    ) -> Result<(EntryMetadata, super::ExtendedMetadata), super::MetadataReadError> {
+        let metadata = EntryMetadata::from_file(&self.0)?;
+        let extended =
+            super::extended::capture_observed_file(&self.0, &metadata, capture, control)?;
+        Ok((metadata, extended))
     }
 }
 
@@ -467,6 +485,19 @@ impl Root {
         source_expected: &EntryMetadata,
         options: &PairOptions,
     ) -> Result<(), WriteError> {
+        self.update_metadata_observed(path, expected, source, source_expected, options)
+            .map(drop)
+    }
+
+    /// Apply the update and retain its destination for a snapshot of the stored fields.
+    pub fn update_metadata_observed(
+        &self,
+        path: &SyncPath,
+        expected: &EntryMetadata,
+        source: &Root,
+        source_expected: &EntryMetadata,
+        options: &PairOptions,
+    ) -> Result<UpdatedEntry, WriteError> {
         if expected.kind() != source_expected.kind() {
             return Err(WriteError::UnsupportedEntry);
         }
@@ -480,7 +511,7 @@ impl Root {
             options.metadata(),
         )?;
         flush(&target, options.durability())?;
-        Ok(())
+        Ok(UpdatedEntry(target))
     }
 
     /// Remove an empty directory. New children make this fail.

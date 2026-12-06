@@ -53,6 +53,226 @@ fn names(directory: &Path) -> Vec<String> {
     names
 }
 
+thread_local! {
+    // Exercise the interval after publication and before the advisory observation.
+    static AFTER_WRITE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn after_write() {
+    if let Some(edit) = AFTER_WRITE.take() {
+        edit();
+    }
+}
+
+fn check_next_scan(pair: &Pair, file: &SyncPath, stored: Written) {
+    let previous: std::collections::BTreeMap<_, _> = stored
+        .observed
+        .into_iter()
+        .map(|entry| (file.clone(), entry))
+        .collect();
+    let next = pair
+        .right
+        .observe_from(
+            OPTIONS.metadata(),
+            &crate::local::Filter::none(),
+            &previous,
+            &mut proceed,
+        )
+        .unwrap();
+    let actual = observe(&pair.right);
+    assert_ne!(actual.entries()[file].version(), stored.version);
+    assert_eq!(
+        next.entries()[file].version(),
+        actual.entries()[file].version()
+    );
+}
+
+#[test]
+fn post_write_scan_sees_permissions_changed_after_placement() {
+    let pair = pair();
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    fs::write(&source, b"copy").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::File::open(source)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .unwrap();
+    let file = path(b"file");
+    let left = observe(&pair.left);
+    AFTER_WRITE.set(Some(Box::new(move || {
+        fs::set_permissions(target, fs::Permissions::from_mode(0o700)).unwrap();
+    })));
+    let stored = pair
+        .right
+        .copy_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            Expected::Absent,
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    check_next_scan(&pair, &file, stored);
+}
+
+#[test]
+fn post_write_scan_sees_same_size_edit_after_metadata_update() {
+    let pair = pair();
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::File::open(source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let file = path(b"file");
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    AFTER_WRITE.set(Some(Box::new(move || {
+        fs::write(&target, b"edit").unwrap();
+        fs::File::open(target)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    })));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    check_next_scan(&pair, &file, stored);
+}
+
+fn metadata_write_before_edit(
+    edit: impl FnOnce(std::path::PathBuf) + 'static,
+) -> (Written, EntryVersion) {
+    let pair = pair();
+    let file = path(b"file");
+    let target = pair.right_directory.path().join("file");
+    let source = pair.left_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    AFTER_WRITE.set(Some(Box::new(move || edit(target))));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    (stored, left.entries()[&file].version())
+}
+
+#[test]
+fn post_write_metadata_does_not_adopt_an_independent_permission_change() {
+    let (stored, expected) = metadata_write_before_edit(|target| {
+        fs::set_permissions(target, fs::Permissions::from_mode(0o600)).unwrap();
+    });
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn post_write_metadata_does_not_adopt_an_independent_attribute_change() {
+    let (stored, expected) = metadata_write_before_edit(|target| {
+        #[cfg(target_os = "linux")]
+        let name = "user.ch.lkmc.foldover.test";
+        #[cfg(target_os = "macos")]
+        let name = "ch.lkmc.foldover.test";
+        let handle = fs::File::open(target).unwrap();
+        rustix::fs::fsetxattr(&handle, name, b"new tag", rustix::fs::XattrFlags::empty()).unwrap();
+    });
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
+#[test]
+fn post_write_metadata_keeps_the_completed_write_when_the_file_disappears() {
+    let (stored, expected) = metadata_write_before_edit(|target| fs::remove_file(target).unwrap());
+    assert_eq!(stored.version, expected);
+    assert!(stored.observed.is_none());
+}
+
+#[test]
+fn post_write_metadata_preserves_the_targets_mode_representation() {
+    let pair = pair();
+    let file = path(b"file");
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o1755)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    assert_ne!(stored.version, left.entries()[&file].version());
+    assert_eq!(
+        stored.version,
+        observe(&pair.right).entries()[&file].version()
+    );
+    assert!(stored.observed.is_some());
+    assert_eq!(names(pair.right_directory.path()), ["file"]);
+}
+
+#[test]
+fn a_completed_metadata_write_survives_an_unavailable_projection() {
+    let pair = pair();
+    let file = path(b"file");
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o1755)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    // A projection needs the original source metadata, which is now gone.
+    AFTER_WRITE.set(Some(Box::new(move || fs::remove_file(source).unwrap())));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    assert!(stored.observed.is_none());
+    assert_eq!(stored.baseline_version(), None);
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+}
+
 #[test]
 fn run_scopes_started_together_have_distinct_canonical_names() {
     let first = RunScope::new(std::time::UNIX_EPOCH, crate::test_pair(), OPTIONS);

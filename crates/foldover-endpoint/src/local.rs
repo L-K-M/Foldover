@@ -2727,6 +2727,25 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_from_before_write_confirmation_require_a_new_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("file");
+        fs::write(&file, b"data").unwrap();
+        fs::File::open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        let endpoint = LocalEndpoint::open(directory.path()).unwrap();
+        let name = SyncPath::try_from(b"file".as_slice()).unwrap();
+        let entry = endpoint.entry_at(&name).unwrap().unwrap();
+        let stat = entry.metadata();
+        let mut old_key = stat.stat_key();
+        old_key[0] = 1; // Original on-disk tag for a regular file.
+        let previous = Fingerprint::from_key(old_key, stat.size(), SystemTime::now());
+        assert!(!previous.proves_unchanged(stat));
+    }
+
+    #[test]
     fn captured_stat_key_keeps_only_its_payload() {
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("file"), b"data").unwrap();
