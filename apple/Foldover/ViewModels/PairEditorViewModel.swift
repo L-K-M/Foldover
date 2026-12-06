@@ -618,6 +618,17 @@ final class PairEditorViewModel: Identifiable {
         left?.isServerFolder == true || right?.isServerFolder == true
     }
 
+    /// The default already trusts a one-way target when it keeps records.
+    var offersRemoteStatChoice: Bool {
+        switch mode {
+        case .sync: usesServerFolder
+        case .backupLeft, .mirrorLeft:
+            left?.isServerFolder == true || (keepsNothingInTarget && right?.isServerFolder == true)
+        case .backupRight, .mirrorRight:
+            right?.isServerFolder == true || (keepsNothingInTarget && left?.isServerFolder == true)
+        }
+    }
+
     /// Standard SFTP cannot atomically confine server-side link changes.
     var serverWarning: String? {
         usesServerFolder ? String(localized: "Use SFTP only with trusted servers. Folder or link changes there can redirect access outside your chosen folder.") : nil

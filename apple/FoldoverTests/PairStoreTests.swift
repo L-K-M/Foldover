@@ -867,6 +867,31 @@ func serverWarningShowsForEitherSideAndFollowsFolderChanges() {
 
 @MainActor
 @Test
+func remoteStatChoiceFollowsTheEffectivePolicyOnBothSides() {
+    let editor = PairEditorViewModel(store: PairStore(client: PairFixtureClient()))
+    editor.chooseFolder(.success([URL(fileURLWithPath: "/a")]), side: .left)
+    editor.chooseServer("sftp://nas.local/~/Photos", side: .right)
+    for mode in [PairMode.backupLeft, .mirrorLeft] {
+        editor.mode = mode
+        #expect(!editor.offersRemoteStatChoice)
+    }
+    editor.mode = .backupLeft
+    editor.keepsNothingInTarget = true
+    #expect(editor.offersRemoteStatChoice)
+    for mode in [PairMode.sync, .backupRight, .mirrorRight] {
+        editor.mode = mode
+        #expect(editor.offersRemoteStatChoice)
+    }
+    editor.chooseServer("sftp://nas.local/~/Other", side: .left)
+    editor.mode = .mirrorLeft
+    #expect(editor.offersRemoteStatChoice)
+    editor.chooseFolder(.success([URL(fileURLWithPath: "/b")]), side: .right)
+    editor.mode = .backupRight
+    #expect(!editor.offersRemoteStatChoice)
+}
+
+@MainActor
+@Test
 func editingAServerPairShowsTheWarning() {
     let serverPair = SyncPair(id: "33333333333333333333333333333333", revision: 1,
                               settings: PairSettings(
