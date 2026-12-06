@@ -392,8 +392,10 @@ coarse timestamps cannot prove that the source stayed unchanged.
 On restart, Foldover subtracts the maximum outstanding write window
 (16 × 32 KiB) from the remote partial's length, with a lower bound
 of zero, truncates there and sends the rest again. It persists no
-offset. The retained prefix relies on server acknowledgements. An
-oversized partial or a different source state starts a fresh upload.
+offset. The retained prefix relies on server acknowledgements. If the
+server acknowledges bytes it later loses or corrupts, Foldover can
+discover the damage only when it next reads the file in full, including
+at W1's weekly verification on sides that reuse stats. An oversized partial or a different source state starts a fresh upload.
 Copies from SFTP and paired-Mac sources also start over.
 
 ## Follow-ups outside this plan

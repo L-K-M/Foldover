@@ -196,7 +196,10 @@ def interrupt(child, cli, endpoint, database, pair, root):
                             raise RuntimeError("The writing run finished before it was interrupted")
                         return row[0]
                     if copying.poll() is not None:
-                        break
+                        stdout, stderr = copying.communicate(timeout=COMMAND_SECONDS)
+                        raise RuntimeError(
+                            f"Writing sync exited {copying.returncode} before a journal batch: "
+                            f"{stderr.strip() or stdout.strip()}")
                     time.sleep(0.01)
             raise RuntimeError("The writing run did not reach an interruptible journal batch")
         finally:

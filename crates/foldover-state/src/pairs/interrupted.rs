@@ -81,8 +81,8 @@ impl PairStore {
         Ok(self.database.end_run(id.as_bytes(), end)?)
     }
 
-    /// At an agent start, the runs the agent before it never saw end;
-    /// `unclean` when that agent stopped uncleanly.
+    /// Returns runs the previous agent left unfinished. Its stop determines
+    /// whether to count a crash or hold interrupted runs for a person.
     pub fn interrupted_at_start(
         &mut self,
         previous: foldover_db::PreviousStop,
