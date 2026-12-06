@@ -511,8 +511,11 @@ impl Engine {
 
     /// At an agent start, the runs the agent before it never saw end;
     /// `unclean` when that agent stopped uncleanly.
-    pub fn interrupted_at_start(&mut self, unclean: bool) -> Result<Vec<InterruptedRun>, Error> {
-        Ok(self.pairs.interrupted_at_start(unclean)?)
+    pub fn interrupted_at_start(
+        &mut self,
+        previous: foldover_state::PreviousStop,
+    ) -> Result<Vec<InterruptedRun>, Error> {
+        Ok(self.pairs.interrupted_at_start(previous)?)
     }
 
     /// Changes a person chose to leave alone in the pair's next run.
@@ -644,7 +647,7 @@ impl Engine {
     pub fn note_start(
         &self,
         now: std::time::SystemTime,
-    ) -> Result<Vec<std::time::SystemTime>, Error> {
+    ) -> Result<foldover_state::AgentStart, Error> {
         Ok(self.pairs.note_start(now)?)
     }
 

@@ -7,7 +7,7 @@ use super::{Error, PairStore};
 impl PairStore {
     /// Record that the agent starts at `now`, and return the starts that
     /// found the run before them stopped uncleanly, oldest first.
-    pub fn note_start(&self, now: SystemTime) -> Result<Vec<SystemTime>, Error> {
+    pub fn note_start(&self, now: SystemTime) -> Result<foldover_db::AgentStart, Error> {
         Ok(self.database.note_start(now)?)
     }
 

@@ -132,7 +132,10 @@ All notable changes to this project are documented here. The format follows
   the next run" choices now survive a restart. A sync that keeps
   crashing the agent stops continuing by itself after two attempts, and
   its pair's schedule waits with it until you sync, preview or dismiss
-  the pair (local protocol 24, schema v32, ADR 0055).
+  the pair (local protocol 24, schema v32, ADR 0055). A schedule also
+  waits if your interrupted sync's settings changed or the agent cannot
+  verify its previous stop. If the agent cannot read interrupted runs at
+  startup, it reports the database error before starting any sync.
 - Pause Pair and Resume Pair, in the sidebar's menu and the Pair menu, and
   `foldover pairs pause|resume ID`: a paused pair's automatic syncs wait
   until you resume it, while Sync Now still works.

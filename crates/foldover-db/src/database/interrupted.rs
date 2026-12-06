@@ -124,14 +124,25 @@ impl Database {
     /// At an agent start: every run still running was interrupted, counted
     /// as unclean when the agent before this one stopped uncleanly. Returns
     /// the interrupted runs of pairs not being removed.
-    pub fn interrupted_at_start(&mut self, unclean: bool) -> Result<Vec<InterruptedRow>, Error> {
+    pub fn interrupted_at_start(
+        &mut self,
+        previous: super::PreviousStop,
+    ) -> Result<Vec<InterruptedRow>, Error> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
             "UPDATE interrupted_run SET state='interrupted',unclean=unclean+?1 WHERE state=?2",
-            params![i64::from(unclean), RUNNING],
+            params![i64::from(previous == super::PreviousStop::Unclean), RUNNING],
         )?;
+        if previous == super::PreviousStop::Unknown {
+            // Keep the hold across restarts even if the unreadable stop record
+            // is repaired before the person has reviewed this interrupted run.
+            transaction.execute(
+                "UPDATE interrupted_run SET resume='manual' WHERE state='interrupted' AND resume='auto'",
+                [],
+            )?;
+        }
         let rows = {
             let mut statement = transaction.prepare(
                 "SELECT pair_id,started_ms,trigger,revision,resume,unclean FROM interrupted_run AS run
@@ -179,6 +190,8 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
+    use crate::PreviousStop::{Clean, Unclean};
+
     use super::super::tests::{FOLDERS, location, remove_and_purge, values};
     use super::*;
     use crate::{JournalChange, JournalRow};
@@ -238,7 +251,7 @@ mod tests {
         let pair = database.create_pair(&values()).unwrap();
         database.admit_run(&admitted(&pair.id, 10), 0).unwrap();
 
-        let found = database.interrupted_at_start(true).unwrap();
+        let found = database.interrupted_at_start(Unclean).unwrap();
         assert_eq!(
             found,
             [InterruptedRow {
@@ -247,16 +260,19 @@ mod tests {
             }]
         );
         // A later clean start still shows it, without counting again.
-        assert_eq!(database.interrupted_at_start(false).unwrap()[0].unclean, 1);
+        assert_eq!(database.interrupted_at_start(Clean).unwrap()[0].unclean, 1);
 
         // Continuing it inherits the count; an unclean stop adds to it.
         database.admit_run(&admitted(&pair.id, 20), 0).unwrap();
-        assert_eq!(database.interrupted_at_start(false).unwrap()[0].unclean, 1);
+        assert_eq!(database.interrupted_at_start(Clean).unwrap()[0].unclean, 1);
         database.admit_run(&admitted(&pair.id, 30), 0).unwrap();
-        assert_eq!(database.interrupted_at_start(true).unwrap()[0].unclean, 2);
+        assert_eq!(
+            database.interrupted_at_start(Unclean).unwrap()[0].unclean,
+            2
+        );
 
         database.forget_interrupted(&pair.id).unwrap();
-        assert!(database.interrupted_at_start(false).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Clean).unwrap().is_empty());
     }
 
     #[test]
@@ -266,11 +282,11 @@ mod tests {
         let pair = database.create_pair(&values()).unwrap();
         database.admit_run(&admitted(&pair.id, 10), 0).unwrap();
         database.end_run(&pair.id, RunEnd::Kept).unwrap();
-        assert!(database.interrupted_at_start(true).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Unclean).unwrap().is_empty());
 
         database.admit_run(&admitted(&pair.id, 20), 0).unwrap();
         database.end_run(&pair.id, RunEnd::Spent).unwrap();
-        assert!(database.interrupted_at_start(true).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Unclean).unwrap().is_empty());
         let rows: i64 = database
             .connection
             .query_row("SELECT count(*) FROM interrupted_run", [], |row| row.get(0))
@@ -288,16 +304,16 @@ mod tests {
 
         // Only a run an agent start found is ended this way.
         database.end_interrupted(&pair.id).unwrap();
-        assert_eq!(database.interrupted_at_start(true).unwrap().len(), 1);
+        assert_eq!(database.interrupted_at_start(Unclean).unwrap().len(), 1);
 
         database.end_interrupted(&pair.id).unwrap();
-        assert!(database.interrupted_at_start(true).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Unclean).unwrap().is_empty());
 
         // The next run continues its journal, without its unclean stop.
         database.admit_run(&admitted(&pair.id, 2), 0).unwrap();
         record(&mut database, &pair.id, "r2");
         assert_eq!(runs(&database, &pair.id), ["r1", "r2"]);
-        assert_eq!(database.interrupted_at_start(false).unwrap()[0].unclean, 0);
+        assert_eq!(database.interrupted_at_start(Clean).unwrap()[0].unclean, 0);
     }
 
     #[test]
@@ -314,7 +330,7 @@ mod tests {
         database.admit_run(&admitted(&pair.id, 2), 0).unwrap();
         record(&mut database, &pair.id, "r2");
         assert_eq!(runs(&database, &pair.id), ["r2"]);
-        database.interrupted_at_start(false).unwrap();
+        database.interrupted_at_start(Clean).unwrap();
 
         // Its continuation keeps r2, as does one after a failure that
         // wrote nothing.
@@ -345,11 +361,11 @@ mod tests {
 
         // Killed during its observe: it wrote nothing, so r1 is replaced.
         database.admit_run(&admitted(&pair.id, 2), 0).unwrap();
-        database.interrupted_at_start(false).unwrap();
+        database.interrupted_at_start(Clean).unwrap();
         database.admit_run(&admitted(&pair.id, 3), 0).unwrap();
         record(&mut database, &pair.id, "r3");
         assert_eq!(runs(&database, &pair.id), ["r3"]);
-        database.interrupted_at_start(false).unwrap();
+        database.interrupted_at_start(Clean).unwrap();
 
         // r3 started before the cutoff: its archive may be pruned.
         database.admit_run(&admitted(&pair.id, 9), 4).unwrap();
@@ -364,16 +380,16 @@ mod tests {
         let pair = database.create_pair(&values()).unwrap();
         database.admit_run(&admitted(&pair.id, 1), 0).unwrap();
         record(&mut database, &pair.id, "r1");
-        database.interrupted_at_start(false).unwrap();
+        database.interrupted_at_start(Clean).unwrap();
         database
             .change_base(&pair.id, 1, &[], JournalChange::Spend)
             .unwrap();
-        assert!(database.interrupted_at_start(false).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Clean).unwrap().is_empty());
         assert!(runs(&database, &pair.id).is_empty());
 
         database.admit_run(&admitted(&pair.id, 2), 0).unwrap();
-        database.interrupted_at_start(false).unwrap();
+        database.interrupted_at_start(Clean).unwrap();
         remove_and_purge(&mut database, &pair.id, pair.revision);
-        assert!(database.interrupted_at_start(false).unwrap().is_empty());
+        assert!(database.interrupted_at_start(Clean).unwrap().is_empty());
     }
 }

@@ -41,8 +41,8 @@ Two designs were reviewed and rejected:
 
 - **One row per pair** (`interrupted_run`, schema v31). A writing run, a
   person's sync or a scheduled one, is admitted when it starts: under
-  the engine lock, in `Jobs::start`, with the same start time its history
-  row gets. Admitting replaces the row of the run before, so no older
+  the engine lock, with the same start time its history row gets. A
+  target catalog run first reconciles its preceding checkpoint. Admitting replaces the row of the run before, so no older
   run's row outlives a newer one. Previews and undos are not admitted.
 - **Every result ends it.** When a job's result publishes, after any
   panic is caught, one that poisoned the engine's lock included: a
@@ -53,7 +53,10 @@ Two designs were reviewed and rejected:
 - **A start finds it.** At an agent start, before the scheduler runs,
   every `running` row becomes `interrupted` and the pair's status is
   `interrupted` (local protocol 24), with when the run started and
-  whether it continues by itself. The agent keeps its runtime lock until
+  whether it continues by itself. If the database cannot supply these
+  rows, startup reports the error before accepting work. If only the
+  crash record is unreadable, affected pairs wait for a person across
+  subsequent starts. The agent keeps its runtime lock until
   the process exits, after the runtime has waited for a sync still
   running, so no second agent can find that sync's row.
 - **Continuing it.** Both kinds of run continue by themselves (the
@@ -72,10 +75,14 @@ Two designs were reviewed and rejected:
     own sync, and with the interactive deletion check. It presents no
     reviewed plan, since that died with the old agent, so it stops for
     approval above 50 deletions and 1% of a side, and whenever the pair
-    requires review: it starts unattended and halts at the fuse.
+    requires review. The scheduler starts it automatically with
+    interactive deletion checks.
   - A person's sync continues only under the settings it started with:
     when the pair's revision changed, for example because a saved edit
-    was activated at the start, it waits for the person.
+    was activated at the start, it waits for the person. Its ordinary
+    schedule also waits. At admission the scheduler checks that the
+    selected continuation still exists, has the same trigger and can
+    resume. A dismissal between the tick and admission takes effect.
   - "Skip in the next run" choices are stored (`pending_skip`, schema
     v32) instead of held in memory, so the continuing run honors them.
 - **Undo covers the chain.** A run continuing one that wrote, or that
@@ -96,7 +103,8 @@ Two designs were reviewed and rejected:
     schedule waits with it: a killed run leaves no history row, so the
     pair stays due and the schedule would start the same work at every
     agent start. A person's sync, preview or dismissal lifts the wait.
-    Clean stops, including reboots, never count.
+    A graceful shutdown that clears the running marker does not count. A
+    power loss or forced reboot that leaves it in place counts as unclean.
   - Activating a saved edit that changes roots or metadata categories
     deletes the row with the base and journal: nothing is left to
     continue.
@@ -133,5 +141,6 @@ Two designs were reviewed and rejected:
   run's counts were in memory.
 - Older agents ignore the table: they replace the journal as before and
   show no interrupted run.
-- Still open, in the plan: the re-observation cost, which for SFTP
-  folders means reading every remote file again (W1, W2).
+- Post-write snapshots avoid rereading files a completed batch wrote
+  ([ADR 0056](0056-post-write-snapshots.md)). Eligible SFTP folders can
+  reuse settled remote stats ([ADR 0057](0057-sftp-stat-trust.md)).

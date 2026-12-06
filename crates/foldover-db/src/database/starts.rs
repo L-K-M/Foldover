@@ -17,22 +17,43 @@ const STAGED_EXTENSION: &str = "new";
 /// Unclean stops remembered, newest last.
 const REMEMBERED: usize = 16;
 
+/// What the startup marker establishes about the preceding agent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreviousStop {
+    Clean,
+    Unclean,
+    Unknown,
+}
+
+/// The preceding stop and the recent unclean stops used for safe mode.
+#[derive(Debug)]
+pub struct AgentStart {
+    pub previous_stop: PreviousStop,
+    pub unclean_stops: Vec<SystemTime>,
+}
+
 impl Database {
     /// Record that the agent starts at `now`, and return the starts that
     /// found the previous run without a clean stop, oldest first, this one
     /// included when it did.
-    pub fn note_start(&self, now: SystemTime) -> Result<Vec<SystemTime>, Error> {
+    pub fn note_start(&self, now: SystemTime) -> Result<AgentStart, Error> {
         let running = self.directory.join(RUNNING);
         let unclean = self.directory.join(UNCLEAN_STOPS);
         let mut stops = read_times(&unclean)?;
-        if running.exists() {
+        let previous_stop = if running.try_exists()? {
             stops.push(now);
             let excess = stops.len().saturating_sub(REMEMBERED);
             stops.drain(..excess);
             write_times(&unclean, &stops)?;
-        }
+            PreviousStop::Unclean
+        } else {
+            PreviousStop::Clean
+        };
         write_times(&running, &[now])?;
-        Ok(stops)
+        Ok(AgentStart {
+            previous_stop,
+            unclean_stops: stops,
+        })
     }
 
     /// The marker `note_start` leaves while the agent runs, to clear at a
@@ -66,7 +87,7 @@ impl RunMarker {
 /// Milliseconds since the Unix epoch, one per line; a missing file is
 /// none, and a malformed line is skipped rather than blocking startup.
 fn read_times(path: &Path) -> Result<Vec<SystemTime>, Error> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
     let mut bytes = Vec::new();
@@ -122,31 +143,35 @@ mod tests {
         let database = Database::open(&location).unwrap();
         let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
 
-        assert!(database.note_start(at(10)).unwrap().is_empty());
+        let start = |second| database.note_start(at(second)).unwrap();
+        assert!(start(10).unclean_stops.is_empty());
         database.run_marker().note_clean_stop().unwrap();
-        assert!(database.note_start(at(20)).unwrap().is_empty());
+        assert!(start(20).unclean_stops.is_empty());
         // No clean stop: the next two starts each find the run before.
-        assert_eq!(database.note_start(at(30)).unwrap(), [at(30)]);
-        assert_eq!(database.note_start(at(40)).unwrap(), [at(30), at(40)]);
+        assert_eq!(start(30).unclean_stops, [at(30)]);
+        assert_eq!(start(40).unclean_stops, [at(30), at(40)]);
         database.run_marker().note_clean_stop().unwrap();
-        assert_eq!(database.note_start(at(50)).unwrap(), [at(30), at(40)]);
+        // The clock can repeat a time already in the crash history.
+        let repeated = start(40);
+        assert_eq!(repeated.previous_stop, PreviousStop::Clean);
+        assert_eq!(repeated.unclean_stops, [at(30), at(40)]);
 
         database.forget_unclean_stops().unwrap();
         database.run_marker().note_clean_stop().unwrap();
-        assert!(database.note_start(at(60)).unwrap().is_empty());
+        assert!(start(60).unclean_stops.is_empty());
 
         // A damaged record is read as far as it makes sense.
         let record = directory.path().join(UNCLEAN_STOPS);
         fs::write(&record, b"\xff\n30000\n").unwrap();
         fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         database.run_marker().note_clean_stop().unwrap();
-        assert_eq!(database.note_start(at(70)).unwrap(), [at(30)]);
+        assert_eq!(start(70).unclean_stops, [at(30)]);
 
         // Only the newest are kept.
         for second in 0..2 * REMEMBERED as u64 {
             database.note_start(at(100 + second)).unwrap();
         }
-        let stops = database.note_start(at(1_000)).unwrap();
+        let stops = database.note_start(at(1_000)).unwrap().unclean_stops;
         assert_eq!(stops.len(), REMEMBERED);
         assert_eq!(stops.last(), Some(&at(1_000)));
         // Each record is replaced whole, nothing staged left beside it.

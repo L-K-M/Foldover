@@ -7,7 +7,7 @@ mod pairs;
 pub mod target_store;
 
 pub use base::BaseUpdate;
-pub use foldover_db::{StateLocation, TargetJournalEffect};
+pub use foldover_db::{AgentStart, PreviousStop, StateLocation, TargetJournalEffect};
 pub use pairs::{
     Device, Error, HISTORY_LIMIT, HistoryEntry, HistoryOutcome, InterruptedRun, Journal,
     JournalAction, JournalEntry, JournalUpdate, LowPowerSyncs, MountSources, PairStore, Pause,

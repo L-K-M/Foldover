@@ -1,3 +1,4 @@
+use crate::PreviousStop::Unclean;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 
@@ -750,7 +751,10 @@ fn recovery_of_a_written_checkpoint_keeps_the_interrupted_journal_for_its_succes
             .is_err()
     );
     drop(target);
-    assert_eq!(fixture.engine.interrupted_at_start(true).unwrap().len(), 1);
+    assert_eq!(
+        fixture.engine.interrupted_at_start(Unclean).unwrap().len(),
+        1
+    );
     let mut target = migrate(&mut fixture);
     admit(&mut fixture, 2);
     let continuation = fixture

@@ -50,10 +50,9 @@ pub(crate) enum Work {
     Run(Approval, Option<ReviewToken>),
     /// Unattended: stops instead of asking when deletions need approval.
     Scheduled,
-    /// Continue a person's sync the agent stopped during (ADR 0055): run
-    /// as theirs, but with no reviewed plan, so the interactive deletion
-    /// check and a required review stop it for them instead.
-    Resume,
+    /// Continue only the interruption chosen by the scheduler, keeping its
+    /// original trigger, effort, revision checks and deletion policy.
+    Resume(WritingRun),
     /// Undo the pair's newest writing run (ADR 0029).
     Undo,
 }
@@ -64,8 +63,12 @@ impl Work {
     /// unreadable setting runs them gently.
     fn effort(self, engine: &Engine) -> Effort {
         match self {
-            Self::Scheduled => engine.automatic_effort().unwrap_or(Effort::Gentle),
-            Self::Preview | Self::Run(..) | Self::Resume | Self::Undo => Effort::Full,
+            Self::Scheduled | Self::Resume(WritingRun::Scheduled) => {
+                engine.automatic_effort().unwrap_or(Effort::Gentle)
+            }
+            Self::Preview | Self::Run(..) | Self::Resume(WritingRun::Manual) | Self::Undo => {
+                Effort::Full
+            }
         }
     }
 
@@ -74,7 +77,8 @@ impl Work {
     /// scheduled run as a scheduled one, a person's sync as `Resume`.
     fn admission(self) -> Option<(WritingRun, Resume)> {
         match self {
-            Self::Run(..) | Self::Resume => Some((WritingRun::Manual, Resume::Auto)),
+            Self::Run(..) => Some((WritingRun::Manual, Resume::Auto)),
+            Self::Resume(run) => Some((run, Resume::Auto)),
             Self::Scheduled => Some((WritingRun::Scheduled, Resume::Auto)),
             Self::Preview | Self::Undo => None,
         }
@@ -82,13 +86,13 @@ impl Work {
 
     /// Unattended work: it never replaces a result held for a person.
     fn unattended(self) -> bool {
-        matches!(self, Self::Scheduled | Self::Resume)
+        matches!(self, Self::Scheduled | Self::Resume(_))
     }
 
     fn job(self) -> SyncJob {
         match self {
             Self::Preview => SyncJob::Preview,
-            Self::Run(..) | Self::Scheduled | Self::Resume => SyncJob::Run,
+            Self::Run(..) | Self::Scheduled | Self::Resume(_) => SyncJob::Run,
             Self::Undo => SyncJob::Undo,
         }
     }
@@ -382,27 +386,24 @@ impl Jobs {
             .jobs
             .iter()
             .filter(|(_, job)| matches!(job.status, SyncStatus::Interrupted { resumes: true, .. }))
-            .map(|(id, _)| {
-                let work = match state.interrupted.get(id).map(|run| run.run) {
-                    Some(WritingRun::Manual) => Work::Resume,
-                    Some(WritingRun::Scheduled) | None => Work::Scheduled,
-                };
-                (*id, work)
+            .filter_map(|(id, _)| {
+                state
+                    .interrupted
+                    .get(id)
+                    .map(|run| (*id, Work::Resume(run.run)))
             })
             .collect()
     }
 
-    /// Pairs whose interrupted run stopped the agent uncleanly too often.
-    /// Nothing unattended starts them, their own schedule included, until
-    /// a person syncs, previews or dismisses them: a killed run leaves its
-    /// pair due, so the schedule would restart it at every agent start.
-    pub(crate) fn crash_held(&self) -> HashSet<PairId> {
+    /// A person's decision holds ordinary scheduled work as well as continuation.
+    pub(crate) fn held_interruptions(&self) -> HashSet<PairId> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
-            .interrupted
+            .jobs
             .iter()
-            .filter(|(_, run)| crash_looping(run))
-            .map(|(id, _)| *id)
+            .filter_map(|(id, job)| {
+                matches!(job.status, SyncStatus::Interrupted { resumes: false, .. }).then_some(*id)
+            })
             .collect()
     }
 
@@ -737,7 +738,7 @@ impl Jobs {
         let cancel = Arc::clone(&reservation.cancel);
         // A person's sync continues only under the settings it ran with.
         let resumed_revision = match work {
-            Work::Resume => self.interrupted_revision(id),
+            Work::Resume(WritingRun::Manual) => self.interrupted_revision(id),
             _ => None,
         };
         // One start time for the admission and the run's history row.
@@ -754,7 +755,9 @@ impl Jobs {
         let pair = engine_guard.active_pair(id).map_err(crate::engine_error)?;
         // A setting saved while it ran takes effect at this activation;
         // the person's sync then waits for them (ADR 0055).
-        if matches!(work, Work::Resume) && resumed_revision != Some(pair.revision()) {
+        if matches!(work, Work::Resume(WritingRun::Manual))
+            && resumed_revision != Some(pair.revision())
+        {
             drop(engine_guard);
             drop(reservation);
             self.hold_interrupted(id);
@@ -1003,19 +1006,19 @@ impl Jobs {
             Some("The pair's configuration is changing")
         } else if state.claiming.contains_key(&id) {
             Some("This pair already has a preview or sync starting")
-        } else if matches!(work, Work::Resume)
-            && !matches!(
+        } else if let Work::Resume(trigger) = work
+            && !(matches!(
                 state.jobs.get(&id).map(|job| &job.status),
                 Some(SyncStatus::Interrupted { resumes: true, .. })
-            )
+            ) && state
+                .interrupted
+                .get(&id)
+                .is_some_and(|run| run.run == trigger))
         {
-            // The scheduler chose the pair before taking this lock; a
-            // person may have declined the sync or changed its settings.
+            // A tick can outlive a dismissal, a settings change or a newer job.
             Some("The interrupted sync no longer continues by itself")
-        } else if work.unattended() && state.interrupted.get(&id).is_some_and(crash_looping) {
-            // The pair's own schedule is as unattended as a continuation,
-            // and would restart what stopped the agent.
-            Some("The interrupted sync stopped the agent repeatedly and waits for a person")
+        } else if matches!(work, Work::Scheduled) && state.interrupted.contains_key(&id) {
+            Some("The pair's schedule waits for its interrupted sync")
         } else {
             match state.jobs.get(&id).map(|job| (&job.status, job.after)) {
                 Some((SyncStatus::Working { .. }, _)) => {
@@ -1250,7 +1253,7 @@ fn perform(
         Err(error) => return failed(error.to_string()),
     };
     // Reconnect before reading the catalog, which now lives on the target.
-    if !matches!(work, Work::Scheduled)
+    if !matches!(work, Work::Scheduled | Work::Resume(WritingRun::Scheduled))
         && let Some(side) = missing_side(pending.configuration(), pending.reach())
         && let Some(source) = mounts.side(side)
     {
@@ -1323,7 +1326,7 @@ fn perform(
                 Err(error) => return failed(error.to_string()),
             }
         }
-        Work::Preview | Work::Run(..) | Work::Scheduled | Work::Resume => None,
+        Work::Preview | Work::Run(..) | Work::Scheduled | Work::Resume(_) => None,
     };
     let catalog_files = target.as_ref().map(TargetRun::files);
     let lease_error = std::cell::RefCell::new(None);
@@ -1461,8 +1464,10 @@ fn perform(
                 },
             )
         }
-        Work::Scheduled => (Approval::default(), RunContext::Unattended),
-        Work::Resume => (Approval::default(), RunContext::Interactive),
+        Work::Scheduled | Work::Resume(WritingRun::Scheduled) => {
+            (Approval::default(), RunContext::Unattended)
+        }
+        Work::Resume(WritingRun::Manual) => (Approval::default(), RunContext::Interactive),
     };
     let outcome = run.execute(
         approval,

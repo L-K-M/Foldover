@@ -42,8 +42,8 @@ pub use foldover_state::TargetJournalEffect;
 pub use foldover_state::WatchCursor;
 pub use foldover_state::target_store::JournalContinuation;
 pub use foldover_state::{
-    Device, HISTORY_LIMIT, HistoryEntry, HistoryOutcome, InterruptedRun, MountSources, Pause,
-    Purge, Resume, RunEnd, RunMarker, RunTrigger, Share, WritingRun,
+    AgentStart, Device, HISTORY_LIMIT, HistoryEntry, HistoryOutcome, InterruptedRun, MountSources,
+    Pause, PreviousStop, Purge, Resume, RunEnd, RunMarker, RunTrigger, Share, WritingRun,
 };
 pub use gates::{DeletionCounts, DeletionReview, InvalidDeletionCounts, RunContext};
 pub use peers::{

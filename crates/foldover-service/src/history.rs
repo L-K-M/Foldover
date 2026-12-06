@@ -55,9 +55,11 @@ pub(crate) fn record(
 ) {
     let trigger = match work {
         Work::Preview => return,
-        // A resumed sync is still the one a person started.
-        Work::Run(..) | Work::Resume => RunTrigger::Manual,
-        Work::Scheduled => RunTrigger::Scheduled,
+        // Continuations keep the trigger of the interrupted run.
+        Work::Run(..) | Work::Resume(foldover_engine::WritingRun::Manual) => RunTrigger::Manual,
+        Work::Scheduled | Work::Resume(foldover_engine::WritingRun::Scheduled) => {
+            RunTrigger::Scheduled
+        }
         Work::Undo => RunTrigger::Undo,
     };
     let unwritten = |outcome, message| HistoryEntry {

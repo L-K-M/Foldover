@@ -172,24 +172,63 @@ def synchronization(cli, endpoint, directory):
     return pair
 
 
-def interrupt(database, pair):
-    """Leave the pair's sync admitted, as an agent killed during it does."""
-    with closing(sqlite3.connect(database, timeout=COMMAND_SECONDS)) as connection:
-        revision = connection.execute("SELECT revision FROM pair WHERE id=?",
-                                      (bytes.fromhex(pair),)).fetchone()[0]
-        started = int(time.time() * 1000)
-        connection.execute(
-            "INSERT INTO interrupted_run (pair_id,started_ms,trigger,revision,state,resume,unclean,"
-            "wrote,keep_journal,chain_ms) VALUES (?,?,'manual',?,'running','manual',0,0,0,?)",
-            (bytes.fromhex(pair), started, revision, started))
-        connection.commit()
-    return started
+def interrupt(child, cli, endpoint, database, pair, root):
+    """Kill a real manual run after its first durable write batch."""
+    paused = invoke(cli, endpoint, ("pairs", "pause", pair))
+    if paused.returncode:
+        raise RuntimeError(f"Cannot hold the pair's continuation for inspection: {paused.stderr}")
+    # Several 256-row commits leave time to interrupt the run after a journaled batch.
+    for index in range(2048):
+        (root / f"interrupt-{index:04}").write_bytes(b"new")
+    with subprocess.Popen([str(cli), "sync", pair, "--socket", str(endpoint)],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as copying:
+        try:
+            deadline = time.monotonic() + 60
+            with closing(sqlite3.connect(database, timeout=COMMAND_SECONDS)) as connection:
+                while time.monotonic() < deadline:
+                    row = connection.execute(
+                        "SELECT started_ms FROM interrupted_run WHERE pair_id=? AND state='running' "
+                        "AND trigger='manual' AND wrote=1", (bytes.fromhex(pair),)).fetchone()
+                    if row is not None:
+                        child.kill()
+                        child.wait(timeout=COMMAND_SECONDS)
+                        if marker(database, pair) != ("running", 0):
+                            raise RuntimeError("The writing run finished before it was interrupted")
+                        return row[0]
+                    if copying.poll() is not None:
+                        stdout, stderr = copying.communicate(timeout=COMMAND_SECONDS)
+                        raise RuntimeError(
+                            f"Writing sync exited {copying.returncode} before a journal batch: "
+                            f"{stderr.strip() or stdout.strip()}")
+                    time.sleep(0.01)
+            raise RuntimeError("The writing run did not reach an interruptible journal batch")
+        finally:
+            if copying.poll() is None:
+                copying.kill()
+            copying.communicate(timeout=COMMAND_SECONDS)
 
 
 def marker(database, pair):
     with closing(sqlite3.connect(database, timeout=COMMAND_SECONDS)) as connection:
         return connection.execute("SELECT state,unclean FROM interrupted_run WHERE pair_id=?",
                                   (bytes.fromhex(pair),)).fetchone()
+
+
+def unreadable_interruption(agent, endpoint, environment, database):
+    """The agent must establish interruption state before serving or scheduling."""
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("ALTER TABLE interrupted_run RENAME TO unreadable_interrupted_run")
+    try:
+        try:
+            refused = subprocess.run([str(agent), "--socket", str(endpoint)], env=environment,
+                                     capture_output=True, text=True, timeout=COMMAND_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError("Agent started with unreadable interruption state") from error
+        if refused.returncode == 0 or "interrupted_run" not in refused.stderr:
+            raise RuntimeError(f"Missing interruption state was not reported: {refused.stderr}")
+    finally:
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("ALTER TABLE unreadable_interrupted_run RENAME TO interrupted_run")
 
 
 def interruption(cli, endpoint, database, pair, started):
@@ -201,18 +240,28 @@ def interruption(cli, endpoint, database, pair, started):
     # macOS refuses private calls from this unsigned client; the CLI has
     # no status command, so only other platforms read the status itself.
     if sys.platform != "darwin":
-        status = private_exchange(endpoint, "sync.status", {"id": pair}).get("result", {})
-        if status != {"state": "interrupted", "started": started, "resumes": False}:
-            raise RuntimeError(f"A restart did not show the interrupted sync: {status}")
+        reply = private_exchange(endpoint, "sync.status", {"id": pair})
+        if reply.get("result") != {"state": "interrupted", "started": started, "resumes": True}:
+            raise RuntimeError(f"A restart did not show the interrupted sync: {reply}")
+    with closing(sqlite3.connect(database)) as connection:
+        count = connection.execute("SELECT count(*) FROM run_journal WHERE pair_id=?",
+                                   (bytes.fromhex(pair),)).fetchone()[0]
+    if not count:
+        raise RuntimeError("The interrupted sync lost its committed journal")
     declined = invoke(cli, endpoint, ("sync", pair, "--cancel"))
     status = json.loads(declined.stdout) if declined.returncode == 0 else {}
     if status.get("state") != "idle":
         raise RuntimeError(f"Declining the interrupted sync failed: {declined}")
     if marker(database, pair) is not None:
         raise RuntimeError("A declined sync is still recorded")
+    with closing(sqlite3.connect(database)) as connection:
+        after = connection.execute("SELECT count(*) FROM run_journal WHERE pair_id=?",
+                                   (bytes.fromhex(pair),)).fetchone()[0]
+    if after != count:
+        raise RuntimeError(f"Declining the run changed its Undo journal: {count} rows to {after}")
     if sys.platform != "darwin":
-        again = private_exchange(endpoint, "sync.status", {"id": pair}).get("result", {})
-        if again.get("state") != "idle":
+        again = private_exchange(endpoint, "sync.status", {"id": pair})
+        if again.get("result", {}).get("state") != "idle":
             raise RuntimeError(f"A declined sync still shows: {again}")
 
 
@@ -401,9 +450,11 @@ def main():
             if "result" not in response or "id" not in response or response["id"] is not None:
                 raise RuntimeError(f"Notification/null ID behavior is wrong: {response}")
 
-            started = interrupt(state / "state.db", docs) if docs is not None else None
-            child.kill()
-            child.wait(timeout=COMMAND_SECONDS)
+            if docs is None:
+                child.kill()
+                child.wait(timeout=COMMAND_SECONDS)
+            else:
+                started = interrupt(child, cli, endpoint, state / "state.db", docs, home / "docs-left")
             if invoke(cli, endpoint).returncode == 0:
                 raise RuntimeError("CLI reported an unavailable agent as connected")
             child.stderr.close()
@@ -438,6 +489,7 @@ def main():
                 raise RuntimeError("Agent did not shut down cleanly on SIGTERM")
 
             database = state / "state.db"
+            unreadable_interruption(agent, endpoint, environment, database)
             with closing(sqlite3.connect(database)) as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 connection.execute(f"PRAGMA user_version={version + 1}")
