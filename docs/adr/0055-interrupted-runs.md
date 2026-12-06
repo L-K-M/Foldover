@@ -75,7 +75,8 @@ Two designs were reviewed and rejected:
     own sync, and with the interactive deletion check. It presents no
     reviewed plan, since that died with the old agent, so it stops for
     approval above 50 deletions and 1% of a side, and whenever the pair
-    requires review: it starts unattended and halts at the fuse.
+    requires review. The scheduler starts it automatically with
+    interactive deletion checks.
   - A person's sync continues only under the settings it started with:
     when the pair's revision changed, for example because a saved edit
     was activated at the start, it waits for the person. Its ordinary

@@ -1762,6 +1762,8 @@ mod tests {
             .unwrap();
         assert_eq!(run_due_started(&service, at(90)).await, [id]);
         assert_eq!(settled(&service, &key).await["state"], "finished");
+        let newest = service.engine.lock().unwrap().history(id, 1).unwrap();
+        assert_eq!(newest[0].trigger, foldover_engine::RunTrigger::Scheduled);
 
         // Finished, it leaves nothing to continue.
         assert!(

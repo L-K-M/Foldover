@@ -145,7 +145,10 @@ journal itself holds exactly the chain. Manual-pair resume
   name at the end of every finished run (`run.rs:1495-1513`,
   `local/archive.rs:505-522`). A chain whose oldest run is older than
   `ARCHIVE_RETENTION` minus one day is ineligible for continuation.
-  The next first nonempty batch starts a fresh journal.
+  The next first nonempty batch starts a fresh journal. A no-write run
+  keeps the existing Undo rows. Archive folders older than 30 days as
+  of the run's start are eligible for pruning. If an archived version
+  has expired, Undo reports it and preserves the current file.
 - **Clear on every exit path.** In `spawn` after `catch_unwind`
   (`sync.rs:848-861`), so a panicking job (published as "The job
   crashed", with no history row) does not leave a resumable marker:
@@ -206,8 +209,8 @@ journal itself holds exactly the chain. Manual-pair resume
   the pair's schedule until a person acts.
 
   It still stops with `NeedsApproval` above the interactive fuse and for
-  `review_policy = required` (`run.rs:1234-1252`): it starts unattended
-  and halts at the fuse for a person. A resume never presents a review
+  `review_policy = required`. The scheduler starts the continuation
+  automatically with interactive deletion checks. A resume never presents a review
   token, because the reviewed preview is gone with the old process, so
   it can never count as the approval the killed run had. The status
   explains both stops. Tests: a manual marker resumes at the first tick;
@@ -239,24 +242,21 @@ the rows of the paths it writes. Moves still report no observation.
 Before W2, a scan observed the tree before writing. The continuing run
 had to read the written paths again.
 
-- **Endpoint API change.** Every write call returns only a version:
-  `copy_from` and `update_metadata_from` return `EntryVersion`, and
-  `move_entry` returns `()` (`crates/foldover-endpoint/src/endpoint.rs:374-482`).
-  `Fingerprint` is crate-private (`local.rs:305-311`). The write calls
-  return the post-placement `ObservedEntry` (opaque outside the endpoint
-  crate) beside the version, or `None` where none is available.
+- **Endpoint API.** The engine calls `copy_written` and
+  `update_metadata_written`. Each returns `Written` with the placed
+  `EntryVersion` and an optional post-placement `ObservedEntry`. The
+  existing `copy_from` and `update_metadata_from` wrappers return just
+  the version. `move_entry` returns no observation. The next run may
+  therefore need to read a moved file again.
 - **Commit plumbing.** A per-side list of `(path, ObservedEntry)` rides
   `Commit::Base`. `BaseUpdate` has no side (`foldover-state/src/base.rs:20`),
   so this is a separate list, upserted inside `change_base`'s
   transaction (`database.rs:1136`) and deleted for archived or removed
   paths. Atomic with the base commit, a fingerprint never outlives the
   write it proves. W1's contradiction list (below) uses the same path.
-- **Undo drops what it reverts.** Undo commits never touch snapshot rows
-  (`run/undo.rs:163,226`). They must drop the row of *every* path
-  `restore(entry)` writes on `entry.side`, including `Replace`/`PutBack`
-  restores recorded as `BaseUpdate::Record` (`undo.rs:296-306`). A
-  put-back keeps size, mtime and mode, so a surviving post-write row
-  would stat-match the wrong version under W1.
+- **Undo drops what it reverts.** Undo invalidates each observation on
+  the side it changed, including restores that put an old version back.
+  A restored file can have its earlier size, mtime and mode.
 - **Local:** write versions come from the staged temporary's stat
   *before* the rename (`local/foreign.rs:169-201`, `local/apply.rs:231-237`),
   and the local key holds ctime and inode, which the rename can change.
@@ -269,21 +269,19 @@ had to read the written paths again.
   racy window of the re-stat is never trusted (`local.rs:296,348-352`);
   a copy with a fresh source mtime is first reused after a confirming
   read in a later run. Tests use old source mtimes or wait.
-- **SFTP:** choose between the staged `lstat` (`staged_version_on`,
-  `sftp.rs:1076-1087`) and one extra LSTAT after `place_on` (:1211),
-  which returns nothing today. Caveat for the ADR: the SFTP digest
-  covers bytes *sent*, never read back (`sftp/transfer.rs:488-512`), so
-  under W1 written content is first verified at the weekly re-read.
+- **SFTP.** After placement Foldover performs one LSTAT. The digest
+  covers bytes sent. With W1, a full reread at the weekly interval
+  checks what the server stored.
 - **Peer: out of scope.** This Mac's stored snapshot of a peer side is
   not what skips work. The serving Mac keeps a root-local `FolderCache`
   in memory (`remote/serve.rs:95`, filled at :527), and
   `PeerReply::Received` carries only a version (`remote.rs:487`). A peer
   version belongs to the serving side and needs no wire change; take it
   as a separate item.
-- **Tests.** A first sync then a no-change run hashes none of the
-  written files (old mtimes). Simulated interrupted runs re-verify
-  nothing already written; asserting that needs a read counter. Undo
-  drops reverted rows, put-backs included.
+- **Tests.** A no-change run can skip reading copied files with a
+  reusable post-write observation. Moves and writes without an
+  observation stay eligible for a reread. Undo drops reverted rows,
+  put-backs included.
 
 ### W1: stat-trust observation for SFTP targets
 
@@ -418,7 +416,7 @@ Copies from SFTP and paired-Mac sources also start over.
 
 - `cargo xtask ci` on every change.
 - Simulation seeds: interrupt mid-execute, then assert:
-  - the follow-up run reads nothing already written (new read counter);
+  - the follow-up run can skip copied files with reusable observations;
   - Undo across a chain of two attempts restores the pre-run state.
 - SFTP: `sftp-server` fixture tests for W1.
 - `scripts/device-matrix.sh` for local post-write fingerprints on the
