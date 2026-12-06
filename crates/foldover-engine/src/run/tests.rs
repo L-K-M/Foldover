@@ -228,6 +228,7 @@ struct Fixture {
     removal_protection: RemovalProtection,
     right_kind: RightKind,
     journal: Option<foldover_state::Journal>,
+    continuation: crate::JournalContinuation,
     /// In-memory folders that replace both temporary directories.
     memory: Option<[foldover_sim::MemoryEndpoint; 2]>,
     leases: LeaseTiming,
@@ -289,6 +290,7 @@ fn fixture(mode: SyncMode) -> Fixture {
         removal_protection: RemovalProtection::Enabled,
         right_kind: RightKind::Local,
         journal: None,
+        continuation: crate::JournalContinuation::Replace,
         memory: None,
         leases: TEST_LEASES,
         effort: Effort::Full,
@@ -301,6 +303,7 @@ struct Store<'a> {
     base: &'a mut BTreeMap<SyncPath, BaselineEntry>,
     identities: &'a mut RecordedIdentities,
     journal: &'a mut Option<foldover_state::Journal>,
+    continuation: crate::JournalContinuation,
 }
 
 impl Store<'_> {
@@ -320,8 +323,6 @@ impl Store<'_> {
                 journal,
                 ..
             } => {
-                // As the store does for a run continuing nothing: its
-                // first entries replace the journal's other runs.
                 match self.journal {
                     _ if journal.is_empty() => {}
                     Some(current) if current.runs.iter().any(|recorded| recorded.run == run) => {
@@ -333,13 +334,18 @@ impl Store<'_> {
                         recorded.entries.extend_from_slice(journal)
                     }
                     _ => {
-                        *self.journal = Some(foldover_state::Journal {
-                            runs: vec![foldover_state::RunJournal {
-                                run: run.to_owned(),
-                                entries: journal.to_vec(),
-                                identities: Some(identities),
-                            }],
-                        })
+                        let chain = self
+                            .journal
+                            .get_or_insert_with(|| foldover_state::Journal { runs: Vec::new() });
+                        if self.continuation == crate::JournalContinuation::Replace {
+                            chain.runs.clear();
+                        }
+                        chain.runs.push(foldover_state::RunJournal {
+                            run: run.to_owned(),
+                            legacy_order: false,
+                            entries: journal.to_vec(),
+                            identities: Some(identities),
+                        });
                     }
                 }
                 updates
@@ -488,6 +494,7 @@ impl Fixture {
             base: &mut self.base,
             identities: &mut self.identities,
             journal: &mut self.journal,
+            continuation: self.continuation,
         }
     }
 
@@ -2228,6 +2235,42 @@ fn completed_runs_name_their_archive_and_prune_expired_runs() {
             ))
             .exists()
     );
+}
+
+#[test]
+fn no_write_runs_keep_the_journal_while_archives_expire_after_thirty_days() {
+    let mut pair = fixture(SyncMode::Sync);
+    let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+    fs::write(left.join("edit.txt"), b"original").unwrap();
+    pair.sync();
+    fs::write(left.join("edit.txt"), b"changed").unwrap();
+    let written_at = at(1);
+    let written = pair.ran(Approval::default(), written_at);
+    let archived = right
+        .join(".foldover/archive")
+        .join(written.archive())
+        .join("edit.txt");
+
+    let boundary = written_at + ARCHIVE_RETENTION;
+    pair.ran(Approval::default(), boundary);
+    assert_eq!(fs::read(&archived).unwrap(), b"original");
+    assert_eq!(
+        pair.journal.as_ref().unwrap().runs[0].run,
+        written.archive()
+    );
+
+    let expired = boundary + Duration::from_secs(1);
+    let no_write = pair.ran(Approval::default(), expired);
+    assert_eq!(no_write.copied(), 0);
+    assert_eq!(no_write.pruned(), 1);
+    assert!(!archived.exists());
+    let undo = pair.undo_at(expired + HOUR);
+    assert_eq!(undo.restored(), 0);
+    assert_eq!(
+        undo.not_undone()[0].message(),
+        "The earlier version is no longer in the archive"
+    );
+    assert_eq!(fs::read(right.join("edit.txt")).unwrap(), b"changed");
 }
 
 #[test]
@@ -4200,6 +4243,133 @@ fn a_copy_that_finds_its_source_changed_forgets_both_sides() {
 
 /// ADR 0055: a run continuing an interrupted one keeps its journal, and
 /// Undo reverts both, newest first, each from its own archive folder.
+fn two_replacements(kind: RightKind) -> Fixture {
+    let mut pair = fixture(SyncMode::Sync);
+    pair.right_kind = kind;
+    let source = pair.left.path().join("notes");
+    fs::write(&source, b"original").unwrap();
+    pair.sync();
+    fs::write(&source, b"first edit").unwrap();
+    pair.ran(Approval::default(), at(2));
+    pair.continuation = crate::JournalContinuation::Continue;
+    fs::write(&source, b"second edit").unwrap();
+    pair.ran(Approval::default(), at(1));
+    pair
+}
+
+#[test]
+fn chained_undo_restores_successive_replacements_of_one_file() {
+    for kind in [RightKind::Local, RightKind::Sftp] {
+        if kind == RightKind::Sftp && sftp_server().is_none() {
+            continue;
+        }
+        let mut pair = two_replacements(kind);
+        let original = pair.journal.as_ref().unwrap().runs[0].entries[0]
+            .before
+            .unwrap();
+        let undo = pair.undo_at(at(3));
+        assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
+        assert_eq!(undo.restored(), 2);
+        assert_eq!(
+            fs::read(pair.right.path().join("notes")).unwrap(),
+            b"original"
+        );
+        assert_eq!(pair.base.get(&path(b"notes")), Some(&original));
+        let archived: Vec<_> = fs::read_dir(pair.right.path().join(".foldover/archive"))
+            .unwrap()
+            .filter_map(|d| fs::read(d.unwrap().path().join("notes")).ok())
+            .collect();
+        assert!(
+            archived.contains(&b"first edit".to_vec())
+                && archived.contains(&b"second edit".to_vec())
+        );
+    }
+}
+
+#[test]
+fn chained_undo_preserves_a_persons_edit_even_if_an_older_run_wrote_that_version() {
+    let mut pair = two_replacements(RightKind::Local);
+    let target = pair.right.path().join("notes");
+    let newest = &pair.journal.as_ref().unwrap().runs[1].run;
+    fs::rename(
+        pair.right
+            .path()
+            .join(".foldover/archive")
+            .join(newest)
+            .join("notes"),
+        &target,
+    )
+    .unwrap();
+    let undo = pair.undo_at(at(3));
+    assert_eq!(undo.not_undone().len(), 2);
+    assert_eq!(undo.restored(), 0);
+    assert_eq!(fs::read(&target).unwrap(), b"first edit");
+}
+
+#[test]
+fn chained_undo_resumes_repeated_replacements_from_the_committed_batch() {
+    let mut pair = two_replacements(RightKind::Local);
+    let journal = pair.journal.clone().unwrap();
+    let prepared = pair.prepare();
+    let cancelled = std::cell::Cell::new(false);
+    let mut store = pair.store();
+    let undo = prepared
+        .undo(
+            journal,
+            at(3),
+            &mut |revision, commit| {
+                if matches!(commit, Commit::Undid { .. }) {
+                    cancelled.set(true);
+                }
+                store.apply(revision, commit)
+            },
+            &mut || {
+                if cancelled.get() {
+                    ScanControl::Cancel
+                } else {
+                    ScanControl::Continue
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(undo.completion(), Completion::Cancelled);
+    assert_eq!(
+        fs::read(pair.right.path().join("notes")).unwrap(),
+        b"first edit"
+    );
+    let resumed = pair.undo_at(at(4));
+    assert!(
+        resumed.not_undone().is_empty(),
+        "{:?}",
+        resumed.not_undone()
+    );
+    assert_eq!(
+        fs::read(pair.right.path().join("notes")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn an_ambiguous_legacy_chain_is_preserved_without_undoing_related_paths() {
+    let pair = two_replacements(RightKind::Local);
+    let mut journal = pair.journal.as_ref().unwrap().clone();
+    for run in &mut journal.runs {
+        run.legacy_order = true;
+    }
+    let prepared = pair.prepare();
+    let undo = prepared.undo(
+        journal,
+        at(3),
+        &mut |_, _| panic!("ambiguous undo committed"),
+        &mut proceed,
+    );
+    assert!(matches!(undo, Err(RunError::UndoOrderUnknown)));
+    assert_eq!(
+        fs::read(pair.right.path().join("notes")).unwrap(),
+        b"second edit"
+    );
+}
+
 #[test]
 fn undo_reverts_an_interrupted_run_and_the_run_that_continued_it() {
     let mut pair = fixture(SyncMode::Sync);
@@ -4214,17 +4384,18 @@ fn undo_reverts_an_interrupted_run_and_the_run_that_continued_it() {
     fs::write(left.join("first.txt"), b"version 2").unwrap();
     fs::remove_file(left.join("gone.txt")).unwrap();
     pair.ran(Approval::new(0, 1), at(1));
-    let interrupted = pair.journal.clone().expect("a journaled run");
+    pair.continuation = crate::JournalContinuation::Continue;
 
     // The run continuing it did the rest.
     fs::write(left.join("second.txt"), b"s2").unwrap();
     fs::write(left.join("new.txt"), b"n").unwrap();
     pair.ran(Approval::default(), at(2));
-    let continued = pair.journal.clone().expect("a journaled run");
-    pair.journal = Some(foldover_state::Journal {
-        runs: interrupted.runs.into_iter().chain(continued.runs).collect(),
-    });
-
+    let chain = &mut pair.journal.as_mut().unwrap().runs;
+    assert_eq!(chain.len(), 2);
+    // These unrelated legacy writes can still be undone after upgrade.
+    for run in chain {
+        run.legacy_order = true;
+    }
     let undo = pair.undo_at(at(3));
     assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
     assert_eq!((undo.removed(), undo.restored()), (1, 3));

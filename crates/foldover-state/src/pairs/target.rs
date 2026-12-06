@@ -134,7 +134,7 @@ impl RunRecords {
         }
         let mut journals = Vec::new();
         self.view
-            .journal_runs(|run, identities| {
+            .journal_runs(|run, order, identities| {
                 let identities = identities
                     .map(|[left, right]| -> io::Result<_> {
                         Ok([
@@ -152,6 +152,7 @@ impl RunRecords {
                 })?;
                 journals.push(JournalTable {
                     run: run.to_owned(),
+                    legacy_order: order.is_none(),
                     identities,
                     entries,
                 });

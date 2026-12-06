@@ -83,8 +83,13 @@ Two designs were reviewed and rejected:
   earlier runs' entries in place. Each run keeps its own name, archive
   folder and the identities of the folders it wrote (ADR 0029). Undo
   reverts every run left in the journal, newest first, each entry from
-  its own run's archive, and spends them all. Run names begin with their
-  start time, so name order is start order.
+  its own run's archive, and spends them all. SQLite schema 36 numbers each
+  writing run at its first committed batch. Earlier schemas did not keep this
+  order. Undo can reverse independent legacy runs, but refuses chains whose
+  legacy runs touched the same path or related folders. Their archives remain
+  available. When later runs rewrote a file, Undo verifies each restored
+  intermediate version before reversing the earlier write. An additional Undo
+  archive keeps each displaced version that occupied the same path.
 - **Bounds.**
   - A journal whose oldest run started more than the archive retention
     minus a day ago (29 days) starts afresh: the continuing run prunes

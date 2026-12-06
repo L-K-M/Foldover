@@ -353,6 +353,8 @@ mod tests {
 
         // r3 started before the cutoff: its archive may be pruned.
         database.admit_run(&admitted(&pair.id, 9), 4).unwrap();
+        assert!(!database.continues_journal(&pair.id).unwrap());
+        assert_eq!(runs(&database, &pair.id), ["r3"]);
         record(&mut database, &pair.id, "r9");
         assert_eq!(runs(&database, &pair.id), ["r9"]);
     }

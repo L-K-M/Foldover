@@ -1041,6 +1041,24 @@ impl SftpEndpoint {
             .map(|(_, attributes)| attributes))
     }
 
+    pub(crate) fn confirm_journal_version(
+        &self,
+        path: &SyncPath,
+        expected: &ObservedEntry,
+        run: &RunScope,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<(), ApplyError> {
+        let mut session = self.session_unless_cancelled(control)?;
+        self.verified_at_on(
+            &mut session,
+            path,
+            expected,
+            run.options().metadata(),
+            control,
+        )?;
+        Ok(())
+    }
+
     /// Prove `path` still holds `expected`, returning where it is stored
     /// and its attributes without borrowing another session.
     fn verified_at_on(

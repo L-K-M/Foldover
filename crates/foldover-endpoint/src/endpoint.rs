@@ -460,6 +460,33 @@ impl Endpoint {
         }
     }
 
+    /// Re-read the path before undoing an older change to a version a newer
+    /// journal step just restored. The initial scan describes the displaced
+    /// entry, and the archived copy may have been edited.
+    pub fn confirm_journal_version(
+        &self,
+        path: &SyncPath,
+        version: EntryVersion,
+        run: &RunScope,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<ObservedEntry, ApplyError> {
+        let expected = ObservedEntry::journal_version(version);
+        match self {
+            Self::Local(endpoint) => {
+                endpoint.verified(path, &expected, run, control)?;
+            }
+            Self::Sftp(endpoint) => {
+                endpoint.confirm_journal_version(path, &expected, run, control)?
+            }
+            Self::Peer(endpoint) => {
+                endpoint.source_metadata(path, &expected, run, control)?;
+            }
+            #[cfg(feature = "simulation")]
+            Self::Memory(endpoint) => endpoint.confirm_journal_version(path, &expected, run)?,
+        }
+        Ok(expected)
+    }
+
     pub fn remove(
         &self,
         path: &SyncPath,

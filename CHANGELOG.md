@@ -72,6 +72,10 @@ All notable changes to this project are documented here. The format follows
   the preview.
 - Recovery leaves interrupted writes in place when their folder could
   not be scanned, and still recovers them in readable folders.
+- Undo restores changes across interrupted syncs in the order they were
+  written, including repeated edits to one file and clock changes between
+  runs. If older records cannot establish the order of related changes,
+  Foldover leaves the files and their archives available.
 
 ### Changed
 

@@ -641,6 +641,16 @@ impl MemoryEndpoint {
         Ok(Some(listed))
     }
 
+    pub(crate) fn confirm_journal_version(
+        &self,
+        path: &SyncPath,
+        expected: &ObservedEntry,
+        run: &RunScope,
+    ) -> Result<(), ApplyError> {
+        self.verified(path, expected, run.options().metadata())
+            .map(|_| ())
+    }
+
     /// Prove `path` still holds `expected`; the stored entry if so.
     fn verified(
         &self,

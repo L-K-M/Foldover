@@ -16,6 +16,9 @@
 //!                                0 remove    photos/ (empty again)
 //! ```
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
 use foldover_endpoint::ApplyError;
 use foldover_state::Journal;
 use foldover_types::EntryKind;
@@ -94,6 +97,12 @@ impl PairRun {
         if let Some(side) = self.pair.draft().unrecorded() {
             return Err(RunError::UndoUnavailable { side });
         }
+        let names = self
+            .endpoints
+            .endpoint(Side::Left)
+            .name_matching()
+            .either(self.endpoints.endpoint(Side::Right).name_matching());
+        check_legacy_order(&journal, names)?;
         let identities = self.wrote(&journal)?;
 
         let revision = self.pair.revision();
@@ -130,7 +139,21 @@ impl PairRun {
         // A crash in between leaves a path holding what the run left with
         // its pre-run base: the next run finds both sides equal again, or
         // a conflict, and never propagates a half-done undo.
-        for batch in entries.chunks(COMMIT_BATCH) {
+        let chained = journal.runs.len() > 1;
+        let mut after = HashMap::new();
+        let mut blocked = RelatedPaths::default();
+        let mut archived = HashSet::new();
+        let mut extra_archives = BTreeMap::new();
+        let mut remaining = entries.as_slice();
+        while let Some(&(first_run, _)) = remaining.first() {
+            // Commit and apply newer runs before planning against their results.
+            let count = remaining
+                .iter()
+                .take(COMMIT_BATCH)
+                .take_while(|(run, _)| *run == first_run)
+                .count();
+            let (batch, rest) = remaining.split_at(count);
+            remaining = rest;
             if control() == ScanControl::Cancel {
                 report.completion = Completion::Cancelled;
                 break;
@@ -138,12 +161,23 @@ impl PairRun {
             self.check_roots(identities)?;
             let mut steps = Vec::new();
             for &(run, entry) in batch {
-                let step = match self.plan_undo(entry) {
+                let paths = || entry_paths(entry).map(|p| canonical(p, names));
+                let planned = if paths().any(|p| blocked.overlaps(&p)) {
+                    Err(CHANGED.to_owned())
+                } else {
+                    self.plan_undo(entry, &after, names, &scope, control)
+                };
+                let (step, current) = match planned {
                     Ok(step) => step,
                     Err(message) => {
+                        if chained {
+                            for path in paths() {
+                                blocked.insert(path);
+                            }
+                        }
                         report.not_undone.push(Failure {
                             path: Some(entry.path.clone()),
-                            message: message.into(),
+                            message,
                         });
                         continue;
                     }
@@ -155,19 +189,19 @@ impl PairRun {
                     folders.push(entry);
                     continue;
                 }
-                steps.push((run, entry, step));
+                steps.push((run, entry, step, current));
             }
             if steps.is_empty() {
                 continue;
             }
             let restores: Vec<BaseUpdate> = steps
                 .iter()
-                .filter(|(_, _, step)| *step != Step::PutBackBeside)
-                .flat_map(|(_, entry, _)| restore(entry))
+                .filter(|(_, _, step, _)| *step != Step::PutBackBeside)
+                .flat_map(|(_, entry, _, _)| restore(entry))
                 .collect();
             let forgotten: Vec<(Side, SyncPath)> = steps
                 .iter()
-                .flat_map(|(_, entry, _)| {
+                .flat_map(|(_, entry, _, _)| {
                     std::iter::once(&entry.path)
                         .chain(entry.moved_from.as_ref())
                         .map(|path| (entry.side, path.clone()))
@@ -179,16 +213,55 @@ impl PairRun {
             };
             commit(revision, undoing).map_err(RunError::Commit)?;
             let mut undid: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-            for (run, entry, step) in steps {
-                match self.undo_entry(entry, step, run, &scope, control) {
-                    Ok(Placed::AtPath) if step == Step::Remove => report.removed += 1,
+            for (run, entry, step, current) in steps {
+                let key = (entry.side, canonical(&entry.path, names));
+                // A second displacement of the same path cannot overwrite
+                // the newest version in this Undo's archive.
+                let destination = if chained
+                    && matches!(step, Step::Remove | Step::Replace)
+                    && !archived.insert(key.clone())
+                {
+                    extra_archives
+                        .entry(run)
+                        .or_insert_with(|| RunScope::new(started, self.pair.id(), options.clone()))
+                } else {
+                    &scope
+                };
+                match self.undo_entry(entry, current.as_deref(), step, run, destination, control) {
+                    Ok(Placed::AtPath) if step == Step::Remove => {
+                        if chained {
+                            after.insert(key, Presence::Absent);
+                        }
+                        report.removed += 1;
+                    }
                     Ok(Placed::AtPath) => {
+                        if chained {
+                            if let Some(from) = &entry.moved_from {
+                                after.insert(key, Presence::Absent);
+                                after.insert(
+                                    (entry.side, canonical(from, names)),
+                                    Presence::Restored,
+                                );
+                            } else {
+                                after.insert(key, Presence::Restored);
+                            }
+                        }
                         report.restored += 1;
                         let restored = entry.moved_from.as_ref().unwrap_or(&entry.path);
                         put_back.push((entry.side, restored.clone()));
                     }
-                    Ok(Placed::Beside) => report.beside += 1,
+                    Ok(Placed::Beside) => {
+                        if chained {
+                            blocked.insert(key.1);
+                        }
+                        report.beside += 1;
+                    }
                     Err(message) => {
+                        if chained {
+                            for p in entry_paths(entry) {
+                                blocked.insert(canonical(p, names));
+                            }
+                        }
                         report.not_undone.push(Failure {
                             path: Some(entry.path.clone()),
                             message,
@@ -211,6 +284,9 @@ impl PairRun {
             return Err(error.into());
         }
 
+        if control() == ScanControl::Cancel {
+            report.completion = Completion::Cancelled;
+        }
         let mut refilled = Vec::new();
         if report.completion == Completion::Finished {
             for folder in folders {
@@ -258,29 +334,34 @@ impl PairRun {
             (Some(left), Some(right)) => Some([left, right]),
             _ => None,
         };
-        let mut checked = None;
-        for run in &journal.runs {
-            let wrote = run
-                .identities
-                .or(recorded)
-                .ok_or(RunError::UndoUnconfirmed)?;
-            if checked != Some(wrote) {
-                self.check_roots(wrote)?;
-                checked = Some(wrote);
+        let mut sets = journal
+            .runs
+            .iter()
+            .map(|run| run.identities.or(recorded).ok_or(RunError::UndoUnconfirmed));
+        let roots = sets.next().ok_or(RunError::NothingToUndo)??;
+        for result in sets {
+            let set = result?;
+            for (index, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+                if roots[index] != set[index] {
+                    return Err(RunError::IdentityChanged { side });
+                }
             }
         }
-        checked.ok_or(RunError::NothingToUndo)
+        self.check_roots(roots)?;
+        Ok(roots)
     }
 
     /// What undoing `entry` needs, judged from the fresh observation, or
     /// why it stays as it is.
-    fn plan_undo(&self, entry: &JournalEntry) -> Result<Step, &'static str> {
+    fn plan_undo<'a>(
+        &'a self,
+        entry: &JournalEntry,
+        after: &HashMap<(Side, SyncPath), Presence>,
+        names: NameMatching,
+        scope: &RunScope,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<(Step, Option<Cow<'a, ObservedEntry>>), String> {
         // Missing rows from a failed scan cannot authorize a restore or rename.
-        let names = self
-            .endpoints
-            .endpoint(Side::Left)
-            .name_matching()
-            .either(self.endpoints.endpoint(Side::Right).name_matching());
         for path in std::iter::once(&entry.path).chain(entry.moved_from.as_ref()) {
             let canonical =
                 SyncPath::try_from(crate::plan::name_key(path.as_bytes(), names).as_ref())
@@ -301,7 +382,7 @@ impl PairRun {
                         directory == canonical || directory.is_ancestor_of(&canonical)
                     })
                 }) {
-                    return Err(UNREADABLE);
+                    return Err(UNREADABLE.into());
                 }
             }
             for unread in self
@@ -318,41 +399,66 @@ impl PairRun {
                     || canonical.is_ancestor_of(&unread)
                     || unread.is_ancestor_of(&canonical)
                 {
-                    return Err(UNREADABLE);
+                    return Err(UNREADABLE.into());
                 }
             }
         }
-        let current = self.observation(entry.side).entries().get(&entry.path);
-        let left_by_run = |version: EntryVersion| current.is_some_and(|c| c.version() == version);
-        match entry.action {
-            JournalAction::Metadata(_) => Err(METADATA_ONLY),
-            JournalAction::Create(version) if left_by_run(version) => Ok(Step::Remove),
-            JournalAction::Replace(version) if left_by_run(version) => Ok(Step::Replace),
-            JournalAction::Create(_) | JournalAction::Replace(_) => Err(CHANGED),
-            JournalAction::Archive(_) if current.is_none() => Ok(Step::PutBack),
-            JournalAction::Archive(_) => Ok(Step::PutBackBeside),
-            // A move goes back only where the old path is still free.
-            JournalAction::Move(version) if left_by_run(version) => {
-                let from = entry.moved_from.as_ref().ok_or(CHANGED)?;
-                match self.observation(entry.side).entries().contains_key(from) {
-                    false => Ok(Step::MoveBack),
-                    true => Err(OCCUPIED),
-                }
+        let prior = |p: &SyncPath| after.get(&(entry.side, canonical(p, names))).copied();
+        let present = |p: &SyncPath| match prior(p) {
+            Some(Presence::Absent) => false,
+            Some(Presence::Restored) => true,
+            None => self.observation(entry.side).entries().contains_key(p),
+        };
+        let (version, step) = match entry.action {
+            JournalAction::Metadata(_) => return Err(METADATA_ONLY.into()),
+            JournalAction::Archive(_) => {
+                return Ok((
+                    if present(&entry.path) {
+                        Step::PutBackBeside
+                    } else {
+                        Step::PutBack
+                    },
+                    None,
+                ));
             }
-            JournalAction::Move(_) => Err(CHANGED),
-        }
+            JournalAction::Create(v) => (v, Step::Remove),
+            JournalAction::Replace(v) => (v, Step::Replace),
+            JournalAction::Move(v) => {
+                if present(entry.moved_from.as_ref().ok_or(CHANGED)?) {
+                    return Err(OCCUPIED.into());
+                }
+                (v, Step::MoveBack)
+            }
+        };
+        let current = match prior(&entry.path) {
+            Some(Presence::Absent) => return Err(CHANGED.into()),
+            Some(Presence::Restored) => Cow::Owned(
+                self.endpoints
+                    .endpoint(entry.side)
+                    .confirm_journal_version(&entry.path, version, scope, control)
+                    .map_err(|err| err.to_string())?,
+            ),
+            None => Cow::Borrowed(
+                self.observation(entry.side)
+                    .entries()
+                    .get(&entry.path)
+                    .filter(|observed| observed.version() == version)
+                    .ok_or(CHANGED)?,
+            ),
+        };
+        Ok((step, Some(current)))
     }
 
     fn undo_entry(
         &self,
         entry: &JournalEntry,
+        current: Option<&ObservedEntry>,
         step: Step,
         run: &str,
         scope: &RunScope,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<Placed, String> {
         let endpoint = self.endpoints.endpoint(entry.side);
-        let current = self.observation(entry.side).entries().get(&entry.path);
         let durability = self.pair.draft().options().durability();
         let message = |error: ApplyError| match error {
             ApplyError::NotArchived(_) => NOT_ARCHIVED.to_owned(),
@@ -395,6 +501,73 @@ impl PairRun {
             (Step::Remove | Step::Replace | Step::MoveBack, None) => Err(CHANGED.to_owned()),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Presence {
+    Absent,
+    Restored,
+}
+
+fn entry_paths(entry: &JournalEntry) -> impl Iterator<Item = &SyncPath> {
+    std::iter::once(&entry.path).chain(entry.moved_from.as_ref())
+}
+
+fn canonical(path: &SyncPath, names: NameMatching) -> SyncPath {
+    match crate::plan::name_key(path.as_bytes(), names) {
+        std::borrow::Cow::Borrowed(_) => path.clone(),
+        std::borrow::Cow::Owned(key) => {
+            SyncPath::try_from(key).expect("a name key is a valid path")
+        }
+    }
+}
+
+#[derive(Default)]
+struct RelatedPaths {
+    paths: PathPrefixIndex,
+    parents: BTreeSet<SyncPath>,
+}
+
+impl RelatedPaths {
+    fn insert(&mut self, path: SyncPath) {
+        self.paths.insert(&path);
+        let mut parent = path.parent();
+        while let Some(p) = parent {
+            parent = p.parent();
+            if !self.parents.insert(p) {
+                break;
+            }
+        }
+    }
+    fn overlaps(&self, path: &SyncPath) -> bool {
+        self.paths.contains(path) || self.parents.contains(path)
+    }
+}
+
+/// Pre-v36 SQLite chains survive migration, but independent runs could have
+/// started out of clock order. Disjoint writes commute. Related paths share
+/// content or baseline state, so guessing could restore the wrong version.
+fn check_legacy_order(journal: &Journal, names: NameMatching) -> Result<(), RunError> {
+    let mut legacy = journal.runs.iter().filter(|r| r.legacy_order);
+    if legacy.clone().nth(1).is_none() {
+        return Ok(());
+    }
+    let mut older = RelatedPaths::default();
+    for run in &mut legacy {
+        let paths = || {
+            run.entries
+                .iter()
+                .flat_map(entry_paths)
+                .map(|p| canonical(p, names))
+        };
+        if paths().any(|p| older.overlaps(&p)) {
+            return Err(RunError::UndoOrderUnknown);
+        }
+        for p in paths() {
+            older.insert(p);
+        }
+    }
+    Ok(())
 }
 
 /// How one journal entry is undone.

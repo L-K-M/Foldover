@@ -713,6 +713,6 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(floor, 35);
+        assert_eq!(floor, 36);
     }
 }

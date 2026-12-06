@@ -137,29 +137,27 @@ impl ReadView {
     /// A run written before schema 34 has no recorded folder identities.
     pub fn journal_runs<F, E>(&self, mut visit: F) -> Result<(), ReadViewError<E>>
     where
-        F: FnMut(&str, Option<[&[u8]; 2]>) -> Result<(), E>,
+        F: FnMut(&str, Option<i64>, Option<[&[u8]; 2]>) -> Result<(), E>,
     {
         let mut names = self
             .connection
-            .prepare("SELECT DISTINCT run FROM run_journal WHERE pair_id=?1 ORDER BY run")
+            .prepare(
+                "SELECT r.run, i.write_order, i.left_identity, i.right_identity
+                FROM (SELECT DISTINCT run FROM run_journal WHERE pair_id=?1) r
+                LEFT JOIN journal_identity i ON i.pair_id=?1 AND i.run=r.run
+                ORDER BY i.write_order, r.run",
+            )
             .map_err(Error::from)?;
-        let mut identities = self.connection.prepare(
-            "SELECT left_identity,right_identity FROM journal_identity WHERE pair_id=?1 AND run=?2",
-        ).map_err(Error::from)?;
         let mut rows = names.query([self.pair.as_slice()]).map_err(Error::from)?;
         while let Some(row) = rows.next().map_err(Error::from)? {
             let run: String = row.get(0).map_err(Error::from)?;
-            let folders: Option<[Vec<u8>; 2]> = identities
-                .query_row(params![self.pair, run], |row| {
-                    Ok([row.get(0)?, row.get(1)?])
-                })
-                .optional()
-                .map_err(Error::from)?;
+            let order = row.get(1).map_err(Error::from)?;
+            let left: Option<Vec<u8>> = row.get(2).map_err(Error::from)?;
+            let right: Option<Vec<u8>> = row.get(3).map_err(Error::from)?;
             visit(
                 &run,
-                folders
-                    .as_ref()
-                    .map(|[left, right]| [left.as_slice(), right.as_slice()]),
+                order,
+                left.as_deref().zip(right.as_deref()).map(|(l, r)| [l, r]),
             )
             .map_err(ReadViewError::Visitor)?;
         }
@@ -509,9 +507,6 @@ mod tests {
         let (_directory, location) = location();
         let mut database = Database::open(&location).unwrap();
         let pair = database.create_pair(&values()).unwrap();
-        database.connection.execute_batch(
-            "DROP TABLE target_catalog; UPDATE state_meta SET minimum_reader=28; PRAGMA user_version=34;"
-        ).unwrap();
         let identities = [[1; 16], [2; 16]];
         let resumed_identities = [[3; 16], [4; 16]];
         for (started_ms, run, folders) in [
@@ -553,11 +548,22 @@ mod tests {
                 .unwrap();
             database.end_run(&pair.id, RunEnd::Kept).unwrap();
         }
+        database
+            .connection
+            .execute_batch(
+                "DROP INDEX journal_write_order;
+             ALTER TABLE journal_identity DROP COLUMN write_order;
+             DROP TABLE target_catalog;
+             UPDATE state_meta SET minimum_reader=28;
+             PRAGMA user_version=34;",
+            )
+            .unwrap();
         drop(database);
         let database = Database::open(&location).unwrap();
         let view = database.read_view(&pair.id, pair.revision).unwrap();
         let mut streamed = Vec::new();
-        view.journal_runs(|run, folders| {
+        view.journal_runs(|run, order, folders| {
+            assert!(order.is_none());
             view.journal_rows(run, |row| {
                 streamed.push((
                     run.to_string(),
@@ -689,7 +695,7 @@ mod tests {
         let empty = database.read_view(&other.id, other.revision).unwrap();
         let mut visited = false;
         empty
-            .journal_runs(|_, _| {
+            .journal_runs(|_, _, _| {
                 visited = true;
                 Ok::<_, ()>(())
             })
