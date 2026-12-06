@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Backup and Mirror pairs keep their per-file baseline, scan caches and undo
+  journal on the target instead of filling the Mac's Application Support
+  folder. Existing records migrate on the next preview or run, with local
+  records retained until the target checkpoint is verified. Cleanup then
+  reclaims the emptied local database and replaces large upgrade backups with
+  a compact recovery copy. Undo on these targets follows write order even if
+  the clock moves backward between runs. Two-way pairs and the explicit option
+  to keep no Foldover records on a Backup target continue to use local state.
 - Undo reverts a pair's first sync that stopped before it finished, for
   example because you cancelled it. It refused with "This pair has no
   sync to undo: its newest sync changed nothing or was undone", although

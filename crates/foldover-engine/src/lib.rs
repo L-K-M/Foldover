@@ -15,7 +15,9 @@ mod poll;
 mod readiness;
 mod reconcile;
 mod run;
+mod target_catalog;
 mod watch;
+pub use target_catalog::TargetRun;
 
 #[cfg(test)]
 mod plan_properties;
@@ -36,7 +38,9 @@ pub use foldover_host::{
 };
 pub use foldover_state::RecordedIdentities;
 pub use foldover_state::StateLocation;
+pub use foldover_state::TargetJournalEffect;
 pub use foldover_state::WatchCursor;
+pub use foldover_state::target_store::JournalContinuation;
 pub use foldover_state::{
     Device, HISTORY_LIMIT, HistoryEntry, HistoryOutcome, InterruptedRun, MountSources, Pause,
     Purge, Resume, RunEnd, RunMarker, RunTrigger, Share, WritingRun,

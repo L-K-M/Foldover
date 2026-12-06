@@ -133,15 +133,16 @@ impl Service {
     }
 
     fn new(engine: Engine) -> Self {
+        let purge = Arc::default();
         Self {
             run_marker: engine.run_marker(),
             engine: Arc::new(Mutex::new(engine)),
             commands: Arc::new(Semaphore::new(1)),
-            jobs: Arc::new(Jobs::default()),
+            jobs: Arc::new(Jobs::with_purger(Arc::clone(&purge))),
             scheduler: Arc::new(Scheduler::new(std::time::Instant::now())),
             peers: Arc::default(),
             safe_mode: Arc::default(),
-            purge: Arc::default(),
+            purge,
         }
     }
 
@@ -2823,10 +2824,112 @@ mod tests {
         assert_eq!(stored[0].message.as_deref(), Some(message.as_str()));
     }
 
+    /// A crash after publishing a writing checkpoint but before acknowledging it
+    /// must leave both that file and the resumed run's file in the same Undo.
+    #[tokio::test]
+    async fn a_resumed_backup_recovers_the_prior_write_before_replacing_its_admission() {
+        use foldover_engine::{
+            Approval, Commit, NoProgress, PairRun, Resume, RunContext, TargetJournalEffect,
+            TargetRun, WritingRun,
+        };
+        use foldover_types::ScanControl;
+
+        let (directory, service) = fixture();
+        let mut settings = input(directory.path(), "Backup");
+        settings["mode"] = json!({"kind": "backup", "source": "left"});
+        let pair = service
+            .handle(Request::call(1, PAIR_CREATE, Some(settings)))
+            .await
+            .unwrap();
+        let id: PairId = pair["id"].as_str().unwrap().parse().unwrap();
+        let key = json!({"id": pair["id"]});
+        let left = directory.path().join("Backup-left");
+        let right = directory.path().join("Backup-right");
+        fs::write(left.join("first"), b"before restart").unwrap();
+        {
+            let mut engine = service.engine.lock().unwrap();
+            let started = SystemTime::now();
+            let mut proceed = || ScanControl::Continue;
+            engine.begin_target_catalog(id).unwrap();
+            let pending = engine.capture_run_inputs(id).unwrap();
+            let mut target = TargetRun::open(&pending, &mut proceed).unwrap().unwrap();
+            let inputs = target.decode(pending, &mut proceed).unwrap();
+            target
+                .acknowledge(&mut |old, new, spent, effect| {
+                    engine.acknowledge_target_catalog(id, 1, old, new, spent, effect)
+                })
+                .unwrap();
+            engine
+                .admit_run(id, started, WritingRun::Manual, 1, Resume::Auto)
+                .unwrap();
+            target.set_journal_continuation(engine.target_journal_continuation(id).unwrap());
+            let run = PairRun::prepare(inputs, &mut proceed, &NoProgress).unwrap();
+            let mut lost_ack = false;
+            let result = run.execute(
+                Approval::default(),
+                RunContext::Reviewed,
+                started,
+                &mut |revision, commit| {
+                    if matches!(commit, Commit::Identities { .. }) {
+                        return engine.commit_run(id, revision, commit);
+                    }
+                    target.commit(commit, &mut |old, new, spent, effect| {
+                        if effect == TargetJournalEffect::Wrote {
+                            lost_ack = true;
+                            return Err(std::io::Error::other(
+                                "interrupted before local acknowledgement",
+                            )
+                            .into());
+                        }
+                        engine.acknowledge_target_catalog(id, revision, old, new, spent, effect)
+                    })
+                },
+                &mut proceed,
+                &NoProgress,
+            );
+            assert!(lost_ack && result.is_err());
+        }
+        assert_eq!(fs::read(right.join("first")).unwrap(), b"before restart");
+
+        drop(service);
+        let mut engine =
+            Engine::open(&StateLocation::Directory(directory.path().join("state"))).unwrap();
+        let interrupted = engine.interrupted_at_start(true).unwrap();
+        assert_eq!(interrupted.len(), 1);
+        let service = Service::new(engine);
+        service
+            .jobs
+            .load_interrupted(&interrupted, &std::collections::HashMap::from([(id, 1)]));
+        fs::write(left.join("second"), b"after restart").unwrap();
+        service
+            .jobs
+            .start(&service.engine, id, sync::Work::Resume)
+            .unwrap();
+        let finished = settled(&service, &key).await;
+        assert_eq!(finished["result"]["copied"], 1, "{finished}");
+        crate::purge::purge(&service.engine).await.unwrap();
+        service
+            .handle(Request::call(2, SYNC_UNDO, Some(key.clone())))
+            .await
+            .unwrap();
+        let undone = settled(&service, &key).await;
+        assert_eq!(undone["result"]["removed"], 2, "{undone}");
+        assert!(!right.join("first").exists() && !right.join("second").exists());
+    }
+
     #[tokio::test]
     async fn undo_reverts_the_newest_sync_and_holds_automatic_runs() {
+        for mode in ["sync", "backup", "mirror"] {
+            undo_and_hold(mode).await;
+        }
+    }
+
+    async fn undo_and_hold(mode: &str) {
         let (directory, service) = fixture();
         let mut input = input(directory.path(), "Docs");
+        if mode != "sync" {
+            input["mode"] = json!({"kind": mode, "source": "left"});
+        }
         input["options"]["schedule"] = json!({"kind": "every", "minutes": 1});
         let created = service
             .handle(Request::call(1, PAIR_CREATE, Some(input)))
@@ -2904,6 +3007,18 @@ mod tests {
             .unwrap();
         assert_eq!(settled(&service, &key).await["result"]["copied"], 1);
         assert_eq!(run_due_started(&service, at(600)).await.len(), 1);
+        settled(&service, &key).await;
+        if mode != "sync" {
+            crate::purge::purge(&service.engine).await.unwrap();
+            assert!(
+                fs::metadata(directory.path().join("state/state.db"))
+                    .unwrap()
+                    .len()
+                    < 1024 * 1024
+            );
+            assert!(right.join(".foldover/state").is_dir());
+            assert!(!left.join(".foldover/state").exists());
+        }
     }
 
     #[tokio::test]

@@ -167,6 +167,15 @@ pub(super) fn apply(
 }
 
 impl Database {
+    /// Whether the active run preserves its interrupted predecessor's journal.
+    pub fn continues_journal(&self, pair: &[u8]) -> Result<bool, Error> {
+        Ok(self
+            .connection
+            .query_row(CONTINUES, [pair], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// The pair's journaled runs, oldest first, each with its entries in
     /// write order. Run names begin with their start time, so name order
     /// is start order.

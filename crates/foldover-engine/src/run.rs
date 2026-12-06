@@ -56,7 +56,7 @@ use crate::{
 };
 
 /// Base updates per commit: bounds the work a crash can make the next run redo.
-const COMMIT_BATCH: usize = 256;
+pub(super) const COMMIT_BATCH: usize = 256;
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// Free space a run leaves on each volume, so the system and other writers
 /// are not starved by a sync.
@@ -639,6 +639,8 @@ pub enum RunOutcome {
 
 /// Everything a run reads from the state store, taken under the engine lock.
 pub struct RunInputs {
+    /// The target that supplied the catalog, including before the first sync.
+    catalog_target: Option<(Side, EndpointId)>,
     pair: PairConfig,
     base: Arc<PathMap<BaselineEntry>>,
     identities: RecordedIdentities,
@@ -678,6 +680,7 @@ impl RunInputs {
         resolutions: BTreeMap<SyncPath, Resolution>,
     ) -> Self {
         Self {
+            catalog_target: None,
             pair,
             base,
             identities,
@@ -750,6 +753,7 @@ pub struct PendingRunInputs {
     resolutions: BTreeMap<SyncPath, Resolution>,
     reach: Reach,
     records: RunRecords,
+    checkpoint: Option<foldover_state::target_store::Checkpoint>,
 }
 
 impl PendingRunInputs {
@@ -759,6 +763,7 @@ impl PendingRunInputs {
         resolutions: BTreeMap<SyncPath, Resolution>,
         reach: Reach,
         records: RunRecords,
+        checkpoint: Option<foldover_state::target_store::Checkpoint>,
     ) -> Self {
         Self {
             pair,
@@ -766,6 +771,7 @@ impl PendingRunInputs {
             resolutions,
             reach,
             records,
+            checkpoint,
         }
     }
 
@@ -774,16 +780,88 @@ impl PendingRunInputs {
         &self.pair
     }
 
+    pub fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    pub(crate) fn checkpoint(&self) -> Option<&foldover_state::target_store::Checkpoint> {
+        self.checkpoint.as_ref()
+    }
+    pub(crate) fn identities(&self) -> RecordedIdentities {
+        self.identities
+    }
+    pub(crate) fn records(&self) -> &RunRecords {
+        &self.records
+    }
+
+    pub fn decode_target(
+        mut self,
+        catalog: &foldover_state::target_store::Catalog,
+        store: &dyn foldover_state::target_store::BlobStore,
+    ) -> Result<RunInputs, crate::Error> {
+        if self.checkpoint.as_ref() == Some(&catalog.checkpoint) {
+            // The run reads base and snapshot blocks below. Its retained undo
+            // chain must also be intact before a run can publish or collect.
+            for table in catalog.journal_tables() {
+                table.visit(store, &mut |_, _| Ok(()))?;
+            }
+        } else {
+            // Opening a newly migrated or recovered checkpoint verified all
+            // its blocks. The captured choices predate its acknowledgement.
+            for path in &catalog.spent {
+                self.resolutions.remove(path);
+            }
+        }
+        let mut base = PathMapBuilder::with_capacity(0);
+        catalog.visit_base(store, &mut |path, entry| base.push(path, entry))?;
+        let base = Arc::new(base.freeze());
+        let mut left = SnapshotBuilder::new(Arc::clone(&base), Side::Left, 0);
+        catalog.visit_snapshot(store, Side::Left, &mut |mut entry| {
+            if let Some((path, _)) = base.get_key_value(&entry.path) {
+                entry.path = path.clone();
+            }
+            left.insert(entry.path, entry.version, &entry.fingerprint);
+        })?;
+        let left = left.freeze();
+        let mut right = SnapshotBuilder::new(Arc::clone(&base), Side::Right, 0);
+        catalog.visit_snapshot(store, Side::Right, &mut |mut entry| {
+            if let Some((path, _)) = base.get_key_value(&entry.path) {
+                entry.path = path.clone();
+            } else if let Some((path, _)) = left.get_key_value(&entry.path) {
+                entry.path = path.clone();
+            }
+            right.insert(entry.path, entry.version, &entry.fingerprint);
+        })?;
+        let side = crate::target_catalog::target_side(&self.pair)
+            .ok_or_else(|| std::io::Error::other("The pair has no backup catalog target"))?;
+        let mut inputs = RunInputs::with_base(self.pair, base, self.identities, self.resolutions)
+            .with_snapshot_tables(left, right.freeze())
+            .with_reach(self.reach);
+        inputs.catalog_target = Some((side, catalog.target));
+        Ok(inputs)
+    }
+
     /// Decode the captured trees outside the engine lock, streaming each
     /// side into its map. Malformed snapshot cache versions are cache
     /// misses, and unreadable fingerprints are skipped, as before.
     pub fn decode(self) -> Result<RunInputs, crate::Error> {
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.generation > 0)
+        {
+            return Err(std::io::Error::other(
+                "This pair's catalog must be read from its backup target",
+            )
+            .into());
+        }
         let Self {
             pair,
             identities,
             resolutions,
             reach,
             records,
+            checkpoint: _,
         } = self;
         let mut base = PathMapBuilder::with_capacity(records.base_len()?);
         records.visit_base(|path, entry| {
@@ -823,6 +901,7 @@ impl PendingRunInputs {
 
 /// Both sides observed and planned, ready to preview or execute.
 pub struct PairRun {
+    catalog_target: Option<(Side, EndpointId)>,
     pair: PairConfig,
     identities: RecordedIdentities,
     endpoints: EndpointPair,
@@ -851,9 +930,23 @@ enum Remembers {
     Entries,
 }
 
+/// A catalog constrains the target before a completed first sync records both
+/// identities. Keep that additional check separate from the first-sync flag
+/// and the legacy journal fallback, both of which use the recorded pair.
+fn expected_identity(
+    recorded: RecordedIdentities,
+    catalog_target: Option<(Side, EndpointId)>,
+    side: Side,
+) -> Option<EndpointId> {
+    catalog_target
+        .filter(|(target, _)| *target == side)
+        .map(|(_, identity)| identity)
+        .or_else(|| recorded.side(side))
+}
+
 impl PairRun {
-    /// Recorded identities must match the roots' identity files; until the
-    /// first run records them, any folder is accepted.
+    /// The roots must match the recorded pair and any target that supplied
+    /// the catalog, even before the pair completes its first sync.
     pub fn prepare(
         inputs: RunInputs,
         control: &mut impl FnMut() -> ScanControl,
@@ -875,6 +968,7 @@ impl PairRun {
     ) -> Result<Self, RunError> {
         let readiness = Instant::now();
         let RunInputs {
+            catalog_target,
             pair,
             base,
             identities,
@@ -895,7 +989,7 @@ impl PairRun {
             if draft.unrecorded() == Some(side) {
                 continue;
             }
-            let Some(recorded) = identities.side(side) else {
+            let Some(recorded) = expected_identity(identities, catalog_target, side) else {
                 continue;
             };
             let observed = endpoints
@@ -1085,6 +1179,7 @@ impl PairRun {
         plan.protect_uncertain_absences(&uncertain, left_names.either(right_names))?;
         progress.measured(RunPhase::Plan, planned.elapsed());
         Ok(Self {
+            catalog_target,
             pair,
             identities,
             endpoints,
@@ -1321,7 +1416,7 @@ impl PairRun {
                 // side gets one written or adopted.
                 let ensure = |side: Side| {
                     let endpoint = self.endpoints.endpoint(side);
-                    let recorded = self.identities.side(side);
+                    let recorded = expected_identity(self.identities, self.catalog_target, side);
                     if unrecorded == Some(side) {
                         return Ok(recorded.unwrap_or_else(|| {
                             EndpointId::from_bytes(*uuid::Uuid::new_v4().as_bytes())
@@ -1487,7 +1582,14 @@ impl PairRun {
                     }
                 }
                 workers.collect(&mut executor, progress);
-                if executor.pending.len().max(executor.journal.len()) >= COMMIT_BATCH
+                if [
+                    executor.pending.len(),
+                    executor.journal.len(),
+                    executor.forgotten.len(),
+                    executor.observed.len(),
+                ]
+                .into_iter()
+                .any(|len| len >= COMMIT_BATCH)
                     && let Err(error) = commit_batch(&mut executor)
                 {
                     // Landed writes must be journaled before this run
@@ -1611,6 +1713,12 @@ impl PairRun {
     /// held root still finds it gone.
     fn check_roots(&self, identities: [EndpointId; 2]) -> Result<(), RunError> {
         for (side, identity) in [Side::Left, Side::Right].into_iter().zip(identities) {
+            if self
+                .catalog_target
+                .is_some_and(|(target, expected)| target == side && expected != identity)
+            {
+                return Err(RunError::IdentityChanged { side });
+            }
             if self.pair.draft().unrecorded() == Some(side) {
                 self.endpoints
                     .endpoint(side)

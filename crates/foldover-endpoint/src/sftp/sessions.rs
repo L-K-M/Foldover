@@ -14,13 +14,13 @@
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use foldover_net::sftp::Session;
 
 /// Opens another session to the same server.
-pub(super) type Connect = Box<dyn Fn() -> io::Result<Session> + Send + Sync>;
+pub(super) type Connect = Arc<dyn Fn() -> io::Result<Session> + Send + Sync>;
 
 /// Refusals in a row before the server is taken at its word that it
 /// took all the sessions it will; one failure can be transient.
@@ -73,6 +73,47 @@ impl Sessions {
         self.acquire(connect, None).expect("only a stop gives up")
     }
 
+    /// A catalog operation must surface an outage, including during lease
+    /// release. Try one reconnect instead of waiting indefinitely for a
+    /// session which may never return after a broken connection.
+    pub(super) fn borrow_once(&self, connect: Option<&Connect>) -> io::Result<Borrowed<'_>> {
+        let mut pool = self.lock();
+        if let Some(session) = pool.idle.pop() {
+            drop(pool);
+            return Ok(self.lend(session));
+        }
+        if pool.open >= pool.limit || (connect.is_none() && pool.open > 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "All SFTP catalog connections are in use",
+            ));
+        }
+        let connect = connect.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "The SFTP catalog connection closed",
+            )
+        })?;
+        pool.open += 1;
+        drop(pool);
+        match panic::catch_unwind(AssertUnwindSafe(|| connect())) {
+            Ok(Ok(session)) => {
+                self.connected();
+                Ok(self.lend(session))
+            }
+            Ok(Err(error)) => {
+                self.lock().open -= 1;
+                self.returned.notify_one();
+                Err(error)
+            }
+            Err(payload) => {
+                self.lock().open -= 1;
+                self.returned.notify_one();
+                panic::resume_unwind(payload)
+            }
+        }
+    }
+
     /// `borrow`, or `None` once `stopped` says so while none is idle. With
     /// every session lost and connects failing, a borrower otherwise waits
     /// as long as the outage lasts, and a cancelled run must not.
@@ -117,17 +158,9 @@ impl Sessions {
                 pool.open += 1;
                 pool.last_probe = Some(Instant::now());
                 drop(pool);
-                match panic::catch_unwind(AssertUnwindSafe(connect)) {
+                match panic::catch_unwind(AssertUnwindSafe(|| connect())) {
                     Ok(Ok(session)) => {
-                        let mut pool = self.lock();
-                        pool.refusals = 0;
-                        // Grow back one slot per success rather than
-                        // straight to wanted: a server that stays
-                        // capped costs one probe per RETRY below
-                        // wanted, not a burst of refusals on recovery.
-                        pool.limit = pool.limit.saturating_add(1).min(pool.wanted);
-                        drop(pool);
-                        self.returned.notify_one();
+                        self.connected();
                         return Some(self.lend(session));
                     }
                     // The server takes no more: share the ones it took.
@@ -160,6 +193,18 @@ impl Sessions {
                 self.wait(pool)
             };
         }
+    }
+
+    fn connected(&self) {
+        let mut pool = self.lock();
+        pool.refusals = 0;
+        // Grow back one slot per success rather than
+        // straight to wanted: a server that stays
+        // capped costs one probe per RETRY below
+        // wanted, not a burst of refusals on recovery.
+        pool.limit = pool.limit.saturating_add(1).min(pool.wanted);
+        drop(pool);
+        self.returned.notify_one();
     }
 
     fn lend(&self, session: Session) -> Borrowed<'_> {
@@ -247,6 +292,22 @@ mod tests {
     }
 
     #[test]
+    fn catalog_borrow_distinguishes_a_busy_session_from_a_lost_one() {
+        let Some(server) = server() else {
+            eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
+            return;
+        };
+        // One session can be live even when no connector can fill the other slot.
+        let sessions = Sessions::new(spawn(&server).unwrap(), 2);
+        let held = sessions.borrow_once(None).unwrap();
+        assert!(
+            matches!(sessions.borrow_once(None), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(held);
+        assert!(sessions.borrow_once(None).unwrap().real_path(b"/").is_ok());
+    }
+
+    #[test]
     fn borrowers_get_their_own_sessions_up_to_the_limit() {
         let Some(server) = server() else {
             eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
@@ -255,7 +316,7 @@ mod tests {
         let opened = Arc::new(AtomicUsize::new(1));
         let counted = Arc::clone(&opened);
         let program = server.clone();
-        let connect: Connect = Box::new(move || {
+        let connect: Connect = Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
             spawn(&program)
         });
@@ -289,7 +350,7 @@ mod tests {
         let connect: Connect = {
             let server = server.clone();
             let refusing = refusing.clone();
-            Box::new(move || {
+            Arc::new(move || {
                 if refusing.load(Ordering::SeqCst) {
                     Err(io::Error::other("too many sessions"))
                 } else {
@@ -338,7 +399,7 @@ mod tests {
             eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
             return;
         };
-        let refused: Connect = Box::new(|| Err(io::Error::other("too many sessions")));
+        let refused: Connect = Arc::new(|| Err(io::Error::other("too many sessions")));
         let sessions = Sessions::new(spawn(&server).unwrap(), 4);
 
         let first = sessions.borrow(Some(&refused));
@@ -370,7 +431,7 @@ mod tests {
             eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
             return;
         };
-        let refused: Connect = Box::new(|| Err(io::Error::other("no route to host")));
+        let refused: Connect = Arc::new(|| Err(io::Error::other("no route to host")));
         let sessions = Sessions::new(spawn(&server).unwrap(), 2);
         let held = sessions.borrow(Some(&refused));
         let stop = AtomicBool::new(false);
@@ -417,7 +478,7 @@ mod tests {
             eprintln!("sftp-server not found; set FOLDOVER_SFTP_SERVER to run SFTP tests");
             return;
         };
-        let panicking: Connect = Box::new(|| panic!("the connect failed loudly"));
+        let panicking: Connect = Arc::new(|| panic!("the connect failed loudly"));
         let sessions = Sessions::new(spawn(&server).unwrap(), 2);
         let _held = sessions.borrow(Some(&panicking));
 

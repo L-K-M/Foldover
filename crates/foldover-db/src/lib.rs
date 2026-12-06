@@ -10,5 +10,6 @@ pub use database::{
     AutomationSettingRow, BaseBlob, BaseChange, BaseRow, Database, DeviceRow, Error, HistoryRow,
     IdentityRow, InterruptedRow, JournalChange, JournalRow, JournalRun, MountRow, PairRow,
     PairValues, PauseRow, Purge, ReadView, ReadViewError, ResolutionRow, RunEnd, RunMarker,
-    ShareRow, SkipRow, SnapshotBlob, SnapshotData, SnapshotRow, StateLocation, WatchCursorRow,
+    ShareRow, SkipRow, SnapshotBlob, SnapshotData, SnapshotRow, StateLocation, TargetCatalogRow,
+    TargetJournalEffect, WatchCursorRow,
 };
