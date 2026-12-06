@@ -4307,6 +4307,73 @@ fn chained_undo_preserves_a_persons_edit_even_if_an_older_run_wrote_that_version
 }
 
 #[test]
+fn restarting_chained_undo_keeps_a_persons_file_after_a_restore_beside_it() {
+    for last_name in ["notes", "renamed"] {
+        let mut pair = fixture(SyncMode::Sync);
+        let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+        fs::write(left.join("keep"), b"keep").unwrap();
+        fs::write(left.join("notes"), b"original").unwrap();
+        pair.sync();
+        fs::write(left.join("notes"), b"first edit").unwrap();
+        fs::write(left.join("unrelated"), b"created in the earlier run").unwrap();
+        pair.ran(Approval::default(), at(1));
+        pair.continuation = crate::JournalContinuation::Continue;
+        if last_name != "notes" {
+            fs::rename(left.join("notes"), left.join(last_name)).unwrap();
+            assert_eq!(pair.ran(Approval::default(), at(2)).moved(), 1);
+        }
+        fs::remove_file(left.join(last_name)).unwrap();
+        let removed = pair.ran(Approval::new(0, 1), at(3));
+
+        // A person independently puts the older version back at its old path.
+        let current = right.join(last_name);
+        let archived = right
+            .join(".foldover/archive")
+            .join(removed.archive())
+            .join(last_name);
+        fs::hard_link(&archived, &current).unwrap();
+        if last_name != "notes" {
+            fs::hard_link(&archived, right.join("notes")).unwrap();
+        }
+        let journal = pair.journal.clone().unwrap();
+        let prepared = pair.prepare();
+        let stopped = std::cell::Cell::new(false);
+        let mut store = pair.store();
+        let first = prepared
+            .undo(
+                journal,
+                at(4),
+                &mut |revision, commit| {
+                    let applied = matches!(commit, Commit::Undid { .. });
+                    store.apply(revision, commit)?;
+                    if applied {
+                        stopped.set(true);
+                    }
+                    Ok(())
+                },
+                &mut || {
+                    if stopped.get() {
+                        ScanControl::Cancel
+                    } else {
+                        ScanControl::Continue
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(first.completion(), Completion::Cancelled);
+        assert_eq!(first.beside(), 1);
+        assert_eq!(fs::read(&current).unwrap(), b"first edit");
+
+        let resumed = pair.undo_at(at(5));
+        assert_eq!(resumed.restored(), 0);
+        assert_eq!(resumed.removed(), 1);
+        assert!(!right.join("unrelated").exists());
+        assert_eq!(fs::read(right.join("notes")).unwrap(), b"first edit");
+        assert_eq!(fs::read(&current).unwrap(), b"first edit");
+    }
+}
+
+#[test]
 fn chained_undo_checks_all_folder_identities_before_and_between_runs() {
     let mut pair = two_replacements(RightKind::Local);
     let mut mismatched = pair.journal.clone().unwrap();

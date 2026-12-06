@@ -190,6 +190,7 @@ impl PairRun {
                 };
                 commit(revision, undoing).map_err(RunError::Commit)?;
                 let mut undid = Vec::new();
+                let mut protected = None;
                 for (entry, step, current) in steps {
                     let key = (entry.side, canonical(&entry.path, names));
                     // A second displacement of the same path cannot overwrite
@@ -241,7 +242,10 @@ impl PairRun {
                             }
                         }
                         Ok(Placed::Beside) => {
-                            if chained {
+                            if index > 0 {
+                                protected
+                                    .get_or_insert_with(RelatedPaths::default)
+                                    .insert(key.1.clone());
                                 blocked.insert(key.1);
                             }
                             report.beside += 1;
@@ -260,6 +264,13 @@ impl PairRun {
                         }
                     }
                     undid.push(entry.seq);
+                }
+                if let Some(protected) = protected {
+                    // Once this restored-beside row is spent, a retry has no
+                    // other evidence that the active file belongs to a person.
+                    retire_protected(&journal.runs[..index], protected, names, |run, seqs| {
+                        commit(revision, Commit::Undid { run, seqs }).map_err(RunError::Commit)
+                    })?;
                 }
                 // Undoing again after a cancel or crash skips these; without
                 // this, a retry finds them back and lists each as changed or
@@ -560,6 +571,40 @@ impl RelatedPaths {
     fn overlaps(&self, path: &SyncPath) -> bool {
         self.paths.contains(path) || self.parents.contains(path)
     }
+}
+
+/// An older entry that touches a protected path cannot be undone safely.
+/// A move also protects its other name for all still earlier entries.
+fn retire_protected(
+    older: &[foldover_state::RunJournal],
+    mut protected: RelatedPaths,
+    names: NameMatching,
+    mut retire: impl FnMut(&str, &[u64]) -> Result<(), RunError>,
+) -> Result<(), RunError> {
+    let mut runs = Vec::new();
+    for run in older.iter().rev() {
+        let mut seqs = Vec::new();
+        for entry in run.entries.iter().rev() {
+            let paths = || entry_paths(entry).map(|path| canonical(path, names));
+            if paths().any(|path| protected.overlaps(&path)) {
+                for path in paths() {
+                    protected.insert(path);
+                }
+                seqs.push(entry.seq);
+            }
+        }
+        if !seqs.is_empty() {
+            runs.push((run.run.as_str(), seqs));
+        }
+    }
+    // Spend from oldest to newest, so a crash cannot remove a move's
+    // connection between the two names before it protected the earlier one.
+    for (run, seqs) in runs.into_iter().rev() {
+        for batch in seqs.rchunks(COMMIT_BATCH) {
+            retire(run, batch)?;
+        }
+    }
+    Ok(())
 }
 
 /// Pre-v36 SQLite chains survive migration, but independent runs could have

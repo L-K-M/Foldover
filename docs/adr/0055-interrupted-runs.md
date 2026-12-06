@@ -89,7 +89,9 @@ Two designs were reviewed and rejected:
   legacy runs touched the same path or related folders. Their archives remain
   available. When later runs rewrote a file, Undo verifies each restored
   intermediate version before reversing the earlier write. An additional Undo
-  archive keeps each displaced version that occupied the same path.
+  archive keeps each displaced version that occupied the same path. If Undo
+  puts an item beside a person's file, it drops older entries that could change
+  that file before recording the put-back. A restart preserves the person's file.
 - **Bounds.**
   - A journal whose oldest run started more than the archive retention
     minus a day ago (29 days) starts afresh: the continuing run prunes

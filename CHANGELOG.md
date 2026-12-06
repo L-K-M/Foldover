@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
   a compact recovery copy. Undo on these targets follows write order even if
   the clock moves backward between runs. Two-way pairs and the explicit option
   to keep no Foldover records on a Backup target continue to use local state.
+- Undo restores interrupted syncs in write order even after clock changes or
+  repeated edits to one file. If a person has put a file back, restarting Undo
+  keeps their version. When older records cannot establish the order of
+  related changes, Undo leaves the files and their archives available.
 - Undo reverts a pair's first sync that stopped before it finished, for
   example because you cancelled it. It refused with "This pair has no
   sync to undo: its newest sync changed nothing or was undone", although
@@ -72,10 +76,6 @@ All notable changes to this project are documented here. The format follows
   the preview.
 - Recovery leaves interrupted writes in place when their folder could
   not be scanned, and still recovers them in readable folders.
-- Undo restores changes across interrupted syncs in the order they were
-  written, including repeated edits to one file and clock changes between
-  runs. If older records cannot establish the order of related changes,
-  Foldover leaves the files and their archives available.
 
 ### Changed
 
