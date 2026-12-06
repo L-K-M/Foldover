@@ -4,7 +4,7 @@
 // `FoldoverCoreFFI` is the XCFramework `cargo xtask ffi` builds on
 // macOS; `FoldoverCore` is the generated Swift surface on top of it.
 // Everything in `Sources/` and `Headers/` is generated — only this
-// manifest is handwritten.
+// manifest and the compatibility overloads are handwritten.
 //
 // The generated files contain code from UniFFI's Swift and C templates
 // (uniffi_bindgen 0.32.2, https://github.com/mozilla/uniffi-rs), which
@@ -27,7 +27,9 @@ let package = Package(
         .target(
             name: "FoldoverCore",
             dependencies: ["FoldoverCoreFFI"],
-            path: "Sources/FoldoverCore",
+            path: ".",
+            exclude: ["FoldoverCoreFFI.xcframework", "Headers"],
+            sources: ["Sources/FoldoverCore", "Compatibility"],
             swiftSettings: [.swiftLanguageMode(.v6)],
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation")]
         ),
