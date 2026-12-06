@@ -35,6 +35,8 @@ pub struct JournalRow {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JournalRun {
     pub run: String,
+    /// Position among runs with retained entries, absent for pre-v36 writes.
+    pub write_order: Option<i64>,
     pub identities: Option<[Vec<u8>; 2]>,
     pub rows: Vec<JournalRow>,
 }
@@ -76,8 +78,9 @@ const FORGET_OTHER_RUNS: &str = "DELETE FROM journal_identity WHERE pair_id=?1 A
 /// The identities of the folders a run wrote; each of its batches names
 /// the same ones.
 const RECORD_IDENTITIES: &str =
-    "INSERT INTO journal_identity (pair_id,run,left_identity,right_identity)
-     VALUES (?1,?2,?3,?4) ON CONFLICT (pair_id,run) DO NOTHING";
+    "INSERT INTO journal_identity (pair_id,run,left_identity,right_identity,write_order)
+     SELECT ?1,?2,?3,?4,coalesce(max(write_order),0)+1 FROM journal_identity WHERE pair_id=?1
+     ON CONFLICT (pair_id,run) DO NOTHING";
 
 /// Whether the pair's running run continues the journal (`interrupted_run`).
 const CONTINUES: &str =
@@ -177,17 +180,14 @@ impl Database {
     }
 
     /// The pair's journaled runs, oldest first, each with its entries in
-    /// write order. Run names begin with their start time, so name order
-    /// is start order.
+    /// write order. Runs without a persisted ordinal are a legacy prefix.
     pub fn journal(&self, pair: &[u8]) -> Result<Vec<JournalRun>, Error> {
-        let mut identities: BTreeMap<String, [Vec<u8>; 2]> = self
-            .connection
-            .prepare(
-                "SELECT run,left_identity,right_identity FROM journal_identity WHERE pair_id=?1",
-            )?
-            .query_map([pair], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?])))?
+        let read = self.connection.unchecked_transaction()?;
+        let mut headers: BTreeMap<String, (Option<i64>, [Vec<u8>; 2])> = read
+            .prepare("SELECT run,write_order,left_identity,right_identity FROM journal_identity WHERE pair_id=?1")?
+            .query_map([pair], |row| Ok((row.get(0)?, (row.get(1)?, [row.get(2)?, row.get(3)?]))))?
             .collect::<Result<_, _>>()?;
-        let mut statement = self.connection.prepare(
+        let mut statement = read.prepare(
             "SELECT run,seq,path,side,action,version,base_left,base_right,source FROM run_journal
              WHERE pair_id=?1 ORDER BY run,seq",
         )?;
@@ -210,13 +210,18 @@ impl Database {
             };
             match runs.last_mut() {
                 Some(last) if last.run == run => last.rows.push(entry),
-                _ => runs.push(JournalRun {
-                    identities: identities.remove(&run),
-                    run,
-                    rows: vec![entry],
-                }),
+                _ => {
+                    let header = headers.remove(&run);
+                    runs.push(JournalRun {
+                        write_order: header.as_ref().and_then(|(order, _)| *order),
+                        identities: header.map(|(_, ids)| ids),
+                        run,
+                        rows: vec![entry],
+                    });
+                }
             }
         }
+        runs.sort_by_key(|run| run.write_order);
         Ok(runs)
     }
 }
@@ -226,6 +231,54 @@ mod tests {
     use super::super::tests::{FOLDERS, location, remove_and_purge, values};
     use super::*;
     use crate::BaseChange;
+
+    #[test]
+    fn sqlite_journal_and_import_use_commit_order_after_a_clock_change() {
+        let (_directory, location) = location();
+        let mut database = Database::open(&location).unwrap();
+        let pair = database.create_pair(&values()).unwrap();
+        for (started_ms, run) in [(20, "z-first"), (10, "a-second")] {
+            database
+                .admit_run(
+                    &crate::InterruptedRow {
+                        pair: pair.id.clone(),
+                        started_ms,
+                        trigger: "manual".into(),
+                        revision: pair.revision,
+                        resume: "manual".into(),
+                        unclean: 0,
+                    },
+                    0,
+                )
+                .unwrap();
+            database
+                .change_base(
+                    &pair.id,
+                    pair.revision,
+                    &[],
+                    JournalChange::Record {
+                        run,
+                        rows: &[row(0, b"item", "create")],
+                        identities: FOLDERS,
+                    },
+                )
+                .unwrap();
+            database.end_run(&pair.id, crate::RunEnd::Kept).unwrap();
+        }
+        let runs = database.journal(&pair.id).unwrap();
+        assert_eq!(
+            runs.iter().map(|run| run.run.as_str()).collect::<Vec<_>>(),
+            ["z-first", "a-second"]
+        );
+        let view = database.read_view(&pair.id, pair.revision).unwrap();
+        let mut imported = Vec::new();
+        view.journal_runs(|name, _, _| {
+            imported.push(name.to_owned());
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert_eq!(imported, ["z-first", "a-second"]);
+    }
 
     /// The journal's newest run, as tests of single runs read it.
     fn newest(

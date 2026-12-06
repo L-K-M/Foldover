@@ -159,6 +159,10 @@ pub enum RunError {
     #[error("This pair has no sync to undo: its newest sync changed nothing or was undone")]
     NothingToUndo,
     #[error(
+        "These older syncs touched related paths and their write order is unknown. Their archives remain available for individual restores."
+    )]
+    UndoOrderUnknown,
+    #[error(
         "This pair's newest sync cannot be undone: an earlier version of Foldover ran it without \
          recording which folders it wrote, so Undo cannot confirm them"
     )]

@@ -42,7 +42,11 @@ is needed, and no per-file persistent cache is kept on the source Mac.
 A checkpoint binds the table roots, pair and target identities, migration
 epoch, generation, and predecessor digest. For each journal it stores the
 run name and any recorded endpoint identities. Migration preserves the
-order supplied by the legacy journal. Each subsequent writing run appends
+order supplied by SQLite and marks runs imported without a write ordinal.
+Undo checks these for overlapping paths using the same rule as local Undo
+(ADR 0055). Version 2 checkpoints preserved their stored sequence but did
+not identify such imports. Version 3 treats retained version 2 runs as
+legacy and records the distinction on subsequent writes. Each new run appends
 its journal to the chain. Undo traverses the stored order newest first,
 including when the clock moves backwards or two runs share a timestamp.
 The checkpoint also records spent conflict choices and whether the run wrote

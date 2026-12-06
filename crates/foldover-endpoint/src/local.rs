@@ -453,6 +453,12 @@ pub struct ObservedEntry {
 }
 
 impl ObservedEntry {
+    /// A journal version awaiting a fresh verification. The empty key never
+    /// matches a filesystem stat and cannot authorize a mutation on its own.
+    pub(crate) fn journal_version(version: EntryVersion) -> Self {
+        Self::new(version, Fingerprint::from_key(Vec::new(), 0, UNIX_EPOCH))
+    }
+
     pub(crate) fn new(version: EntryVersion, fingerprint: Fingerprint) -> Self {
         Self::with_version(ObservedVersion::single(version), fingerprint)
     }

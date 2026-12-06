@@ -53,6 +53,8 @@ pub struct JournalEntry {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunJournal {
     pub run: String,
+    /// SQLite did not record the relative order of pre-v36 runs.
+    pub legacy_order: bool,
     pub entries: Vec<JournalEntry>,
     /// The identities of the folders the run wrote, left then right; a
     /// run an older agent journaled has none.
@@ -174,6 +176,7 @@ impl PairStore {
                     .transpose()?;
                 Ok(RunJournal {
                     run: run.run,
+                    legacy_order: run.write_order.is_none(),
                     entries,
                     identities,
                 })

@@ -1305,6 +1305,7 @@ mod tests {
             store.journal(pair.id()).unwrap(),
             Some(Journal {
                 runs: vec![RunJournal {
+                    legacy_order: false,
                     run: "2026-10-19T10-00-00.000Z".into(),
                     entries: entries.to_vec(),
                     identities: Some(FOLDERS),

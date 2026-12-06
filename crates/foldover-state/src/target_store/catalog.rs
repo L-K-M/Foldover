@@ -15,7 +15,11 @@ use crate::{
 };
 
 pub const CHECKPOINT_LIMIT: usize = 16 * 1024 * 1024;
-const MAGIC: &[u8] = b"foldover-target-state\0\x02";
+const MAGIC: &[u8] = b"foldover-target-state\0";
+const LEGACY_FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
+const HAS_IDENTITIES: u8 = 1;
+const LEGACY_ORDER: u8 = 2;
 const TEXT_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +69,7 @@ pub enum JournalContinuation {
 /// it wrote. Runs imported from older agents may have no recorded identities.
 #[derive(Clone, Debug)]
 pub(crate) struct JournalTable {
+    pub(crate) legacy_order: bool,
     pub(crate) run: String,
     pub(crate) identities: Option<[EndpointId; 2]>,
     pub(crate) entries: TableRoot,
@@ -123,6 +128,7 @@ impl Catalog {
 
     fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = MAGIC.to_vec();
+        out.push(FORMAT);
         out.extend(self.pair.as_bytes());
         out.extend(self.target.as_bytes());
         out.extend(self.checkpoint.epoch);
@@ -151,7 +157,15 @@ impl Catalog {
         );
         for table in &self.journals {
             put(&mut out, table.run.as_bytes(), TEXT_LIMIT)?;
-            out.push(u8::from(table.identities.is_some()));
+            let mut flags = if table.identities.is_some() {
+                HAS_IDENTITIES
+            } else {
+                0
+            };
+            if table.legacy_order {
+                flags |= LEGACY_ORDER;
+            }
+            out.push(flags);
             if let Some([left, right]) = table.identities {
                 out.extend(left.as_bytes());
                 out.extend(right.as_bytes());
@@ -170,6 +184,10 @@ impl Catalog {
         }
         let mut input = Reader(bytes);
         if input.take(MAGIC.len())? != MAGIC {
+            return Err(invalid("Unsupported target catalog format"));
+        }
+        let format = input.take(1)?[0];
+        if !matches!(format, FORMAT | LEGACY_FORMAT) {
             return Err(invalid("Unsupported target catalog format"));
         }
         let pair = PairId::from_bytes(input.array()?).map_err(other)?;
@@ -206,17 +224,25 @@ impl Catalog {
             if name.is_empty() || !names.insert(name) {
                 return Err(invalid("Invalid target journal run"));
             }
-            let identities = match input.take(1)?[0] {
+            let flags = input.take(1)?[0];
+            if flags & !(HAS_IDENTITIES | LEGACY_ORDER) != 0
+                || (format == LEGACY_FORMAT && flags > HAS_IDENTITIES)
+            {
+                return Err(invalid("Invalid target journal flags"));
+            }
+            let identities = match flags & HAS_IDENTITIES {
                 0 => None,
-                1 => Some([
+                _ => Some([
                     EndpointId::from_bytes(input.array()?),
                     EndpointId::from_bytes(input.array()?),
                 ]),
-                _ => return Err(invalid("Invalid target journal folder identities")),
             };
             let entries = TableRoot::from_bytes(input.bytes(CHECKPOINT_LIMIT)?)?;
             journals.push(JournalTable {
                 run: name.to_owned(),
+                // V2 preserved its wire sequence but did not distinguish chains
+                // imported from SQLite before write ordinals existed.
+                legacy_order: format == LEGACY_FORMAT || flags & LEGACY_ORDER != 0,
                 identities,
                 entries,
             });
@@ -283,6 +309,7 @@ impl Catalog {
             if !entries.is_empty() {
                 runs.push(RunJournal {
                     run: table.run.clone(),
+                    legacy_order: table.legacy_order,
                     identities: table.identities,
                     entries,
                 });
@@ -349,6 +376,7 @@ impl Catalog {
                     Some(index) => &mut next.journals[index],
                     None => next.journals.push_mut(JournalTable {
                         run: run.to_owned(),
+                        legacy_order: false,
                         identities: Some(identities),
                         entries: TableRoot::default(),
                     }),
@@ -603,6 +631,7 @@ mod tests {
         for run in &names {
             catalog.journals.push(JournalTable {
                 run: run.clone(),
+                legacy_order: false,
                 identities: None,
                 entries: TableRoot::default(),
             });
@@ -611,6 +640,23 @@ mod tests {
         let reopened = Catalog::decode(next.checkpoint, &bytes).unwrap();
         let order: Vec<_> = reopened.journals.iter().map(|table| &table.run).collect();
         assert_eq!(order, [&names[0], &names[1]]);
+
+        // V2 had the same descriptor layout for ordered runs, but carried
+        // no provenance. Opening an older multi-run chain keeps every run.
+        let mut legacy = bytes;
+        legacy[MAGIC.len()] = LEGACY_FORMAT;
+        let mut address = catalog.next().unwrap().0.checkpoint;
+        address.digest = *blake3::hash(&legacy).as_bytes();
+        let migrated = Catalog::decode(address, &legacy).unwrap();
+        assert!(migrated.journals.iter().all(|table| table.legacy_order));
+        let (next, encoded) = migrated.next().unwrap();
+        assert!(
+            Catalog::decode(next.checkpoint, &encoded)
+                .unwrap()
+                .journals
+                .iter()
+                .all(|t| t.legacy_order)
+        );
 
         catalog.journals[1].run.clone_from(&names[0]);
         let (next, bytes) = catalog.next().unwrap();
