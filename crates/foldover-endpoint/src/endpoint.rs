@@ -166,15 +166,50 @@ pub enum StatTrust {
 /// (ADR 0056).
 #[derive(Clone, Debug)]
 pub struct Written {
+    /// The stored version when known, otherwise the version the write intended.
     pub version: EntryVersion,
     pub observed: Option<ObservedEntry>,
+    base: WriteBase,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum WriteBase {
+    Verified,
+    KeepPrevious,
 }
 
 impl Written {
+    pub(crate) fn observed(entry: ObservedEntry) -> Self {
+        Self {
+            version: entry.version(),
+            observed: Some(entry),
+            base: WriteBase::Verified,
+        }
+    }
+
+    /// A metadata write completed, but its target representation could not
+    /// be proven. Never acknowledge a guessed version as the sync baseline.
+    pub(crate) fn unverified_metadata(intended: EntryVersion) -> Self {
+        Self {
+            version: intended,
+            observed: None,
+            base: WriteBase::KeepPrevious,
+        }
+    }
+
+    /// A version safe to acknowledge in both sides’ reconciliation baseline.
+    pub fn baseline_version(&self) -> Option<EntryVersion> {
+        match self.base {
+            WriteBase::Verified => Some(self.version),
+            WriteBase::KeepPrevious => None,
+        }
+    }
+
     pub(crate) fn unobserved(version: EntryVersion) -> Self {
         Self {
             version,
             observed: None,
+            base: WriteBase::Verified,
         }
     }
 }

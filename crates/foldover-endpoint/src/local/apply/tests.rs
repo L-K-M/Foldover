@@ -242,6 +242,38 @@ fn post_write_metadata_preserves_the_targets_mode_representation() {
 }
 
 #[test]
+fn a_completed_metadata_write_survives_an_unavailable_projection() {
+    let pair = pair();
+    let file = path(b"file");
+    let source = pair.left_directory.path().join("file");
+    let target = pair.right_directory.path().join("file");
+    fs::write(&source, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o1755)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let (left, right) = (observe(&pair.left), observe(&pair.right));
+    // A projection needs the original source metadata, which is now gone.
+    AFTER_WRITE.set(Some(Box::new(move || fs::remove_file(source).unwrap())));
+    let stored = pair
+        .right
+        .update_metadata_written(
+            &pair.left,
+            &file,
+            &left.entries()[&file],
+            &right.entries()[&file],
+            &pair.run,
+            &mut proceed,
+        )
+        .unwrap();
+    assert!(stored.observed.is_none());
+    assert_eq!(stored.baseline_version(), None);
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+}
+
+#[test]
 fn run_scopes_started_together_have_distinct_canonical_names() {
     let first = RunScope::new(std::time::UNIX_EPOCH, crate::test_pair(), OPTIONS);
     let second = RunScope::new(std::time::UNIX_EPOCH, crate::test_pair(), OPTIONS);

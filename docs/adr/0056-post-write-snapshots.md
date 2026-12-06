@@ -36,8 +36,10 @@ cannot prove the placed file.
   different metadata than requested, or the policy transforms mode bits,
   Foldover applies the same policy to a
   private, empty sibling to measure the target’s representation, including
-  timestamp rounding. If that representation cannot be measured, the path
-  reports a verification failure. If an independent edit is found,
+  timestamp rounding. When that representation cannot be verified, the run
+  records the completed metadata update, preserves the previous baseline
+  and forgets both cached observations so the next run compares fresh
+  reads. If an independent edit is found,
   the base keeps the content Foldover wrote or previously verified and the
   next scan reads the edit. Directories and symbolic links report the entry
   the write placed or created.

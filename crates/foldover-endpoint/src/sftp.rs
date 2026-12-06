@@ -1618,13 +1618,10 @@ impl SftpEndpoint {
         if attributes.kind() != FileKind::File || listed != Some(version) {
             return unobserved;
         }
-        crate::Written {
+        crate::Written::observed(ObservedEntry::new(
             version,
-            observed: Some(ObservedEntry::new(
-                version,
-                Fingerprint::from_key(stat_key(&attributes), size, observed_at),
-            )),
-        }
+            Fingerprint::from_key(stat_key(&attributes), size, observed_at),
+        ))
     }
 
     /// The version of an entry whose content is unchanged, from its

@@ -50,10 +50,6 @@ const DEFAULT_DIRECTORY_MODE: Mode = Mode::RWXU.union(Mode::RWXG).union(Mode::RW
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
-    #[error(
-        "Metadata was applied, but its representation on this volume could not be verified: {0}"
-    )]
-    MetadataVerification(#[source] Box<WriteError>),
     #[error("Write failed: {0}")]
     Io(#[from] io::Error),
     #[error("Source read failed: {0}")]

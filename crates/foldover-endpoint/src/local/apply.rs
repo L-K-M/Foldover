@@ -157,13 +157,10 @@ pub enum ApplyError {
 
 /// `version` as the entry `placed` shows it, stat taken after `observed_at`.
 fn written(version: EntryVersion, placed: &LocalEntry, observed_at: SystemTime) -> Written {
-    Written {
+    Written::observed(ObservedEntry::new(
         version,
-        observed: Some(ObservedEntry::new(
-            version,
-            Fingerprint::new(&placed.metadata, observed_at),
-        )),
-    }
+        Fingerprint::new(&placed.metadata, observed_at),
+    ))
 }
 
 impl LocalEndpoint {
@@ -402,7 +399,9 @@ impl LocalEndpoint {
             );
             Ok::<_, ApplyError>((stat, version))
         };
-        let (metadata, stored) = snapshot(updated)?;
+        let Ok((metadata, stored)) = snapshot(updated) else {
+            return Ok(Written::unverified_metadata(from.version()));
+        };
         // The driver strips special bits on chmod and derives executable
         // bits from the destination when permissions are ignored. In those
         // cases even a match with the raw source is not independent proof.
@@ -414,19 +413,18 @@ impl LocalEndpoint {
             && source_entry.metadata.permissions() & 0o111 != 0;
         if stored != from.version() || special_modes || executable_only {
             // Measure the representation independently, including mtime rounding.
-            let reference = self
-                .root
-                .project_metadata(
-                    path,
-                    destination.metadata(),
-                    &source.root,
-                    source_entry.metadata(),
-                    &run.options,
-                )
-                .map_err(|error| {
-                    write_error(path, WriteError::MetadataVerification(Box::new(error)))
-                })?;
-            let (_, intended) = snapshot(reference)?;
+            let Ok(reference) = self.root.project_metadata(
+                path,
+                destination.metadata(),
+                &source.root,
+                source_entry.metadata(),
+                &run.options,
+            ) else {
+                return Ok(Written::unverified_metadata(from.version()));
+            };
+            let Ok((_, intended)) = snapshot(reference) else {
+                return Ok(Written::unverified_metadata(from.version()));
+            };
             if stored != intended {
                 return Ok(Written::unobserved(intended));
             }
