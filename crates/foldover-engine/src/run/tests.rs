@@ -4307,6 +4307,70 @@ fn chained_undo_preserves_a_persons_edit_even_if_an_older_run_wrote_that_version
 }
 
 #[test]
+fn chained_undo_checks_all_folder_identities_before_and_between_runs() {
+    let mut pair = two_replacements(RightKind::Local);
+    let mut mismatched = pair.journal.clone().unwrap();
+    let different = EndpointId::from_bytes([7; 16]);
+    mismatched.runs[0].identities.as_mut().unwrap()[1] = different;
+    let undo = pair.prepare().undo(
+        mismatched,
+        at(3),
+        &mut |_, _| panic!("mismatched folders committed"),
+        &mut proceed,
+    );
+    assert!(matches!(
+        undo,
+        Err(RunError::IdentityChanged { side: Side::Right })
+    ));
+    let current = pair.right.path().join("notes");
+    assert_eq!(fs::read(&current).unwrap(), b"second edit");
+
+    let journal = pair.journal.clone().unwrap();
+    let prepared = pair.prepare();
+    let identity = pair.right.path().join(".foldover/id");
+    let mut store = pair.store();
+    let undo = prepared.undo(
+        journal,
+        at(3),
+        &mut |revision, commit| {
+            let completed = matches!(commit, Commit::Undid { .. });
+            store.apply(revision, commit)?;
+            if completed {
+                fs::write(&identity, format!("{different}\n")).unwrap();
+            }
+            Ok(())
+        },
+        &mut proceed,
+    );
+    assert!(matches!(
+        undo,
+        Err(RunError::IdentityChanged { side: Side::Right })
+    ));
+    assert_eq!(fs::read(&current).unwrap(), b"first edit");
+}
+
+#[test]
+fn chained_undo_restores_the_initial_absence_of_a_refilled_folder() {
+    let mut pair = fixture(SyncMode::Sync);
+    let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+    fs::write(left.join("keep"), b"keep").unwrap();
+    pair.sync();
+    let before = pair.base.clone();
+
+    fs::create_dir(left.join("dir")).unwrap();
+    fs::write(left.join("dir/file"), b"new").unwrap();
+    pair.ran(Approval::default(), at(1));
+    pair.continuation = crate::JournalContinuation::Continue;
+    fs::remove_dir_all(left.join("dir")).unwrap();
+    pair.ran(Approval::new(0, 2), at(2));
+
+    let undo = pair.undo_at(at(3));
+    assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
+    assert!(!right.join("dir").exists());
+    assert_eq!(pair.base, before);
+}
+
+#[test]
 fn chained_undo_resumes_repeated_replacements_from_the_committed_batch() {
     let mut pair = two_replacements(RightKind::Local);
     let journal = pair.journal.clone().unwrap();

@@ -118,198 +118,215 @@ impl PairRun {
             archive: name.clone(),
             ..UndoReport::default()
         };
-        let mut put_back: Vec<(Side, SyncPath)> = Vec::new();
-        let mut folders: Vec<&JournalEntry> = Vec::new();
-        // Newest run first, each in reverse write order; every entry
-        // comes back from its own run's archive.
-        let entries: Vec<(&str, &JournalEntry)> = journal
-            .runs
-            .iter()
-            .rev()
-            .flat_map(|run| {
-                run.entries
-                    .iter()
-                    .rev()
-                    .map(|entry| (run.run.as_str(), entry))
-            })
-            .collect();
-
-        // Each batch commits its base restores — and the hold that keeps
-        // scheduled runs from redoing the undo — before changing a file.
-        // A crash in between leaves a path holding what the run left with
-        // its pre-run base: the next run finds both sides equal again, or
-        // a conflict, and never propagates a half-done undo.
         let chained = journal.runs.len() > 1;
         let mut after = HashMap::new();
         let mut blocked = RelatedPaths::default();
         let mut archived = HashSet::new();
         let mut extra_archives = BTreeMap::new();
-        let mut remaining = entries.as_slice();
-        while let Some(&(first_run, _)) = remaining.first() {
-            // Commit and apply newer runs before planning against their results.
-            let count = remaining
-                .iter()
-                .take(COMMIT_BATCH)
-                .take_while(|(run, _)| *run == first_run)
-                .count();
-            let (batch, rest) = remaining.split_at(count);
-            remaining = rest;
-            if control() == ScanControl::Cancel {
-                report.completion = Completion::Cancelled;
-                break;
-            }
-            self.check_roots(identities)?;
-            let mut steps = Vec::new();
-            for &(run, entry) in batch {
-                let paths = || entry_paths(entry).map(|p| canonical(p, names));
-                let planned = if paths().any(|p| blocked.overlaps(&p)) {
-                    Err(CHANGED.to_owned())
-                } else {
-                    self.plan_undo(entry, &after, names, &scope, control)
-                };
-                let (step, current) = match planned {
-                    Ok(step) => step,
-                    Err(message) => {
-                        if chained {
-                            for path in paths() {
-                                blocked.insert(path);
+        let mut refilled = Vec::new();
+        // Each run's inverses must be durable before planning against their
+        // results, including folders implicitly put back by a restored child.
+        'runs: for (index, journal_run) in journal.runs.iter().enumerate().rev() {
+            let run = journal_run.run.as_str();
+            let mut parents = HashSet::new();
+            let mut folders = Vec::new();
+            for batch in journal_run.entries.rchunks(COMMIT_BATCH) {
+                if control() == ScanControl::Cancel {
+                    report.completion = Completion::Cancelled;
+                    break 'runs;
+                }
+                self.check_roots(identities)?;
+                let mut steps = Vec::new();
+                for entry in batch.iter().rev() {
+                    let paths = || entry_paths(entry).map(|p| canonical(p, names));
+                    let planned = if paths().any(|p| blocked.overlaps(&p)) {
+                        Err(CHANGED.to_owned())
+                    } else {
+                        self.plan_undo(entry, &after, names, &scope, control)
+                    };
+                    let (step, current) = match planned {
+                        Ok(step) => step,
+                        Err(message) => {
+                            if chained {
+                                for path in paths() {
+                                    blocked.insert(path);
+                                }
                             }
+                            report.not_undone.push(Failure {
+                                path: Some(entry.path.clone()),
+                                message,
+                            });
+                            continue;
                         }
-                        report.not_undone.push(Failure {
-                            path: Some(entry.path.clone()),
-                            message,
-                        });
+                    };
+                    // A folder the run removed comes back with the first entry
+                    // put back inside it; decide once every child is handled.
+                    if matches!(entry.action, JournalAction::Archive(version) if version.kind() == EntryKind::Directory)
+                    {
+                        folders.push(entry);
                         continue;
                     }
-                };
-                // A folder the run removed comes back with the first entry
-                // put back inside it; decide once every child is handled.
-                if matches!(entry.action, JournalAction::Archive(version) if version.kind() == EntryKind::Directory)
-                {
-                    folders.push(entry);
+                    steps.push((entry, step, current));
+                }
+                if steps.is_empty() {
                     continue;
                 }
-                steps.push((run, entry, step, current));
-            }
-            if steps.is_empty() {
-                continue;
-            }
-            let restores: Vec<BaseUpdate> = steps
-                .iter()
-                .filter(|(_, _, step, _)| *step != Step::PutBackBeside)
-                .flat_map(|(_, entry, _, _)| restore(entry))
-                .collect();
-            let forgotten: Vec<(Side, SyncPath)> = steps
-                .iter()
-                .flat_map(|(_, entry, _, _)| {
-                    std::iter::once(&entry.path)
-                        .chain(entry.moved_from.as_ref())
-                        .map(|path| (entry.side, path.clone()))
-                })
-                .collect();
-            let undoing = Commit::Undoing {
-                updates: &restores,
-                forgotten: &forgotten,
-            };
-            commit(revision, undoing).map_err(RunError::Commit)?;
-            let mut undid: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-            for (run, entry, step, current) in steps {
-                let key = (entry.side, canonical(&entry.path, names));
-                // A second displacement of the same path cannot overwrite
-                // the newest version in this Undo's archive.
-                let destination = if chained
-                    && matches!(step, Step::Remove | Step::Replace)
-                    && !archived.insert(key.clone())
-                {
-                    extra_archives
-                        .entry(run)
-                        .or_insert_with(|| RunScope::new(started, self.pair.id(), options.clone()))
-                } else {
-                    &scope
+                let restores: Vec<BaseUpdate> = steps
+                    .iter()
+                    .filter(|(_, step, _)| *step != Step::PutBackBeside)
+                    .flat_map(|(entry, _, _)| restore(entry))
+                    .collect();
+                let forgotten: Vec<(Side, SyncPath)> = steps
+                    .iter()
+                    .flat_map(|(entry, _, _)| {
+                        std::iter::once(&entry.path)
+                            .chain(entry.moved_from.as_ref())
+                            .map(|path| (entry.side, path.clone()))
+                    })
+                    .collect();
+                let undoing = Commit::Undoing {
+                    updates: &restores,
+                    forgotten: &forgotten,
                 };
-                match self.undo_entry(entry, current.as_deref(), step, run, destination, control) {
-                    Ok(Placed::AtPath) if step == Step::Remove => {
-                        if chained {
-                            after.insert(key, Presence::Absent);
-                        }
-                        report.removed += 1;
-                    }
-                    Ok(Placed::AtPath) => {
-                        if chained {
-                            if let Some(from) = &entry.moved_from {
+                commit(revision, undoing).map_err(RunError::Commit)?;
+                let mut undid = Vec::new();
+                for (entry, step, current) in steps {
+                    let key = (entry.side, canonical(&entry.path, names));
+                    // A second displacement of the same path cannot overwrite
+                    // the newest version in this Undo's archive.
+                    let destination = if chained
+                        && matches!(step, Step::Remove | Step::Replace)
+                        && !archived.insert(key.clone())
+                    {
+                        extra_archives.entry(run).or_insert_with(|| {
+                            RunScope::new(started, self.pair.id(), options.clone())
+                        })
+                    } else {
+                        &scope
+                    };
+                    match self.undo_entry(
+                        entry,
+                        current.as_deref(),
+                        step,
+                        run,
+                        destination,
+                        control,
+                    ) {
+                        Ok(Placed::AtPath) if step == Step::Remove => {
+                            if chained {
                                 after.insert(key, Presence::Absent);
-                                after.insert(
-                                    (entry.side, canonical(from, names)),
-                                    Presence::Restored,
-                                );
-                            } else {
-                                after.insert(key, Presence::Restored);
+                            }
+                            report.removed += 1;
+                        }
+                        Ok(Placed::AtPath) => {
+                            if chained {
+                                if let Some(from) = &entry.moved_from {
+                                    after.insert(key, Presence::Absent);
+                                    after.insert(
+                                        (entry.side, canonical(from, names)),
+                                        Presence::Restored,
+                                    );
+                                } else {
+                                    after.insert(key, Presence::Restored);
+                                }
+                            }
+                            report.restored += 1;
+                            let restored = entry.moved_from.as_ref().unwrap_or(&entry.path);
+                            let mut parent = canonical(restored, names).parent();
+                            while let Some(path) = parent {
+                                parent = path.parent();
+                                if !parents.insert((entry.side, path)) {
+                                    break;
+                                }
                             }
                         }
+                        Ok(Placed::Beside) => {
+                            if chained {
+                                blocked.insert(key.1);
+                            }
+                            report.beside += 1;
+                        }
+                        Err(message) => {
+                            if chained {
+                                for p in entry_paths(entry) {
+                                    blocked.insert(canonical(p, names));
+                                }
+                            }
+                            report.not_undone.push(Failure {
+                                path: Some(entry.path.clone()),
+                                message,
+                            });
+                            continue;
+                        }
+                    }
+                    undid.push(entry.seq);
+                }
+                // Undoing again after a cancel or crash skips these; without
+                // this, a retry finds them back and lists each as changed or
+                // no longer archived.
+                if !undid.is_empty() {
+                    commit(revision, Commit::Undid { run, seqs: &undid })
+                        .map_err(RunError::Commit)?;
+                }
+            }
+
+            for batch in folders.chunks(COMMIT_BATCH) {
+                if control() == ScanControl::Cancel {
+                    report.completion = Completion::Cancelled;
+                    break 'runs;
+                }
+                self.check_roots(identities)?;
+                let mut seqs = Vec::new();
+                for folder in batch {
+                    let key = (folder.side, canonical(&folder.path, names));
+                    let exists = match after.get(&key) {
+                        Some(Presence::Directory) => true,
+                        Some(_) => false,
+                        None => self
+                            .observation(folder.side)
+                            .entries()
+                            .get(&folder.path)
+                            .is_some_and(|current| {
+                                current.version().kind() == EntryKind::Directory
+                            }),
+                    };
+                    if exists || parents.contains(&key) {
                         report.restored += 1;
-                        let restored = entry.moved_from.as_ref().unwrap_or(&entry.path);
-                        put_back.push((entry.side, restored.clone()));
-                    }
-                    Ok(Placed::Beside) => {
+                        refilled.extend(restore(folder));
+                        seqs.push(folder.seq);
                         if chained {
-                            blocked.insert(key.1);
+                            after.insert(key, Presence::Directory);
                         }
-                        report.beside += 1;
-                    }
-                    Err(message) => {
-                        if chained {
-                            for p in entry_paths(entry) {
-                                blocked.insert(canonical(p, names));
-                            }
-                        }
+                    } else {
                         report.not_undone.push(Failure {
-                            path: Some(entry.path.clone()),
-                            message,
+                            path: Some(folder.path.clone()),
+                            message: EMPTY_FOLDER.into(),
                         });
-                        continue;
                     }
                 }
-                undid.entry(run).or_default().push(entry.seq);
-            }
-            // Undoing again after a cancel or crash skips these; without
-            // this, a retry finds them back and lists each as changed or
-            // no longer archived.
-            for (run, seqs) in &undid {
-                let undid = Commit::Undid { run, seqs };
-                commit(revision, undid).map_err(RunError::Commit)?;
+                // The oldest run can use the final commit. For every newer
+                // run, an older write to the folder must see this baseline
+                // and may then supersede it.
+                if index > 0 && !seqs.is_empty() {
+                    commit(
+                        revision,
+                        Commit::Undoing {
+                            updates: &refilled,
+                            forgotten: &[],
+                        },
+                    )
+                    .map_err(RunError::Commit)?;
+                    commit(revision, Commit::Undid { run, seqs: &seqs })
+                        .map_err(RunError::Commit)?;
+                    refilled.clear();
+                }
             }
         }
-
         if let Some(error) = leases.failure() {
             return Err(error.into());
         }
-
         if control() == ScanControl::Cancel {
             report.completion = Completion::Cancelled;
-        }
-        let mut refilled = Vec::new();
-        if report.completion == Completion::Finished {
-            for folder in folders {
-                // An earlier, cancelled attempt may have refilled it.
-                let exists = self
-                    .observation(folder.side)
-                    .entries()
-                    .get(&folder.path)
-                    .is_some_and(|current| current.version().kind() == EntryKind::Directory);
-                if exists
-                    || put_back.iter().any(|(side, path)| {
-                        *side == folder.side && folder.path.is_ancestor_of(path)
-                    })
-                {
-                    report.restored += 1;
-                    refilled.extend(restore(folder));
-                } else {
-                    report.not_undone.push(Failure {
-                        path: Some(folder.path.clone()),
-                        message: EMPTY_FOLDER.into(),
-                    });
-                }
-            }
         }
 
         // A finished undo spends the journal; a cancelled one keeps it, so
@@ -406,7 +423,7 @@ impl PairRun {
         let prior = |p: &SyncPath| after.get(&(entry.side, canonical(p, names))).copied();
         let present = |p: &SyncPath| match prior(p) {
             Some(Presence::Absent) => false,
-            Some(Presence::Restored) => true,
+            Some(Presence::Restored | Presence::Directory) => true,
             None => self.observation(entry.side).entries().contains_key(p),
         };
         let (version, step) = match entry.action {
@@ -432,7 +449,7 @@ impl PairRun {
         };
         let current = match prior(&entry.path) {
             Some(Presence::Absent) => return Err(CHANGED.into()),
-            Some(Presence::Restored) => Cow::Owned(
+            Some(Presence::Restored | Presence::Directory) => Cow::Owned(
                 self.endpoints
                     .endpoint(entry.side)
                     .confirm_journal_version(&entry.path, version, scope, control)
@@ -507,6 +524,7 @@ impl PairRun {
 enum Presence {
     Absent,
     Restored,
+    Directory,
 }
 
 fn entry_paths(entry: &JournalEntry) -> impl Iterator<Item = &SyncPath> {
