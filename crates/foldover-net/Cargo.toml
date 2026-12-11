@@ -22,7 +22,7 @@ zeroize = "1.9.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
-nix = { version = "0.31.3", default-features = false, features = ["socket"] }
+nix = { version = "0.32.0", default-features = false, features = ["socket"] }
 security-framework = "3.7.0"
 tokio = { version = "1.53.2", features = ["macros", "process", "rt", "sync", "time"] }
 
