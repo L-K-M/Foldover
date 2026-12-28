@@ -146,6 +146,9 @@ jobs:
   # XCFramework, the XcodeGen project and an app `build test`. Ends by
   # uploading the zipped Release app for whoever pulls artifacts.
   macos:
+    # GitHub has few Mac machines. Only releases and runs started by hand use
+    # them: gh workflow run ci.yml --ref <branch>
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     # The xcode-27 image runs macOS 27 on Apple silicon.
     runs-on: xcode-27
     timeout-minutes: 60
@@ -264,4 +267,5 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          [ "$(echo "$NEEDS" | jq '[.[] | .result] | all(. == "success")')" = "true" ]
+          # Only the Mac job may be skipped; releases and runs started by hand include it.
+          [ "$(echo "$NEEDS" | jq '[to_entries[] | select(.key != "macos" or .value.result != "skipped") | .value.result] | all(. == "success")')" = "true" ]
