@@ -3210,6 +3210,81 @@ fn a_whole_copy_that_cannot_be_placed_keeps_its_data() {
     assert_eq!(kept, [data.len() as u64]);
 }
 
+/// Losing the optional LSTAT after the RENAME acknowledgement must leave
+/// both creates and replacements in the undo journal.
+#[test]
+fn undo_covers_an_acknowledged_sftp_rename_even_when_its_stat_is_lost() {
+    use std::ffi::OsStr;
+
+    // Forward each request and answer, then disconnect immediately after
+    // placing the file. Leave identity, lease and archive renames alone.
+    const PROXY: &str = r#"
+import struct, subprocess, sys
+server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def forward(source, target):
+    head = source.read(4)
+    if not head:
+        return None
+    body = source.read(struct.unpack(">I", head)[0])
+    target.write(head + body)
+    target.flush()
+    return body
+
+while request := forward(sys.stdin.buffer, server.stdin):
+    forward(server.stdout, sys.stdout.buffer)
+    if request[0] == 18 and request.endswith(b"/name") and b"/.foldover/" not in request:
+        break
+server.stdin.close()
+server.wait()
+"#;
+    let Some(server) = sftp_server() else {
+        return;
+    };
+    for previous in [None, Some(b"old")] {
+        let mut pair = fixture(SyncMode::Sync);
+        pair.right_kind = RightKind::Sftp;
+        let source = pair.left.path().join("name");
+        let target = pair.right.path().join("name");
+        if let Some(data) = previous {
+            fs::write(&source, data).unwrap();
+        }
+        assert!(pair.sync().failures().is_empty());
+        let before = pair.base.clone();
+        fs::write(source, b"new contents").unwrap();
+        let right = foldover_endpoint::SftpEndpoint::spawn(
+            Path::new("python3"),
+            &[
+                OsStr::new("-c"),
+                OsStr::new(PROXY),
+                server.as_os_str(),
+                OsStr::new("-d"),
+                OsStr::new("/"),
+            ],
+            pair.right.path().as_os_str().as_bytes(),
+        )
+        .unwrap();
+        let left = foldover_endpoint::LocalEndpoint::open(pair.left.path()).unwrap();
+        let endpoints = foldover_endpoint::EndpointPair::new(
+            foldover_endpoint::Endpoint::Local(left),
+            foldover_endpoint::Endpoint::Sftp(right),
+        );
+        let prepared =
+            PairRun::prepare_on(pair.inputs(), endpoints, &mut proceed, &NoProgress).unwrap();
+        let run = observations(prepared, &mut pair, RunContext::Interactive);
+        assert_eq!(fs::read(&target).unwrap(), b"new contents");
+        assert_eq!(run.report.copied(), 1, "{:?}", run.report.failures());
+        assert!(run.forgotten.contains(&(Side::Right, path(b"name"))));
+        assert_ne!(pair.base, before);
+        let undo = pair.undo_at(at(2));
+        assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
+        assert_eq!(pair.base, before);
+        match previous {
+            Some(data) => assert_eq!(fs::read(target).unwrap(), data),
+            None => assert!(!target.exists()),
+        }
+    }
+}
+
 #[test]
 fn sftp_folders_sync_like_local_ones() {
     if sftp_server().is_none() {
@@ -4174,6 +4249,41 @@ fn a_write_that_reports_no_observation_forgets_the_stored_one() {
             (Side::Right, path(b"new.txt")),
         ]
     );
+}
+
+#[test]
+fn a_landed_move_keeps_its_base_when_the_source_changes_before_metadata_copy() {
+    let mut pair = fixture(SyncMode::Sync);
+    let left = pair.left.path().to_owned();
+    let right = pair.right.path().to_owned();
+    fs::write(left.join("a"), b"same").unwrap();
+    assert!(pair.sync().failures().is_empty());
+    let before = pair.base[&path(b"a")];
+    fs::rename(left.join("a"), left.join("b")).unwrap();
+    let source = fs::File::options()
+        .write(true)
+        .open(left.join("b"))
+        .unwrap();
+    let now = std::time::SystemTime::now();
+    source
+        .set_modified(now - Duration::from_secs(3600))
+        .unwrap();
+    let prepared = pair.prepare();
+    // The destination can complete the rename, but the metadata source
+    // no longer matches the observation used to plan it.
+    source
+        .set_modified(now - Duration::from_secs(7200))
+        .unwrap();
+    let outcome = observations(prepared, &mut pair, RunContext::Interactive);
+    assert!(!outcome.report.failures().is_empty());
+    assert!(!right.join("a").exists());
+    assert_eq!(fs::read(right.join("b")).unwrap(), b"same");
+    assert!(!pair.base.contains_key(&path(b"a")));
+    assert_eq!(pair.base.get(&path(b"b")), Some(&before));
+    assert!(outcome.forgotten.contains(&(Side::Left, path(b"b"))));
+    let next = pair.sync();
+    assert!(next.failures().is_empty());
+    assert_eq!(next.updated(), 1);
 }
 
 #[test]

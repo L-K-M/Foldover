@@ -25,7 +25,8 @@ provided EOF, drain, reordering and close-error behavior stay correct.
   receive) still fails the read and poisons the session.
 - Write close and the final stored-state checks are unchanged: writes use
   `close` and check its status, and the write path still re-reads final
-  attributes after a mutation.
+  attributes after a mutation. [ADR 0060](0060-sftp-small-files.md) later
+  grouped these requests too, with the same checks.
 
 ## Verification and measurements
 

@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Syncs with an SFTP server wait less for each small file. In a test with a
+  10 ms round trip, a first copy of 400 files took 5 seconds instead of 11,
+  and reading them again 1.5 seconds instead of 4. Every check before, during
+  and after a copy stays (ADR 0060).
+
+### Fixed
+
+- If Foldover renames a file but cannot copy its metadata, the next sync
+  can retry the metadata change without reporting a false conflict.
+
 ## [0.3.0] - 2026-12-27
 
 ### Fixed

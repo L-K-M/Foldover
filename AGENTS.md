@@ -123,7 +123,7 @@ section; a release with nothing under Unreleased is refused.
 
 ## Footguns
 
-- UniFFI is pinned to `=0.32.2` in `foldover-ffi` and `foldover-bindgen`,
+- UniFFI is pinned to `=0.33.0` in `foldover-ffi` and `foldover-bindgen`,
   and `deny.toml` names each UniFFI crate's version in its MPL-2.0
   exceptions. Bump them together, then regenerate the bindings.
 - UniFFI's Swift 6 support is partial: async exports are not fully

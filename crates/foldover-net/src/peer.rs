@@ -372,6 +372,10 @@ impl ClientCertVerifier for Verifier {
 
 /// ring with TLS 1.3 suites only: every suite offered is an AEAD.
 fn provider() -> Arc<CryptoProvider> {
+    #[expect(
+        deprecated,
+        reason = "ADR 0004 uses Quinn's ring backend. Post-quantum key exchange requires a provider migration."
+    )]
     let mut provider = rustls::crypto::ring::default_provider();
     provider
         .cipher_suites

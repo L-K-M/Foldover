@@ -147,18 +147,7 @@ impl ScanError {
             Self::Io {
                 path: Some(path),
                 source,
-            } if !matches!(
-                source.kind(),
-                io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::NotConnected
-                    | io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::TimedOut
-            ) =>
-            {
-                path
-            }
+            } if !connection_lost(source.kind()) => path,
             Self::Changed(Some(path))
             | Self::Dataless(Some(path))
             | Self::Metadata {
@@ -175,6 +164,19 @@ impl ScanError {
             message: self.to_string(),
         })
     }
+}
+
+/// Whether an I/O failure ends the whole scan, not just its own path.
+pub(crate) fn connection_lost(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::TimedOut
+    )
 }
 
 /// A path left unread, with its descendants, rather than treated as absent.

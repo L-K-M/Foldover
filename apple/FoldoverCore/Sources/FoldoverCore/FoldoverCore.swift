@@ -46,6 +46,13 @@ fileprivate extension ForeignBytes {
             data: rawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
         )
     }
+
+    init(mutableRawBufferPointer: UnsafeMutableRawBufferPointer) {
+        self.init(
+            len: Int32(mutableRawBufferPointer.count),
+            data: mutableRawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
 }
 
 // Converter for `&[u8]` / `[ByRef] bytes` arguments.
@@ -84,6 +91,21 @@ fileprivate enum FfiConverterByRefBytes: FfiConverter {
 
     static func write(_ value: Data, into buf: inout [UInt8]) {
         fatalError("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+}
+
+// Converter for `&mut [u8]` / `[ByMutRef] bytes` arguments.
+//
+// Zero-copy and foreign -> Rust only, like `FfiConverterByRefBytes`, but the
+// buffer is writable: Rust's writes through the pointer land directly in the
+// caller's `Data`. The scope-bound `lower(_:_body:)` takes the `Data` `inout`
+// and runs the full FFI call inside `withUnsafeMutableBytes`, whose pointer is
+// only valid for the closure's duration.
+fileprivate enum FfiConverterByMutRefBytes {
+    static func lower<R>(_ value: inout Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeMutableBytes { rawBuf in
+            try body(ForeignBytes(mutableRawBufferPointer: rawBuf))
+        }
     }
 }
 
@@ -660,7 +682,7 @@ public func FfiConverterTypeAgentHealth_lift(_ buf: RustBuffer) throws -> AgentH
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAgentHealth_lower(_ value: AgentHealth) -> RustBuffer {
+@Sendable public func FfiConverterTypeAgentHealth_lower(_ value: AgentHealth) -> RustBuffer {
     return FfiConverterTypeAgentHealth.lower(value)
 }
 
@@ -734,7 +756,7 @@ public func FfiConverterTypeArchiveRestoreSummary_lift(_ buf: RustBuffer) throws
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeArchiveRestoreSummary_lower(_ value: ArchiveRestoreSummary) -> RustBuffer {
+@Sendable public func FfiConverterTypeArchiveRestoreSummary_lower(_ value: ArchiveRestoreSummary) -> RustBuffer {
     return FfiConverterTypeArchiveRestoreSummary.lower(value)
 }
 
@@ -794,7 +816,7 @@ public func FfiConverterTypeArchivedItemPage_lift(_ buf: RustBuffer) throws -> A
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeArchivedItemPage_lower(_ value: ArchivedItemPage) -> RustBuffer {
+@Sendable public func FfiConverterTypeArchivedItemPage_lower(_ value: ArchivedItemPage) -> RustBuffer {
     return FfiConverterTypeArchivedItemPage.lower(value)
 }
 
@@ -854,7 +876,7 @@ public func FfiConverterTypeArchivedItemRecord_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeArchivedItemRecord_lower(_ value: ArchivedItemRecord) -> RustBuffer {
+@Sendable public func FfiConverterTypeArchivedItemRecord_lower(_ value: ArchivedItemRecord) -> RustBuffer {
     return FfiConverterTypeArchivedItemRecord.lower(value)
 }
 
@@ -914,7 +936,7 @@ public func FfiConverterTypeArchivedRunList_lift(_ buf: RustBuffer) throws -> Ar
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeArchivedRunList_lower(_ value: ArchivedRunList) -> RustBuffer {
+@Sendable public func FfiConverterTypeArchivedRunList_lower(_ value: ArchivedRunList) -> RustBuffer {
     return FfiConverterTypeArchivedRunList.lower(value)
 }
 
@@ -980,7 +1002,7 @@ public func FfiConverterTypeArchivedRunRecord_lift(_ buf: RustBuffer) throws -> 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeArchivedRunRecord_lower(_ value: ArchivedRunRecord) -> RustBuffer {
+@Sendable public func FfiConverterTypeArchivedRunRecord_lower(_ value: ArchivedRunRecord) -> RustBuffer {
     return FfiConverterTypeArchivedRunRecord.lower(value)
 }
 
@@ -1058,7 +1080,7 @@ public func FfiConverterTypeAutomationState_lift(_ buf: RustBuffer) throws -> Au
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAutomationState_lower(_ value: AutomationState) -> RustBuffer {
+@Sendable public func FfiConverterTypeAutomationState_lower(_ value: AutomationState) -> RustBuffer {
     return FfiConverterTypeAutomationState.lower(value)
 }
 
@@ -1126,7 +1148,7 @@ public func FfiConverterTypeLocalPairConfiguration_lift(_ buf: RustBuffer) throw
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLocalPairConfiguration_lower(_ value: LocalPairConfiguration) -> RustBuffer {
+@Sendable public func FfiConverterTypeLocalPairConfiguration_lower(_ value: LocalPairConfiguration) -> RustBuffer {
     return FfiConverterTypeLocalPairConfiguration.lower(value)
 }
 
@@ -1192,7 +1214,7 @@ public func FfiConverterTypeLocalPairDraft_lift(_ buf: RustBuffer) throws -> Loc
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLocalPairDraft_lower(_ value: LocalPairDraft) -> RustBuffer {
+@Sendable public func FfiConverterTypeLocalPairDraft_lower(_ value: LocalPairDraft) -> RustBuffer {
     return FfiConverterTypeLocalPairDraft.lower(value)
 }
 
@@ -1328,7 +1350,7 @@ public func FfiConverterTypeLocalPairOptions_lift(_ buf: RustBuffer) throws -> L
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLocalPairOptions_lower(_ value: LocalPairOptions) -> RustBuffer {
+@Sendable public func FfiConverterTypeLocalPairOptions_lower(_ value: LocalPairOptions) -> RustBuffer {
     return FfiConverterTypeLocalPairOptions.lower(value)
 }
 
@@ -1441,7 +1463,7 @@ public func FfiConverterTypeMacToMac_lift(_ buf: RustBuffer) throws -> MacToMac 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMacToMac_lower(_ value: MacToMac) -> RustBuffer {
+@Sendable public func FfiConverterTypeMacToMac_lower(_ value: MacToMac) -> RustBuffer {
     return FfiConverterTypeMacToMac.lower(value)
 }
 
@@ -1503,7 +1525,7 @@ public func FfiConverterTypeNearbyMac_lift(_ buf: RustBuffer) throws -> NearbyMa
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNearbyMac_lower(_ value: NearbyMac) -> RustBuffer {
+@Sendable public func FfiConverterTypeNearbyMac_lower(_ value: NearbyMac) -> RustBuffer {
     return FfiConverterTypeNearbyMac.lower(value)
 }
 
@@ -1576,7 +1598,7 @@ public func FfiConverterTypeNearbyServer_lift(_ buf: RustBuffer) throws -> Nearb
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNearbyServer_lower(_ value: NearbyServer) -> RustBuffer {
+@Sendable public func FfiConverterTypeNearbyServer_lower(_ value: NearbyServer) -> RustBuffer {
     return FfiConverterTypeNearbyServer.lower(value)
 }
 
@@ -1633,7 +1655,7 @@ public func FfiConverterTypeOfferedFolder_lift(_ buf: RustBuffer) throws -> Offe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeOfferedFolder_lower(_ value: OfferedFolder) -> RustBuffer {
+@Sendable public func FfiConverterTypeOfferedFolder_lower(_ value: OfferedFolder) -> RustBuffer {
     return FfiConverterTypeOfferedFolder.lower(value)
 }
 
@@ -1687,7 +1709,7 @@ public func FfiConverterTypePairConfigurationPage_lift(_ buf: RustBuffer) throws
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePairConfigurationPage_lower(_ value: PairConfigurationPage) -> RustBuffer {
+@Sendable public func FfiConverterTypePairConfigurationPage_lower(_ value: PairConfigurationPage) -> RustBuffer {
     return FfiConverterTypePairConfigurationPage.lower(value)
 }
 
@@ -1751,7 +1773,7 @@ public func FfiConverterTypePairedMac_lift(_ buf: RustBuffer) throws -> PairedMa
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePairedMac_lower(_ value: PairedMac) -> RustBuffer {
+@Sendable public func FfiConverterTypePairedMac_lower(_ value: PairedMac) -> RustBuffer {
     return FfiConverterTypePairedMac.lower(value)
 }
 
@@ -1812,7 +1834,7 @@ public func FfiConverterTypePairingCode_lift(_ buf: RustBuffer) throws -> Pairin
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePairingCode_lower(_ value: PairingCode) -> RustBuffer {
+@Sendable public func FfiConverterTypePairingCode_lower(_ value: PairingCode) -> RustBuffer {
     return FfiConverterTypePairingCode.lower(value)
 }
 
@@ -1886,7 +1908,7 @@ public func FfiConverterTypeReadinessWarning_lift(_ buf: RustBuffer) throws -> R
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeReadinessWarning_lower(_ value: ReadinessWarning) -> RustBuffer {
+@Sendable public func FfiConverterTypeReadinessWarning_lower(_ value: ReadinessWarning) -> RustBuffer {
     return FfiConverterTypeReadinessWarning.lower(value)
 }
 
@@ -2002,7 +2024,7 @@ public func FfiConverterTypeRunHistoryEntry_lift(_ buf: RustBuffer) throws -> Ru
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRunHistoryEntry_lower(_ value: RunHistoryEntry) -> RustBuffer {
+@Sendable public func FfiConverterTypeRunHistoryEntry_lower(_ value: RunHistoryEntry) -> RustBuffer {
     return FfiConverterTypeRunHistoryEntry.lower(value)
 }
 
@@ -2071,7 +2093,7 @@ public func FfiConverterTypeRunningPairSnapshot_lift(_ buf: RustBuffer) throws -
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRunningPairSnapshot_lower(_ value: RunningPairSnapshot) -> RustBuffer {
+@Sendable public func FfiConverterTypeRunningPairSnapshot_lower(_ value: RunningPairSnapshot) -> RustBuffer {
     return FfiConverterTypeRunningPairSnapshot.lower(value)
 }
 
@@ -2128,7 +2150,7 @@ public func FfiConverterTypeServerFolder_lift(_ buf: RustBuffer) throws -> Serve
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeServerFolder_lower(_ value: ServerFolder) -> RustBuffer {
+@Sendable public func FfiConverterTypeServerFolder_lower(_ value: ServerFolder) -> RustBuffer {
     return FfiConverterTypeServerFolder.lower(value)
 }
 
@@ -2201,7 +2223,7 @@ public func FfiConverterTypeServerFolderListing_lift(_ buf: RustBuffer) throws -
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeServerFolderListing_lower(_ value: ServerFolderListing) -> RustBuffer {
+@Sendable public func FfiConverterTypeServerFolderListing_lower(_ value: ServerFolderListing) -> RustBuffer {
     return FfiConverterTypeServerFolderListing.lower(value)
 }
 
@@ -2284,7 +2306,7 @@ public func FfiConverterTypeSharedFolder_lift(_ buf: RustBuffer) throws -> Share
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSharedFolder_lower(_ value: SharedFolder) -> RustBuffer {
+@Sendable public func FfiConverterTypeSharedFolder_lower(_ value: SharedFolder) -> RustBuffer {
     return FfiConverterTypeSharedFolder.lower(value)
 }
 
@@ -2358,7 +2380,7 @@ public func FfiConverterTypeSyncChange_lift(_ buf: RustBuffer) throws -> SyncCha
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncChange_lower(_ value: SyncChange) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncChange_lower(_ value: SyncChange) -> RustBuffer {
     return FfiConverterTypeSyncChange.lower(value)
 }
 
@@ -2418,7 +2440,7 @@ public func FfiConverterTypeSyncChangePage_lift(_ buf: RustBuffer) throws -> Syn
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncChangePage_lower(_ value: SyncChangePage) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncChangePage_lower(_ value: SyncChangePage) -> RustBuffer {
     return FfiConverterTypeSyncChangePage.lower(value)
 }
 
@@ -2472,7 +2494,7 @@ public func FfiConverterTypeSyncFailureItem_lift(_ buf: RustBuffer) throws -> Sy
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncFailureItem_lower(_ value: SyncFailureItem) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncFailureItem_lower(_ value: SyncFailureItem) -> RustBuffer {
     return FfiConverterTypeSyncFailureItem.lower(value)
 }
 
@@ -2608,7 +2630,7 @@ public func FfiConverterTypeSyncPreviewSummary_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncPreviewSummary_lower(_ value: SyncPreviewSummary) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncPreviewSummary_lower(_ value: SyncPreviewSummary) -> RustBuffer {
     return FfiConverterTypeSyncPreviewSummary.lower(value)
 }
 
@@ -2694,7 +2716,7 @@ public func FfiConverterTypeSyncRunSummary_lift(_ buf: RustBuffer) throws -> Syn
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncRunSummary_lower(_ value: SyncRunSummary) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncRunSummary_lower(_ value: SyncRunSummary) -> RustBuffer {
     return FfiConverterTypeSyncRunSummary.lower(value)
 }
 
@@ -2752,7 +2774,7 @@ public func FfiConverterTypeSyncSideDeletions_lift(_ buf: RustBuffer) throws -> 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncSideDeletions_lower(_ value: SyncSideDeletions) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncSideDeletions_lower(_ value: SyncSideDeletions) -> RustBuffer {
     return FfiConverterTypeSyncSideDeletions.lower(value)
 }
 
@@ -2853,7 +2875,7 @@ public func FfiConverterTypeSyncUndoSummary_lift(_ buf: RustBuffer) throws -> Sy
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncUndoSummary_lower(_ value: SyncUndoSummary) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncUndoSummary_lower(_ value: SyncUndoSummary) -> RustBuffer {
     return FfiConverterTypeSyncUndoSummary.lower(value)
 }
 
@@ -2948,7 +2970,7 @@ public func FfiConverterTypeSyncWorkProgress_lift(_ buf: RustBuffer) throws -> S
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncWorkProgress_lower(_ value: SyncWorkProgress) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncWorkProgress_lower(_ value: SyncWorkProgress) -> RustBuffer {
     return FfiConverterTypeSyncWorkProgress.lower(value)
 }
 
@@ -3020,7 +3042,7 @@ public func FfiConverterTypeAgentCapability_lift(_ buf: RustBuffer) throws -> Ag
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAgentCapability_lower(_ value: AgentCapability) -> RustBuffer {
+@Sendable public func FfiConverterTypeAgentCapability_lower(_ value: AgentCapability) -> RustBuffer {
     return FfiConverterTypeAgentCapability.lower(value)
 }
 
@@ -3116,7 +3138,7 @@ public func FfiConverterTypeAgentError_lift(_ buf: RustBuffer) throws -> AgentEr
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAgentError_lower(_ value: AgentError) -> RustBuffer {
+@Sendable public func FfiConverterTypeAgentError_lower(_ value: AgentError) -> RustBuffer {
     return FfiConverterTypeAgentError.lower(value)
 }
 
@@ -3192,7 +3214,7 @@ public func FfiConverterTypeAutomaticEffort_lift(_ buf: RustBuffer) throws -> Au
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAutomaticEffort_lower(_ value: AutomaticEffort) -> RustBuffer {
+@Sendable public func FfiConverterTypeAutomaticEffort_lower(_ value: AutomaticEffort) -> RustBuffer {
     return FfiConverterTypeAutomaticEffort.lower(value)
 }
 
@@ -3268,7 +3290,7 @@ public func FfiConverterTypeAutomationHold_lift(_ buf: RustBuffer) throws -> Aut
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAutomationHold_lower(_ value: AutomationHold) -> RustBuffer {
+@Sendable public func FfiConverterTypeAutomationHold_lower(_ value: AutomationHold) -> RustBuffer {
     return FfiConverterTypeAutomationHold.lower(value)
 }
 
@@ -3341,7 +3363,7 @@ public func FfiConverterTypeFolderRecords_lift(_ buf: RustBuffer) throws -> Fold
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFolderRecords_lower(_ value: FolderRecords) -> RustBuffer {
+@Sendable public func FfiConverterTypeFolderRecords_lower(_ value: FolderRecords) -> RustBuffer {
     return FfiConverterTypeFolderRecords.lower(value)
 }
 
@@ -3410,7 +3432,7 @@ public func FfiConverterTypeLargeRemovalProtection_lift(_ buf: RustBuffer) throw
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLargeRemovalProtection_lower(_ value: LargeRemovalProtection) -> RustBuffer {
+@Sendable public func FfiConverterTypeLargeRemovalProtection_lower(_ value: LargeRemovalProtection) -> RustBuffer {
     return FfiConverterTypeLargeRemovalProtection.lower(value)
 }
 
@@ -3479,7 +3501,7 @@ public func FfiConverterTypeLowPowerSyncs_lift(_ buf: RustBuffer) throws -> LowP
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLowPowerSyncs_lower(_ value: LowPowerSyncs) -> RustBuffer {
+@Sendable public func FfiConverterTypeLowPowerSyncs_lower(_ value: LowPowerSyncs) -> RustBuffer {
     return FfiConverterTypeLowPowerSyncs.lower(value)
 }
 
@@ -3545,7 +3567,7 @@ public func FfiConverterTypeMetadataSync_lift(_ buf: RustBuffer) throws -> Metad
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMetadataSync_lower(_ value: MetadataSync) -> RustBuffer {
+@Sendable public func FfiConverterTypeMetadataSync_lower(_ value: MetadataSync) -> RustBuffer {
     return FfiConverterTypeMetadataSync.lower(value)
 }
 
@@ -3632,7 +3654,7 @@ public func FfiConverterTypePairMode_lift(_ buf: RustBuffer) throws -> PairMode 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePairMode_lower(_ value: PairMode) -> RustBuffer {
+@Sendable public func FfiConverterTypePairMode_lower(_ value: PairMode) -> RustBuffer {
     return FfiConverterTypePairMode.lower(value)
 }
 
@@ -3728,7 +3750,7 @@ public func FfiConverterTypePairSchedule_lift(_ buf: RustBuffer) throws -> PairS
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePairSchedule_lower(_ value: PairSchedule) -> RustBuffer {
+@Sendable public func FfiConverterTypePairSchedule_lower(_ value: PairSchedule) -> RustBuffer {
     return FfiConverterTypePairSchedule.lower(value)
 }
 
@@ -3847,7 +3869,7 @@ public func FfiConverterTypeReadinessWarningKind_lift(_ buf: RustBuffer) throws 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeReadinessWarningKind_lower(_ value: ReadinessWarningKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeReadinessWarningKind_lower(_ value: ReadinessWarningKind) -> RustBuffer {
     return FfiConverterTypeReadinessWarningKind.lower(value)
 }
 
@@ -3924,7 +3946,7 @@ public func FfiConverterTypeRemoteFileChecks_lift(_ buf: RustBuffer) throws -> R
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRemoteFileChecks_lower(_ value: RemoteFileChecks) -> RustBuffer {
+@Sendable public func FfiConverterTypeRemoteFileChecks_lower(_ value: RemoteFileChecks) -> RustBuffer {
     return FfiConverterTypeRemoteFileChecks.lower(value)
 }
 
@@ -4007,7 +4029,7 @@ public func FfiConverterTypeRunOutcomeKind_lift(_ buf: RustBuffer) throws -> Run
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRunOutcomeKind_lower(_ value: RunOutcomeKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeRunOutcomeKind_lower(_ value: RunOutcomeKind) -> RustBuffer {
     return FfiConverterTypeRunOutcomeKind.lower(value)
 }
 
@@ -4084,7 +4106,7 @@ public func FfiConverterTypeRunTriggerKind_lift(_ buf: RustBuffer) throws -> Run
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRunTriggerKind_lower(_ value: RunTriggerKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeRunTriggerKind_lower(_ value: RunTriggerKind) -> RustBuffer {
     return FfiConverterTypeRunTriggerKind.lower(value)
 }
 
@@ -4188,7 +4210,7 @@ public func FfiConverterTypeScheduleDay_lift(_ buf: RustBuffer) throws -> Schedu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeScheduleDay_lower(_ value: ScheduleDay) -> RustBuffer {
+@Sendable public func FfiConverterTypeScheduleDay_lower(_ value: ScheduleDay) -> RustBuffer {
     return FfiConverterTypeScheduleDay.lower(value)
 }
 
@@ -4292,7 +4314,7 @@ public func FfiConverterTypeSyncChangeFilter_lift(_ buf: RustBuffer) throws -> S
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncChangeFilter_lower(_ value: SyncChangeFilter) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncChangeFilter_lower(_ value: SyncChangeFilter) -> RustBuffer {
     return FfiConverterTypeSyncChangeFilter.lower(value)
 }
 
@@ -4411,7 +4433,7 @@ public func FfiConverterTypeSyncChangeKind_lift(_ buf: RustBuffer) throws -> Syn
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncChangeKind_lower(_ value: SyncChangeKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncChangeKind_lower(_ value: SyncChangeKind) -> RustBuffer {
     return FfiConverterTypeSyncChangeKind.lower(value)
 }
 
@@ -4498,7 +4520,7 @@ public func FfiConverterTypeSyncConflictKind_lift(_ buf: RustBuffer) throws -> S
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncConflictKind_lower(_ value: SyncConflictKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncConflictKind_lower(_ value: SyncConflictKind) -> RustBuffer {
     return FfiConverterTypeSyncConflictKind.lower(value)
 }
 
@@ -4571,7 +4593,7 @@ public func FfiConverterTypeSyncJobKind_lift(_ buf: RustBuffer) throws -> SyncJo
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncJobKind_lower(_ value: SyncJobKind) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncJobKind_lower(_ value: SyncJobKind) -> RustBuffer {
     return FfiConverterTypeSyncJobKind.lower(value)
 }
 
@@ -4729,7 +4751,7 @@ public func FfiConverterTypeSyncJobState_lift(_ buf: RustBuffer) throws -> SyncJ
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncJobState_lower(_ value: SyncJobState) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncJobState_lower(_ value: SyncJobState) -> RustBuffer {
     return FfiConverterTypeSyncJobState.lower(value)
 }
 
@@ -4804,7 +4826,7 @@ public func FfiConverterTypeSyncReviewPolicy_lift(_ buf: RustBuffer) throws -> S
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncReviewPolicy_lower(_ value: SyncReviewPolicy) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncReviewPolicy_lower(_ value: SyncReviewPolicy) -> RustBuffer {
     return FfiConverterTypeSyncReviewPolicy.lower(value)
 }
 
@@ -4870,7 +4892,7 @@ public func FfiConverterTypeSyncSide_lift(_ buf: RustBuffer) throws -> SyncSide 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSyncSide_lower(_ value: SyncSide) -> RustBuffer {
+@Sendable public func FfiConverterTypeSyncSide_lower(_ value: SyncSide) -> RustBuffer {
     return FfiConverterTypeSyncSide.lower(value)
 }
 
@@ -4942,7 +4964,7 @@ public func FfiConverterTypeWriteDurability_lift(_ buf: RustBuffer) throws -> Wr
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeWriteDurability_lower(_ value: WriteDurability) -> RustBuffer {
+@Sendable public func FfiConverterTypeWriteDurability_lower(_ value: WriteDurability) -> RustBuffer {
     return FfiConverterTypeWriteDurability.lower(value)
 }
 
@@ -6247,142 +6269,142 @@ private enum InitializationResult {
 // the code inside is only computed once.
 private let initializationResult: InitializationResult = {
     // Get the bindings contract version from our ComponentInterface
-    let bindings_contract_version = 30
+    let bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     let scaffolding_contract_version = ffi_foldover_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_agent_status() != 7308) {
+    if (uniffi_foldover_ffi_checksum_func_agent_status() != 49442) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_check_pair() != 11016) {
+    if (uniffi_foldover_ffi_checksum_func_check_pair() != 12307) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_core_version() != 27554) {
+    if (uniffi_foldover_ffi_checksum_func_core_version() != 47074) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_default_pair_options() != 6735) {
+    if (uniffi_foldover_ffi_checksum_func_default_pair_options() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_leave_safe_mode() != 8641) {
+    if (uniffi_foldover_ffi_checksum_func_leave_safe_mode() != 26682) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_create() != 28129) {
+    if (uniffi_foldover_ffi_checksum_func_pair_create() != 26577) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_page() != 7401) {
+    if (uniffi_foldover_ffi_checksum_func_pair_page() != 21933) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_pause() != 3004) {
+    if (uniffi_foldover_ffi_checksum_func_pair_pause() != 27246) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_remove() != 12423) {
+    if (uniffi_foldover_ffi_checksum_func_pair_remove() != 48802) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_resume() != 61566) {
+    if (uniffi_foldover_ffi_checksum_func_pair_resume() != 46701) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_update() != 2038) {
+    if (uniffi_foldover_ffi_checksum_func_pair_update() != 56670) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_archive_items() != 34936) {
+    if (uniffi_foldover_ffi_checksum_func_archive_items() != 51742) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_archive_put_back() != 17827) {
+    if (uniffi_foldover_ffi_checksum_func_archive_put_back() != 62255) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_archive_put_back_all() != 10555) {
+    if (uniffi_foldover_ffi_checksum_func_archive_put_back_all() != 44474) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_archive_runs() != 44682) {
+    if (uniffi_foldover_ffi_checksum_func_archive_runs() != 32651) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_automation_state() != 127) {
+    if (uniffi_foldover_ffi_checksum_func_automation_state() != 28296) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pause_automation() != 17605) {
+    if (uniffi_foldover_ffi_checksum_func_pause_automation() != 4402) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_resume_automation() != 13518) {
+    if (uniffi_foldover_ffi_checksum_func_resume_automation() != 39078) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_set_automatic_effort() != 56329) {
+    if (uniffi_foldover_ffi_checksum_func_set_automatic_effort() != 31581) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_set_low_power_syncs() != 45223) {
+    if (uniffi_foldover_ffi_checksum_func_set_low_power_syncs() != 9098) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_history() != 62355) {
+    if (uniffi_foldover_ffi_checksum_func_pair_history() != 21514) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_cancel_mac_pairing() != 19431) {
+    if (uniffi_foldover_ffi_checksum_func_cancel_mac_pairing() != 11989) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_close_mac_pairing() != 983) {
+    if (uniffi_foldover_ffi_checksum_func_close_mac_pairing() != 52101) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_confirm_mac_pairing() != 36375) {
+    if (uniffi_foldover_ffi_checksum_func_confirm_mac_pairing() != 45225) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_forget_mac() != 64745) {
+    if (uniffi_foldover_ffi_checksum_func_forget_mac() != 18458) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_mac_to_mac_status() != 24201) {
+    if (uniffi_foldover_ffi_checksum_func_mac_to_mac_status() != 25430) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_offered_folders() != 14295) {
+    if (uniffi_foldover_ffi_checksum_func_offered_folders() != 15349) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_open_mac_pairing() != 59773) {
+    if (uniffi_foldover_ffi_checksum_func_open_mac_pairing() != 37945) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_pair_with_mac() != 20514) {
+    if (uniffi_foldover_ffi_checksum_func_pair_with_mac() != 39019) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_share_folder() != 33141) {
+    if (uniffi_foldover_ffi_checksum_func_share_folder() != 57597) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_shared_folders() != 32777) {
+    if (uniffi_foldover_ffi_checksum_func_shared_folders() != 11386) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_start_mac_to_mac() != 54810) {
+    if (uniffi_foldover_ffi_checksum_func_start_mac_to_mac() != 752) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_stop_sharing() != 48617) {
+    if (uniffi_foldover_ffi_checksum_func_stop_sharing() != 58146) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_browse_server() != 54510) {
+    if (uniffi_foldover_ffi_checksum_func_browse_server() != 49575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_nearby_file_servers() != 31171) {
+    if (uniffi_foldover_ffi_checksum_func_nearby_file_servers() != 31405) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_cancel() != 20891) {
+    if (uniffi_foldover_ffi_checksum_func_sync_cancel() != 29800) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_changes() != 62446) {
+    if (uniffi_foldover_ffi_checksum_func_sync_changes() != 45114) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_keep_both() != 21402) {
+    if (uniffi_foldover_ffi_checksum_func_sync_keep_both() != 32016) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_preview() != 51120) {
+    if (uniffi_foldover_ffi_checksum_func_sync_preview() != 20426) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_resolve() != 11556) {
+    if (uniffi_foldover_ffi_checksum_func_sync_resolve() != 9283) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_run() != 43269) {
+    if (uniffi_foldover_ffi_checksum_func_sync_run() != 19600) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_skip_once() != 16797) {
+    if (uniffi_foldover_ffi_checksum_func_sync_skip_once() != 28517) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_status() != 35739) {
+    if (uniffi_foldover_ffi_checksum_func_sync_status() != 44981) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_foldover_ffi_checksum_func_sync_undo() != 21516) {
+    if (uniffi_foldover_ffi_checksum_func_sync_undo() != 14442) {
         return InitializationResult.apiChecksumMismatch
     }
 

@@ -44,7 +44,8 @@ cannot prove the placed file.
   next scan reads the edit. Directories and symbolic links report the entry
   the write placed or created.
 - **SFTP: one LSTAT after placement.** After a file is written to a
-  server, the endpoint lists it once more. It reports the observation
+  server, the endpoint lists it once more, in the same round trip as the
+  rename ([ADR 0060](0060-sftp-small-files.md)). It reports the observation
   only when the stat carries both size and modification time and yields
   the stored version again; otherwise, or when the request fails, the
   next run reads the file. With ADR 0057, that is what spares a backup

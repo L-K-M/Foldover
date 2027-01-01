@@ -681,6 +681,20 @@ fn io<'a, 'b>(what: &'a str, path: &'b Path) -> impl Fn(std::io::Error) -> ToolE
 mod tests {
     use super::*;
 
+    /// Without macro scaffolding UniFFI still emits a valid, type-checking
+    /// module. Check both a synchronous and an async app entry point.
+    #[test]
+    fn swift_bindings_expose_the_foldover_api() {
+        let swift = swift_sources_dir(&workspace_root()).join("FoldoverCore.swift");
+        let source = fs::read_to_string(swift).unwrap();
+        for function in ["coreVersion", "agentStatus"] {
+            assert!(
+                source.contains(&format!("public func {function}(")),
+                "missing {function} in the Swift bindings"
+            );
+        }
+    }
+
     /// Installing over outdated bindings leaves exactly the fresh
     /// generation behind: changed files replaced, files no longer
     /// generated (a renamed output) or in the wrong directory removed.
