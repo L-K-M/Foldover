@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, **Undo last sync** stays in the pair menu after a preview or
+  an app restart and after an earlier undo, and reports when there is
+  nothing to undo instead of disappearing.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

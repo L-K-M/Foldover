@@ -4,9 +4,9 @@ use adw::{
     prelude::*,
 };
 use foldover_client::{
-    self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    self as agent, Automation, PairConfig, PairDraft, PairId, PairSide, PairState, ReviewToken,
+    Schedule, Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode,
+    SyncPreview, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -391,9 +391,7 @@ impl Window {
         add(button("Browse archive", self, move |ui| {
             history::archive(ui, &config)
         }));
-        if draft.unrecorded().is_none()
-            && matches!(status, SyncStatus::Finished { result } if result.copied > 0 || result.archived > 0)
-        {
+        if can_undo(draft) {
             let name = draft.name().to_owned();
             let undo = button("Undo last sync", self, move |ui| {
                 let message = format!(
@@ -656,4 +654,30 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+fn can_undo(draft: &PairDraft) -> bool {
+    draft.unrecorded().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_undo;
+    use foldover_client::{FolderRecords, PairDraft, PairOptions, PairRoot, Side, SyncMode};
+
+    fn draft(mode: SyncMode, records: FolderRecords) -> PairDraft {
+        let left = PairRoot::from_bytes(b"/a".to_vec()).unwrap();
+        let right = PairRoot::from_bytes(b"/b".to_vec()).unwrap();
+        PairDraft::new("Pair".into(), left, right, mode)
+            .unwrap()
+            .with_options(PairOptions::default().with_records(records))
+    }
+
+    #[test]
+    fn recorded_pairs_can_always_try_to_undo() {
+        let backup = SyncMode::Backup { source: Side::Left };
+        assert!(can_undo(&draft(SyncMode::Sync, FolderRecords::Both)));
+        assert!(can_undo(&draft(backup, FolderRecords::Both)));
+        assert!(!can_undo(&draft(backup, FolderRecords::SourceOnly)));
+    }
 }
