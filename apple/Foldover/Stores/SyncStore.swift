@@ -177,8 +177,8 @@ struct WorkProgress: Equatable, Sendable {
     var applied: UInt64 = 0
     var bytes: UInt64 = 0
     var copied: UInt64 = 0
-    /// Copy throughput so far, in bytes per second; 0 before the first
-    /// copy lands.
+    /// Average bytes copied per second. The agent sends zero during
+    /// the first two seconds and until a copy finishes.
     var rate: UInt64 = 0
     /// The Mac whose sync of a folder this job waits for, e.g. "Studio".
     var waitingFor: String?

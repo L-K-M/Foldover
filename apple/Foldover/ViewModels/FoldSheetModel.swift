@@ -427,7 +427,7 @@ struct FoldReadout: Equatable {
         if byBytes {
             let copied = PairSyncViewModel.byteText(progress.copied)
             var line = String(localized: "\(copied) of \(PairSyncViewModel.byteText(progress.bytes))")
-            // The agent reports no rate until the first copy lands.
+            // A copy can finish before the agent has a speed estimate.
             if progress.rate > 0 { line += " · " + PairSyncViewModel.throughputText(progress.rate) }
             details.append(line)
             if let seconds = PairSyncViewModel.secondsLeft(progress) {

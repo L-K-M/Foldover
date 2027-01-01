@@ -29,10 +29,11 @@ sync plan stay visible without opening help.
   sync does, then its status: progress while it works, what the last sync
   did, and Undo Sync or Review Conflicts when they apply. While a job
   compares the folders, it counts the items it has checked, since it
-  cannot know the total before it has found them all; once a sync knows
-  its plan, it shows the share done, the data copied, the speed and the
-  time left. Below, the table
-  of planned changes. Once a preview lists changes, choose All, Copies,
+  cannot know the total before it has found them all. Once a sync knows
+  its plan, it shows the share done and the data copied. After at least
+  two seconds and one completed file copy, Foldover shows the average
+  speed and estimates how long the remaining data will take to copy.
+  Once a preview lists changes, choose All, Copies,
   Updates, Archives, Conflicts or Moves from the Show pop-up above the
   table (View › Show has the same choices), or type in the toolbar's
   search field to show only changes whose path contains your text.

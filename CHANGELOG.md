@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- During a sync, Foldover shows progress right away and waits two seconds
+  before estimating copy speed and time left. The estimate now uses
+  fractions of a second to avoid jumps at each whole second.
 - If Foldover renames a file but cannot copy its metadata, the next sync
   can retry the metadata change without reporting a false conflict.
 

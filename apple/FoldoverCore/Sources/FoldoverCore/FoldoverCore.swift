@@ -2891,8 +2891,8 @@ public struct SyncWorkProgress: Equatable, Hashable {
     public var bytes: UInt64
     public var copied: UInt64
     /**
-     * Copy throughput so far, in bytes per second; 0 before the first
-     * copy lands.
+     * Average bytes copied per second since the plan was ready. Zero
+     * for the first two seconds and until a copy finishes.
      */
     public var rate: UInt64
     /**
@@ -2904,8 +2904,8 @@ public struct SyncWorkProgress: Equatable, Hashable {
     // declare one manually.
     public init(listed: UInt64, checked: UInt64, changes: UInt64, applied: UInt64, bytes: UInt64, copied: UInt64, 
         /**
-         * Copy throughput so far, in bytes per second; 0 before the first
-         * copy lands.
+         * Average bytes copied per second since the plan was ready. Zero
+         * for the first two seconds and until a copy finishes.
          */rate: UInt64, 
         /**
          * The Mac whose sync of a folder this job waits for.

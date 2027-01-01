@@ -154,15 +154,21 @@ struct FoldSheetModelTests {
         let one = FoldReadout(progress: WorkProgress(listed: 3, checked: 1), cancelling: false)
         #expect(one.caption == "item checked")
 
-        let copying = FoldReadout(progress: WorkProgress(listed: 2_400, checked: 2_400, changes: 4, applied: 1,
-                                                         bytes: 4_000_000, copied: 1_000_000, rate: 2_500_000),
-                                  cancelling: false)
+        var progress = WorkProgress(listed: 2_400, checked: 2_400, changes: 4, applied: 1,
+                                    bytes: 4_000_000, copied: 1_000_000)
+        let bytes = "\(PairSyncViewModel.byteText(1_000_000)) of \(PairSyncViewModel.byteText(4_000_000))"
+        let early = FoldReadout(progress: progress, cancelling: false)
+        #expect(early.fraction == 0.25)
+        #expect(early.details == ["1 of 4 changes", bytes])
+        #expect(!PairSyncViewModel.applying(progress).contains("/s"))
+
+        progress.rate = 2_500_000
+        let copying = FoldReadout(progress: progress, cancelling: false)
         #expect(copying.stage == .syncing)
         #expect(copying.title == "Syncing")
         #expect(copying.figure == 0.25.formatted(.percent.precision(.fractionLength(0))))
         #expect(copying.caption == "copied")
         #expect(copying.fraction == 0.25)
-        let bytes = "\(PairSyncViewModel.byteText(1_000_000)) of \(PairSyncViewModel.byteText(4_000_000))"
         // 3 MB left at 2.5 MB/s takes 1.2 s, rounded up.
         #expect(copying.details == ["1 of 4 changes", bytes + " · 2.5 MB/s", "about 2 s left"])
         #expect(copying.spoken.hasPrefix("Syncing, \(copying.figure ?? "") copied, 1 of 4 changes, "))

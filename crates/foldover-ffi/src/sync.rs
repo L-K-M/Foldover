@@ -148,8 +148,8 @@ pub struct SyncWorkProgress {
     pub applied: u64,
     pub bytes: u64,
     pub copied: u64,
-    /// Copy throughput so far, in bytes per second; 0 before the first
-    /// copy lands.
+    /// Average bytes copied per second since the plan was ready. Zero
+    /// for the first two seconds and until a copy finishes.
     pub rate: u64,
     /// The Mac whose sync of a folder this job waits for.
     pub waiting_for: Option<String>,

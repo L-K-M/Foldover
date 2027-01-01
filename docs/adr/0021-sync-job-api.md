@@ -42,7 +42,11 @@ Idle ─start─▶ Working ─▶ Previewed | NeedsApproval | Finished | Failed
   is known; once the plan is ready, `changes` and `bytes` give its size
   and `applied` and `copied` how much is done. Counters are atomics the
   run updates and status requests read, so polling never waits on the
-  run. Copies count their bytes when each file finishes.
+  run. Copies count their bytes when each file finishes. The agent
+  divides those bytes by the elapsed time since the plan was ready,
+  including fractions of a second. It reports zero for `rate` during the
+  first two seconds to limit the effect of short bursts on the initial
+  estimate. Each job has its own clock.
 - Jobs bypass the configuration queue. They lock the engine only to read
   inputs and commit progress, so other requests stay responsive.
 - A status carries at most 100 items or failures, plus counts for all of
@@ -91,5 +95,6 @@ Sync All.
 - Polling, not events. A subscription stream can replace it without
   changing job semantics.
 - Progress is coarse within a file: a single large copy shows no movement
-  until it finishes. Throughput and ETA are left to clients.
+  until it finishes. Clients estimate time left from the remaining
+  bytes and the agent's rate once it is positive.
 - Unattended runs (watchers, schedules) will use the same jobs.
