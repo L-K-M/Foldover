@@ -24,8 +24,7 @@ jobs:
         run: python3 -m unittest discover -s spikes/s4-metadata -v
 
   measure:
-    # GitHub has few Mac machines. Only releases and runs started by hand use
-    # them: gh workflow run spike-s4.yml --ref <branch>
+    # Run manually with `gh workflow run spike-s4.yml --ref <branch>`.
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 25

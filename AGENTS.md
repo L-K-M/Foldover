@@ -165,11 +165,13 @@ section; a release with nothing under Unreleased is refused.
 
 ## Mac checks on GitHub
 
-GitHub has few Mac machines, so its Mac jobs run only for releases and when
-started by hand: `gh workflow run ci.yml --ref <branch>`. On pull requests
-they are skipped. After changing code that only a Mac can build, run the build
-and the tests on a Mac before merging, or start the job by hand and wait for
-it.
+Pull requests and branch pushes skip GitHub's Mac jobs. Before merging a
+Mac-specific change, run the build and tests locally on a Mac or start
+`gh workflow run ci.yml --ref <branch>` and wait for it to pass. Release
+tags require the full CI suite, including the Mac job.
+
+The device matrix still runs nightly and on demand. Start the UI tour
+and the Mac spike jobs manually with their respective workflows.
 
 <!-- shared-rules:start -->
 

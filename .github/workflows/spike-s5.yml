@@ -20,8 +20,7 @@ jobs:
   # Sweetbriar's list benchmark does. run.sh fails only when the
   # harness itself breaks; a measured miss is data for the ADR.
   bench:
-    # GitHub has few Mac machines. Only releases and runs started by hand use
-    # them: gh workflow run spike-s5.yml --ref <branch>
+    # Run manually with `gh workflow run spike-s5.yml --ref <branch>`.
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 45

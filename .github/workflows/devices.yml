@@ -19,9 +19,6 @@ jobs:
   # simulation between an APFS folder and one on disk images of
   # case-sensitive APFS, HFS+, exFAT and FAT32.
   devices:
-    # GitHub has few Mac machines. Only releases and runs started by hand use
-    # them: gh workflow run devices.yml --ref <branch>
-    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 120
     env:
