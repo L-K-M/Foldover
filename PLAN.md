@@ -10,7 +10,7 @@ and other Macs, and shows exactly what it will do before it does it. No cloud,
 no account, no subscription.**
 
 A portable Rust engine does the work. Each platform gets a native UI: SwiftUI
-and AppKit now, GTK4/libadwaita on Linux later.
+and AppKit on macOS, GTK4/libadwaita on Linux.
 
 | Decision | Choice | Why |
 |---|---|---|
@@ -194,7 +194,7 @@ menu, which are unreliable on recent macOS, so status never depends on them.
 ### 3.9 Not in 1.0
 
 - Cloud services (Dropbox, Proton Drive, Filen).
-- The Linux UI, and Windows. The layering leaves room for Windows drivers.
+- Windows and Linux release qualification. The layering leaves room for Windows drivers.
 - More than two parties per folder without a hub; WAN peers.
 - An in-app SMB client.
 - Delta transfer of modified files.
@@ -220,7 +220,7 @@ sinks, event streams and peer requests, use traits defined by the lower layer
 and implemented by the upper one.
 
 ```
- Foldover.app (Swift)             foldover CLI       Linux app (GTK4, later)
+ Foldover.app (Swift)             foldover CLI       Linux app (GTK4)
  ┌───────────────────────────┐  ┌──────────────┐   ┌────────────────────────┐
  │ Views (SwiftUI, AppKit)   │  │ commands     │   │ widgets (gtk4-rs)      │
  │ View models (@Observable) │  │              │   │ view models            │
@@ -347,6 +347,7 @@ scope is in [ADR 0011](docs/adr/0011-pair-configuration-api.md).
 | `foldover-client` | client | Typed async client: requests, subscriptions, reconnect | ipc |
 | `foldover-ffi` | client | UniFFI export of the client for Swift (macOS only) | client |
 | `foldover` (CLI) | client | `pairs`, `preview`, `sync`, `conflicts`, `status`; exit codes separate conflicts from errors | client |
+| `foldover-gtk` | client | GTK desktop, pair setup, preview, sync, history and archive. Uses the host service for user agent startup only | client, host |
 | `foldover-sim` | test only | In-memory quirk endpoint, deterministic executor, fault injection | endpoint |
 
 ### 4.5 Swift app
@@ -639,11 +640,11 @@ and the peer endpoint remain P5 work.
 - **CI from the first commit:** everything below the socket compiles and
   passes tests on Linux.
 - **Platform code** lives only inside driver crates (`#[cfg(target_os)]`).
-- **The Linux app** comes later. It links `foldover-client` directly (no FFI)
-  and ships as:
-  - `.deb`: cargo-deb with a systemd user unit;
-  - Flatpak: GNOME runtime; Background, Documents and Secret portals; shares
-    through GVfs.
+- **The [Linux desktop preview](linux/README.md)** links `foldover-client`
+  directly. GTK owns the main thread and Tokio runs agent calls.
+  `foldover-host` exposes the Linux driver for starting the user service.
+  The Debian package uses `dpkg-deb` and `dpkg-shlibdeps` with an opt-in
+  systemd user unit. Flatpak and portal integration remain future work.
 
 ## 5. Quality
 
@@ -710,7 +711,7 @@ Foldover/
 ├── Cargo.toml  Cargo.lock  rust-toolchain.toml  deny.toml
 ├── crates/            # §4.4
 ├── apple/             # Xcode project: app, agent embedding, extensions, FoldoverCore package
-├── linux/             # later: GTK app, Flatpak manifest
+├── linux/             # GTK app, Debian package and systemd user unit
 ├── packaging/         # entitlements, LaunchAgent plist, deb/systemd
 ├── scripts/           # build.sh (multi-target orchestrator), release.sh (lkm-release stub)
 ├── docs/              # research, ADRs
@@ -757,7 +758,7 @@ Rough sizes assume one developer with AI agents; the spikes recalibrate them.
 
 After 1.0, in order of expected value:
 - **1.1** speed: delta transfer, and an in-app SMB client if S2 favors it.
-- **1.2** Linux app.
+- **1.2** Linux release qualification and Flatpak.
 - **1.3** cloud endpoints (Dropbox, Proton Drive, Filen) behind the same
   trait.
 - **1.4** mesh sync and WAN peers (version vectors, iroh relay).

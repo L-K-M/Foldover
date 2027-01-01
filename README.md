@@ -7,12 +7,14 @@
 
 [![CI](https://github.com/L-K-M/Foldover/actions/workflows/ci.yml/badge.svg)](https://github.com/L-K-M/Foldover/actions/workflows/ci.yml)
 
-Sync folders between your Mac's disks, NAS shares, SFTP servers and other
-Macs, and see exactly what will happen before it happens. No cloud, no
+Sync folders between local disks, mounted shares and SFTP servers on macOS
+and Linux. On macOS you can also sync directly with another Mac.
+Preview what will change before it happens. No cloud, no
 account, no subscription.
 
 Free and open-source under the Unlicense. No sponsorships or paid features.
 The macOS app requires macOS 27 and Apple silicon.
+The [Linux desktop preview](linux/README.md) uses GTK 4.10+ and libadwaita 1.5+.
 
 > [!NOTE]
 > **Status: beta in preparation.** Folders on this Mac, SFTP servers and other
@@ -33,7 +35,8 @@ the screenshot follows your light or dark appearance.
 
 ## Guides
 
-- [Using the app](docs/guide/using-the-app.md): the window, menus,
+- [Linux desktop](linux/README.md) covers installation, first sync and Linux limitations.
+- [Using the Mac app](docs/guide/using-the-app.md): the window, menus,
   keyboard shortcuts, Undo and the archive.
 - [What each folder kind can do](docs/guide/capabilities.md): local
   folders, mounted shares and SFTP folders side by side.
@@ -51,10 +54,15 @@ the screenshot follows your light or dark appearance.
   conflicts wait for you instead of being silently resolved.
 - **Mac to Mac, built in.** Other Macs appear on the network; pair with a
   code, and sync encrypted over the LAN.
-- **Native and fast.** A SwiftUI app over a portable Rust engine that keeps
-  syncing with the window closed. A Linux app follows.
+- **Native and fast.** SwiftUI on macOS and GTK on Linux share a Rust
+  agent that keeps syncing with the window closed.
 
 ## Install
+
+**Linux** users can [build and install the desktop app](linux/README.md#build-from-source).
+The Linux CI job also produces a Debian package for amd64.
+
+**macOS**
 
 Download the latest `Foldover-X.Y.Z.zip` from
 [Releases](https://github.com/L-K-M/Foldover/releases) (macOS 27, Apple
@@ -67,8 +75,8 @@ once, then open it.
 ```
 scripts/build.sh            # everything this host can build, staged in dist/
 scripts/build.sh core       # Rust agent and CLI (macOS or Linux)
-scripts/build.sh app        # macOS app (macOS 27+, Xcode 27+, XcodeGen)
-scripts/build.sh --install  # also install the app into /Applications
+scripts/build.sh app        # native app for this host (macOS or Linux)
+scripts/build.sh --install  # install into /Applications or via apt on Debian
 scripts/build.sh app --install --no-open  # install without opening GUI windows
 cargo xtask ci              # the Linux CI gate
 ```
@@ -77,7 +85,7 @@ Toolchain details and every other command: [`AGENTS.md`](AGENTS.md).
 
 ## Background agent
 
-The app embeds the Rust agent and CLI. Choose **Turn On** to start the
+On macOS, the app embeds the Rust agent and CLI. Choose **Turn On** to start the
 background agent; if macOS requests approval, open Login Items and allow
 Foldover, then refresh.
 The agent configures and syncs pairs, and keeps syncing with the window closed.

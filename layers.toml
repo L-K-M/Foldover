@@ -48,9 +48,10 @@ foldover_ipc = { layer = "transport", deps = ["foldover_net"] }
 foldoverd = { layer = "binary", deps = ["foldover_service", "foldover_ipc"] }
 
 # Clients of the agent: the shared client library, the Swift export
-# and the CLI.
+# and the CLI. GTK also uses the host service to start the user agent.
 foldover_client = { layer = "client", deps = ["foldover_ipc"] }
 foldover_ffi    = { layer = "client", deps = ["foldover_client"] }
+foldover_gtk    = { layer = "client", deps = ["foldover_client", "foldover_host"] }
 foldover_cli    = { layer = "client", deps = ["foldover_client"] }
 
 # Outside the graph.

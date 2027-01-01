@@ -1,6 +1,6 @@
 //! `foldover-client` — client layer. The typed async client for the
 //! agent's local API: requests, subscriptions and reconnect, shared by
-//! the CLI, the FFI crate and later the Linux app. Depends on
+//! the CLI, the FFI crate and the Linux app. Depends on
 //! foldover-ipc. See PLAN.md §4.4.
 
 pub use foldover_ipc::{Error, SocketLocation};

@@ -5,8 +5,8 @@
 # .github/workflows/ci.yml.
 #
 #   core - the Rust binaries foldoverd and foldover (needs cargo)
-#   app  - the macOS Foldover.app from apple/ (needs macOS, cargo,
-#          Xcode and XcodeGen)
+#   app  - native desktop app (Xcode and XcodeGen on macOS, GTK 4.10
+#          and libadwaita 1.5 development packages on Linux)
 #
 # Usage:
 #   scripts/build.sh                # every target this host can build
@@ -19,7 +19,11 @@
 #   scripts/build.sh --install      # also install what this run built
 #   scripts/build.sh --no-open      # do not open Finder or relaunch the app
 #
-# --install replaces /Applications/Foldover.app with the app this run
+# On Linux, app stages foldover-gtk, the agent, CLI and notices.
+# --install builds and installs a local Debian package using dpkg-dev
+# and apt. It leaves starting the user service up to you.
+#
+# On macOS, --install replaces /Applications/Foldover.app with the app this run
 # built. A running Foldover is quit first and reopened afterwards. Both
 # it and a running background agent pin the installed code at launch and
 # refuse the changed bundle until they restart (ADR 0006). Foldover
@@ -29,14 +33,13 @@
 # succeeds; the summary says when Foldover needs opening to restart the
 # agent.
 # FOLDOVER_APPLICATIONS_DIR installs elsewhere, e.g. ~/Applications.
-# core installs nothing: the app embeds its own agent and CLI, and Linux
-# has no installer yet.
+# core alone installs nothing.
 #
 # Every produced artifact is copied into dist/ at the repo root (one
 # folder with the final outputs), and on macOS dist/ is opened in the
 # Finder when anything landed there, unless --no-open is set.
 #
-# App builds target macOS 27 on Apple silicon and sign ad hoc
+# Apple builds target macOS 27 on Apple silicon and sign ad hoc
 # (CODE_SIGN_IDENTITY=-). Downloaded builds need the quarantine-removal
 # command in README.md; Developer ID and notarization are not used.
 #
@@ -134,7 +137,7 @@ was_named() {
 # Skip a target: a soft skip on a default run, a hard error when named.
 skip_or_fail() {
   local target="$1" reason="$2"
-  if was_named "$target"; then
+  if was_named "$target" || { $INSTALL && [[ "$target" == app && "$HOST" == linux ]]; }; then
     echo "!! $target: cannot build on this host - $reason" >&2
     record "$target: FAILED ($reason)"
     return 1
@@ -183,7 +186,7 @@ build_core() {
 
   local bin
   for bin in foldoverd foldover; do
-    local src="target/$profile_dir/$bin"
+    local src="${CARGO_TARGET_DIR:-target}/$profile_dir/$bin"
     if [[ ! -f "$src" ]]; then
       echo "!! core: expected binary $src missing after build" >&2
       record "core: FAILED (artifact $bin not found)"
@@ -199,7 +202,51 @@ build_core() {
 }
 
 # ---------------------------------------------------------------------------
+build_linux_app() {
+  echo "==> app (Linux)"
+  local -a args=(--locked -p foldover-gtk -p foldoverd -p foldover-cli --features foldover-gtk/desktop)
+  [[ "$PROFILE" == release ]] && args+=(--release)
+  if $CHECK; then
+    echo "-- would run: cargo build ${args[*]}"
+    echo "-- would stage: dist/foldover-gtk, dist/foldoverd, dist/foldover and license notices"
+    $INSTALL && echo "-- would install: local Debian package with apt"
+    record "app: checked (would build $PROFILE)"
+    return 0
+  fi
+  if ! have cargo || ! have python3 || ! have pkg-config || ! pkg-config --exists 'gtk4 >= 4.10' 'libadwaita-1 >= 1.5'; then
+    skip_or_fail app "needs cargo, python3, pkg-config, GTK 4.10+ and libadwaita 1.5+ development files"
+    return
+  fi
+  if $CLEAN; then
+    cargo clean -p foldover-gtk -p foldoverd -p foldover-cli || return 1
+  fi
+  cargo build "${args[@]}" || { record "app: FAILED (cargo)"; return 1; }
+  local bin
+  for bin in foldover-gtk foldoverd foldover; do
+    stage "${CARGO_TARGET_DIR:-target}/$PROFILE/$bin" "$bin" || return 1
+  done
+  python3 scripts/rust-notices.py -p foldover-gtk -p foldoverd -p foldover-cli \
+    --features foldover-gtk/desktop --target host --title Foldover \
+    --overrides licenses/rust-overrides.json --own-license Unlicense \
+    --out "$DIST/Third-Party-Notices.txt" --rust-std "$DIST/Rust-Licenses.html" \
+    || { record "app: FAILED (licenses)"; return 1; }
+  BUILT+=(app)
+  record "app: built ($PROFILE) -> dist/foldover-gtk"
+}
+
+install_linux_app() {
+  local -a elevate=()
+  if [[ $EUID != 0 ]]; then elevate=(sudo); fi
+  if ! bash linux/package.sh "$VERSION" ||
+     ! "${elevate[@]}" apt-get install --reinstall "$DIST/foldover_${VERSION}_$(dpkg --print-architecture).deb"; then
+    record "install app: FAILED (Debian package)"
+    return 1
+  fi
+  record "install app: ok (/usr/bin/foldover-gtk)"
+}
+
 build_app() {
+  if [[ "$HOST" == linux ]]; then build_linux_app; return; fi
   echo "==> app (macOS)"
 
   local config="Release"
@@ -297,6 +344,7 @@ wait_for_exit() {
 # to the destination first, so the swap is two renames on one volume and
 # a failed copy leaves the installed app untouched.
 install_app() {
+  if [[ "$HOST" == linux ]]; then install_linux_app; return; fi
   local dest="$APPLICATIONS_DIR/Foldover.app"
   local incoming="$APPLICATIONS_DIR/.Foldover.app.incoming"
   local outgoing="$APPLICATIONS_DIR/.Foldover.app.outgoing"
@@ -401,7 +449,7 @@ PY
 
 install_core() {
   local reason="Foldover.app embeds its own agent and CLI"
-  [[ "$HOST" == "macos" ]] || reason="no $HOST installer yet; run dist/foldoverd and dist/foldover"
+  [[ "$HOST" == "macos" ]] || reason="use app --install on Debian or run dist/foldoverd and dist/foldover"
   echo ".. install core: skipped - $reason"
   record "install core: skipped ($reason)"
 }

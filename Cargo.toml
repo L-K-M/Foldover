@@ -20,6 +20,7 @@ members = [
     "crates/foldover-cli",
     "crates/foldover-sim",
     "crates/foldover-bindgen",
+    "linux",
     "xtask",
 ]
 

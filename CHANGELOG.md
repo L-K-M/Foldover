@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The Linux desktop preview lets you set up local, mounted and SFTP folder
+  pairs, review changes, resolve conflicts, sync, undo and restore archived
+  files. The Debian package includes the CLI and an optional systemd user
+  service for background syncs.
+
+### Fixed
+
+- On Linux, the **When files change** schedule no longer starts repeated
+  syncs just because Foldover reads a folder.
+
 ## [0.3.1] - 2027-01-01
 
 ### Changed

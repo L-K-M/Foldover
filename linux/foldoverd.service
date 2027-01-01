@@ -1,0 +1,15 @@
+[Unit]
+Description=Foldover background sync agent
+Documentation=https://github.com/L-K-M/Foldover
+
+[Service]
+ExecStart=/usr/bin/foldoverd
+# The agent owns its runtime directory, socket and lock. In particular,
+# a failed start must never remove another instance's live socket.
+UMask=0077
+Restart=on-failure
+RestartSec=30s
+LimitNOFILE=8192
+
+[Install]
+WantedBy=default.target
