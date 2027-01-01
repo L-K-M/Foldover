@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    resolve_conflicts(&ui, &dir);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,69 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// Two choices in one review must show on their rows, hold back a sync of
+/// the outdated plan and take effect after a single new preview.
+fn resolve_conflicts(ui: &Rc<Window>, dir: &str) {
+    for name in ["file-1", "file-2"] {
+        std::fs::write(format!("{dir}/A/{name}"), format!("{name} from A")).unwrap();
+        std::fs::write(format!("{dir}/B/{name}"), format!("{name}, edited in B")).unwrap();
+    }
+    let counts = || {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => Some(preview.counts),
+            _ => None,
+        })
+    };
+    click(&ui.detail, "Preview");
+    assert_eq!(wait(counts).conflicts, 2);
+    for (name, choice, outcome) in [
+        ("file-1", "Keep A", "You chose folder A’s version"),
+        ("file-2", "Keep B", "You chose folder B’s version"),
+    ] {
+        let row = wait(|| {
+            find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+                r.title() == name && r.is_mapped()
+            })
+        });
+        click(&row, "Resolve");
+        let dialog = wait(|| ui.win.visible_dialog());
+        click(&dialog, choice);
+        wait(|| (row.subtitle().as_deref() == Some(outcome)).then_some(()));
+        wait(|| (!ui.busy.get()).then_some(()));
+        assert!(
+            find(row.as_ref(), &|b: &gtk::Button| b.is_visible()).is_none(),
+            "A decided change offers no second choice"
+        );
+    }
+    assert!(
+        find(ui.detail.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Sync now")
+        })
+        .is_none(),
+        "The reviewed plan no longer matches the choices"
+    );
+    click(&ui.detail, "Update preview");
+    let plan = wait(|| counts().filter(|c| c.conflicts == 0));
+    assert_eq!(plan.copies, 2);
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!((result.copied, result.conflicts), (2, 0));
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    for folder in ["A", "B"] {
+        let read = |name: &str| std::fs::read_to_string(format!("{dir}/{folder}/{name}")).unwrap();
+        assert_eq!(read("file-1"), "file-1 from A");
+        assert_eq!(read("file-2"), "file-2, edited in B");
+    }
 }
 
 #[test]

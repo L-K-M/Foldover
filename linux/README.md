@@ -71,6 +71,8 @@ This project does not yet host a Linux update repository.
 3. Save the pair and choose **Preview**. Check the directions, counts and
    any conflicts. Use the row menu to skip a file once, or **Resolve** to choose a
    version. **Keep both** saves a copy of B immediately after confirmation.
+   Your choices show on their rows. Make as many as you like, then choose
+   **Update preview** to see the resulting plan.
 4. Choose **Sync now** and confirm. If the plan changes, Foldover asks for
    another review. Check the result and the history button for failures.
    The pair menu offers **Undo last sync** after a sync that copied or
