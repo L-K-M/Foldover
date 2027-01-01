@@ -30,7 +30,7 @@ pub(super) fn show(ui: &Rc<Window>) {
     let dialog = adw::Dialog::builder()
         .title("Devices")
         .content_width(500)
-        .content_height(580)
+        .content_height(340)
         .build();
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
@@ -58,6 +58,7 @@ pub(super) fn show(ui: &Rc<Window>) {
                 clear(&body);
                 match &result {
                     Ok((status, shares)) => {
+                        dialog.set_content_height(if status.device.is_some() { 580 } else { 340 });
                         if status.pending.is_empty() {
                             confirmed = None;
                         }

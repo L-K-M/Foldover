@@ -132,7 +132,7 @@ impl Window {
             preview.set_hexpand(true);
             if !matches!(&state.status,
                 SyncStatus::Previewed { preview } | SyncStatus::NeedsApproval { preview }
-                    if has_changes(preview) && Review::new(&pair.config, preview).is_some()
+                    if Review::new(&pair.config, preview).is_some()
             ) {
                 preview.add_css_class("suggested-action");
             }
@@ -200,14 +200,13 @@ impl Window {
                         ));
                     }
                     let summary = summary(preview);
-                    if preview.items.is_empty()
-                        && preview.failure_count == 0
-                        && !has_changes(preview)
-                    {
+                    let unchanged = preview.counts == agent::SyncCounts::default()
+                        && preview.failure_count == 0;
+                    if unchanged {
                         let done = adw::StatusPage::builder()
                             .icon_name("emblem-ok-symbolic")
                             .title("No changes")
-                            .description("Both folders are up to date.")
+                            .description("Sync now records the current state of both folders.")
                             .build();
                         done.add_css_class("compact");
                         body.append(&done);
@@ -218,7 +217,7 @@ impl Window {
                         body.append(&total);
                     }
                     let counts = preview.counts;
-                    if state.safe_mode.is_none() && has_changes(preview) {
+                    if state.safe_mode.is_none() {
                         let mut message = format!("{}\n\n{summary}", draft.name());
                         if review.left > 0 || review.right > 0 {
                             message.push_str(&format!(
@@ -226,7 +225,9 @@ impl Window {
                                 review.left, review.right
                             ));
                         }
-                        if draft.unrecorded().is_some() {
+                        if unchanged {
+                            message.push_str("\n\nFoldover will record the current state of both folders. No files need to be copied or removed.");
+                        } else if draft.unrecorded().is_some() {
                             message.push_str("\n\nReplaced backup files cannot be recovered.");
                         } else {
                             message.push_str("\n\nReplaced and removed files go to the archive.");
@@ -240,7 +241,11 @@ impl Window {
                             ui.perform(async move {
                                 if confirm(
                                     &win,
-                                    "Sync these changes?",
+                                    if unchanged {
+                                        "Record this sync?"
+                                    } else {
+                                        "Sync these changes?"
+                                    },
                                     &message,
                                     "Sync now",
                                     Suggested,
@@ -614,11 +619,6 @@ fn describe(item: &SyncItem) -> String {
         }
         .into(),
     }
-}
-
-fn has_changes(plan: &SyncPreview) -> bool {
-    let c = plan.counts;
-    c.copies > 0 || c.archives > 0 || c.moves > 0 || c.updates > 0
 }
 
 fn summary(plan: &SyncPreview) -> String {
