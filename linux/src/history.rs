@@ -34,7 +34,13 @@ pub(super) fn show(ui: &Window, id: PairId) {
         clear(&body);
         let history = match result {
             Err(e) => return body.append(&label(&e)),
-            Ok(history) if history.runs.is_empty() => return body.append(&label("No syncs yet.")),
+            Ok(history) if history.runs.is_empty() => {
+                body.append(&label("No syncs yet."));
+                body.append(&label(
+                    "A sync appears here after a sync that changed or removed files.",
+                ));
+                return;
+            }
             Ok(history) => history,
         };
         let rows = list();
@@ -117,7 +123,11 @@ impl Archive {
                 let archive = match result {
                     Err(e) => return body.append(&label(&e)),
                     Ok(archive) if archive.runs.is_empty() => {
-                        return body.append(&label("No archived files in this folder."));
+                        body.append(&label("No archived files in this folder."));
+                        body.append(&label(
+                            "Removed or replaced files are kept here for recovery.",
+                        ));
+                        return;
                     }
                     Ok(archive) => archive,
                 };
