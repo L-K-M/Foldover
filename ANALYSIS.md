@@ -1,7 +1,7 @@
 # Foldover improvement backlog
 
-Foldover previews and syncs folder pairs through one Rust agent and a native
-Mac app. Archives provide endpoint-local, short-term recovery.
+Foldover previews and syncs folder pairs through one Rust agent and native
+Mac and Linux apps. Archives provide endpoint-local, short-term recovery.
 
 Consolidated 4 November 2026 from the prior Sol/Fusion/Mimo/Muse/Step reviews
 and the local Sol review of `origin/main` at `d081589`. Historical identifiers,
@@ -519,18 +519,69 @@ under the existing permission flow.
 Acceptance: An interrupted rerun produces exactly one alert; none
 when the app already foregrounds the pair.
 
-### F-06: Linux service packaging
+### F-06: Verify the Linux service on clean installations
 
-missing features — nice-to-have
+The earlier headless check covered pair creation through preview, approval
+and sync. The remaining question is the installed service lifecycle.
 
-What this is: The engine and CLI already run headless on Linux
-(verified end-to-end: pair add → preview → approve → sync).
+Both `linux/package.sh` and `linux/package-rpm.sh` install
+`linux/foldoverd.service`. CI verifies the unit file and the GTK smoke
+test starts its own agent. On clean Debian and Fedora sessions, check
+that installation leaves automatic startup optional. Choose Start agent,
+verify `systemctl --user status foldoverd` and `foldover status` agree
+over the default socket, then test login with the service enabled and
+disabled.
 
-Suggested fix: A `packaging/systemd` user unit for `foldoverd`; GTK4 app
-remains the planned larger piece.
+### Linux recovery and interaction checks
 
-Acceptance: `systemctl --user status foldoverd` runs on a clean
-Linux host; `foldover status` answers over the default socket.
+Source review of the GTK client at `eba03750`. Use synthetic pairs and the
+isolated session in `linux/smoke.sh`. The following scenarios need runtime
+qualification.
+
+#### Reconcile an uncertain Save before resubmitting
+
+In `linux/src/editor.rs`, a failed `save_pair` re-enables Save. The timeout
+message recommends Refresh, but `Window::action` ignores Refresh while the
+editor is open. The create RPC sends a draft and the database assigns a
+fresh UUID per insert. A lost reply leaves the user unsure whether a new
+automatic schedule is already active.
+
+Drop the reply after commit and separately delay commit past the timeout.
+Keep the draft visible. Distinguish a failed preflight from an uncertain
+write and offer reconciliation inside the editor. For safe replay, evaluate
+a request ID persisted atomically with creation. Verify one logical save
+produces one pair and one schedule, including after reconnect. Do not
+identify a committed request by display name alone.
+
+#### Keep Cancel reachable during fast progress updates
+
+`Window::poll` can call `show_pair` every 350 ms with new progress.
+That clears the action strip, recreates Cancel and replaces the scroll view.
+Measure widget churn, focus and scroll position with changing counters
+and long paths. Press Cancel across a tick and repeat with the keyboard.
+If focus or input is lost, update counters and the bar in place within a
+job. Rebuild on a pair, revision or job transition. Verify one cancellation,
+a disabled control while stopping and an accurate final outcome.
+
+#### Show which archive a restored file came from
+
+`history::Archive::items` titles the last dialog “Archived files” and
+confirms a relative path. Carry the folder side, root and run date into
+the confirmation. When a collision creates a sibling, show the requested
+and actual names together and let the user copy the resulting location.
+Use the agent's returned path. Test the same relative filename on both
+sides, including a remote root and long names at 380 and 1000 px with
+large text. The destination must be identifiable before confirmation
+and the existing file must survive.
+
+#### Check device commands across a slow refresh
+
+In `devices::show`, the command channel holds one action during the status
+and shares fetch. `command` ignores a failed `try_send`. Delay that fetch,
+activate twice, expire a pending pairing and close during folder selection.
+Verify one visible outcome per accepted command, no action on a different
+device and no orphaned prompt. If clicks disappear, disable the relevant
+controls as soon as a command queues and revalidate the target on receipt.
 
 ### F-07: NAS pre-flight capability probing
 
