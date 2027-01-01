@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
+- On Linux, repeated connection failures with the same error keep keyboard
+  focus on the offline page.
 
 ## [0.3.1] - 2027-01-01
 
