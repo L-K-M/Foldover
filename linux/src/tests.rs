@@ -66,8 +66,30 @@ fn review_and_sync() {
             .as_ref()
             .map(|state| assert!(state.pairs.is_empty()))
     });
+    ui.win.set_default_size(380, 580);
+    wait(|| (1..=420).contains(&ui.win.width()).then_some(()));
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "new", None);
     let form = wait(|| ui.win.visible_dialog());
+    let mode = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Mode"));
+    for (index, direction) in [
+        (1, "Backup from A to B"),
+        (2, "Backup from B to A"),
+        (3, "Mirror A to B"),
+        (4, "Mirror B to A"),
+    ] {
+        mode.set_selected(index);
+        let selected = wait(|| {
+            find(mode.as_ref(), &|label: &gtk::Label| {
+                label.text() == direction && label.width() > 0
+            })
+        });
+        assert!(
+            !selected.layout().is_ellipsized(),
+            "hidden direction: {direction}"
+        );
+    }
+    mode.set_selected(0);
+    ui.win.set_default_size(1000, 700);
     for (field, value) in [
         ("Pair name", "Notes & drafts".to_owned()),
         ("Folder A", format!("{dir}/A")),

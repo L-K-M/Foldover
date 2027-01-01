@@ -45,7 +45,9 @@ pub(super) fn edit(ui: &Rc<Window>, editing: Option<PairConfig>) {
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
     dialog.set_child(Some(&view));
-    dialog.set_focus(Some(&fields.name));
+    if original.is_none() {
+        dialog.set_focus(Some(&fields.name));
+    }
 
     save.connect_clicked(glib::clone!(
         #[weak]
@@ -156,9 +158,15 @@ impl Fields {
             .build();
         let hint = |mode: &adw::ComboRow| {
             mode.set_subtitle(match MODES[mode.selected() as usize] {
-                SyncMode::Sync => "Apply changes in both directions.",
-                SyncMode::Backup { .. } => "Keep files found only in the destination.",
-                SyncMode::Mirror { .. } => "Archive files found only in the destination.",
+                SyncMode::Sync => "Sync both ways.",
+                SyncMode::Backup { source: Side::Left } => "Keep extra files in B.",
+                SyncMode::Backup {
+                    source: Side::Right,
+                } => "Keep extra files in A.",
+                SyncMode::Mirror { source: Side::Left } => "Archive extra files in B.",
+                SyncMode::Mirror {
+                    source: Side::Right,
+                } => "Archive extra files in A.",
             })
         };
         hint(&mode);
