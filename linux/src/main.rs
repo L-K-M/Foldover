@@ -109,6 +109,7 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    offline_reason: RefCell<Option<String>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -189,6 +190,7 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            offline_reason: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
@@ -334,10 +336,15 @@ impl Window {
             Ok(state) => state,
             Err(message) => {
                 self.snapshot.replace(None);
-                self.offline(&message);
+                // Replacing an unchanged page drops keyboard focus on each poll.
+                if self.offline_reason.borrow().as_ref() != Some(&message) {
+                    self.offline(&message);
+                    self.offline_reason.replace(Some(message));
+                }
                 return;
             }
         };
+        self.offline_reason.take();
         // Restore the split view after reconnecting. Libadwaita 1.5
         // rejects even the current child if it already has a parent.
         if self.split.parent().is_none() {

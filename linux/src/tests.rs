@@ -71,6 +71,25 @@ fn review_and_sync() {
             .as_ref()
             .map(|state| assert!(state.pairs.is_empty()))
     });
+    let reconnect = || runtime.block_on(load(None)).unwrap();
+    ui.display(Err("Connection lost".into()));
+    let offline = ui.win.content().unwrap();
+    let retry = find(&offline, &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Try again")
+    })
+    .unwrap();
+    assert!(retry.grab_focus());
+    ui.display(Err("Connection lost".into()));
+    assert_eq!(ui.win.content().as_ref(), Some(&offline));
+    assert_eq!(
+        GtkWindowExt::focus(&ui.win).as_ref(),
+        Some(retry.upcast_ref::<gtk::Widget>())
+    );
+    ui.display(Ok(reconnect()));
+    ui.display(Err("Connection lost".into()));
+    assert!(ui.snapshot.borrow().is_none());
+    assert_ne!(ui.win.content().as_ref(), Some(&offline));
+    ui.display(Ok(reconnect()));
     ui.win.set_default_size(380, 580);
     wait(|| (1..=420).contains(&ui.win.width()).then_some(()));
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "devices", None);
