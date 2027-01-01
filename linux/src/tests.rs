@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Instant;
 
+#[track_caller]
 fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
@@ -35,10 +36,11 @@ fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool
     None
 }
 
+#[track_caller]
 fn click(parent: &impl IsA<gtk::Widget>, name: &str) {
     let button = wait(|| {
         find(parent.as_ref(), &|b: &gtk::Button| {
-            b.label().as_deref() == Some(name) && b.is_sensitive()
+            b.label().as_deref() == Some(name) && b.is_sensitive() && b.is_mapped() && b.width() > 0
         })
     });
     button.emit_clicked();
@@ -55,6 +57,9 @@ fn review_and_sync() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     adw::init().unwrap();
+    gtk::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(false);
     let app = adw::Application::builder()
         .application_id("ch.lkmc.foldover.tests")
         .build();
@@ -122,6 +127,7 @@ fn review_and_sync() {
     schedule.set_selected(0);
     click(&form, "Save");
     wait(|| ui.selected.get());
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     click(&ui.detail, "Preview");
     let ready = || {
         ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {

@@ -293,7 +293,11 @@ impl Window {
                 return;
             }
         };
-        self.win.set_content(Some(&self.split));
+        // Restore the split view after reconnecting. Libadwaita 1.5
+        // rejects even the current child if it already has a parent.
+        if self.split.parent().is_none() {
+            self.win.set_content(Some(&self.split));
+        }
         let previous = self.snapshot.borrow();
         let changed = previous
             .as_ref()
