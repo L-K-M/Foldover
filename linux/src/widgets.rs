@@ -226,6 +226,7 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
         move |index: usize| {
             let request_generation = generation.advance();
             if let Some(page) = cache.borrow().get(&index) {
+                clear(&content);
                 content.append(&page.rows);
                 count.set_text(&format!("Page {}", index + 1));
                 back.set_sensitive(index > 0);

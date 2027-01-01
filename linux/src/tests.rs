@@ -225,17 +225,21 @@ fn review_and_sync() {
     let counted = calls.clone();
     let pane = pages(move |_| {
         counted.set(counted.get() + 1);
+        let rows = list();
+        rows.append(&row(&format!("Page {}", counted.get()), "Synthetic page"));
         async move {
             Ok(Page {
-                rows: list(),
+                rows,
                 next: Some(b"next".to_vec()),
             })
         }
     });
     assert_eq!(wait(|| (calls.get() == 1).then_some(())), ());
     let nav = pane.first_child().unwrap().downcast::<gtk::Box>().unwrap();
+    let content = nav.next_sibling().unwrap().downcast::<gtk::Box>().unwrap();
     let next = nav.last_child().unwrap().downcast::<gtk::Button>().unwrap();
     wait(|| next.is_sensitive().then_some(()));
+    let first_rows = content.first_child().unwrap();
     next.emit_clicked();
     assert_eq!(wait(|| (calls.get() == 2).then_some(())), ());
     wait(|| next.is_sensitive().then_some(()));
@@ -248,6 +252,12 @@ fn review_and_sync() {
         2,
         "Previous should reuse the cached first page"
     );
+    assert_eq!(
+        content.first_child().as_ref().map(gtk::Widget::as_ptr),
+        Some(first_rows.as_ptr()),
+        "the cached page replaces the current page"
+    );
+    assert!(first_rows.next_sibling().is_none());
 
     let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
     let abandoned = pages(move |_| {
