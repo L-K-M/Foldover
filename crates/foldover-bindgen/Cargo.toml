@@ -13,4 +13,4 @@ workspace = true
 # The `cli` feature is the whole point of this crate: it provides the
 # Swift bindings generator entry point, pinned to the workspace's
 # `uniffi` version so bindings and runtime can't drift.
-uniffi = { version = "=0.32.2", default-features = false, features = ["cli"] }
+uniffi = { version = "=0.33.0", default-features = false, features = ["cli"] }
