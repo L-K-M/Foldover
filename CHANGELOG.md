@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Linux preview paging ignores responses from replaced filters and keeps a
+  small cache of reviewed pages so Previous and Next do not refetch them.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

@@ -221,6 +221,54 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let counted = calls.clone();
+    let pane = pages(move |_| {
+        counted.set(counted.get() + 1);
+        async move {
+            Ok(Page {
+                rows: list(),
+                next: Some(b"next".to_vec()),
+            })
+        }
+    });
+    assert_eq!(wait(|| (calls.get() == 1).then_some(())), ());
+    let nav = pane.first_child().unwrap().downcast::<gtk::Box>().unwrap();
+    let next = nav.last_child().unwrap().downcast::<gtk::Button>().unwrap();
+    wait(|| next.is_sensitive().then_some(()));
+    next.emit_clicked();
+    assert_eq!(wait(|| (calls.get() == 2).then_some(())), ());
+    wait(|| next.is_sensitive().then_some(()));
+    let back = nav.first_child().unwrap().next_sibling().unwrap();
+    let back = back.downcast::<gtk::Button>().unwrap();
+    wait(|| back.is_sensitive().then_some(()));
+    back.emit_clicked();
+    assert_eq!(
+        calls.get(),
+        2,
+        "Previous should reuse the cached first page"
+    );
+
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let abandoned = pages(move |_| {
+        let mut receive = receive.clone();
+        async move { receive.recv().await.map_err(|e| e.to_string()) }
+    });
+    let rows = list();
+    send.send(Ok(Page {
+        rows: rows.clone(),
+        next: None,
+    }))
+    .unwrap();
+    drop(abandoned);
+    for _ in 0..5 {
+        while glib::MainContext::default().iteration(false) {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        rows.parent().is_none(),
+        "a stale response must stay detached"
+    );
     ui.win.close();
 }
 
