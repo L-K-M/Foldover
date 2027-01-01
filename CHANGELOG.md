@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, you can retry a failed preview or archive page without losing your place.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

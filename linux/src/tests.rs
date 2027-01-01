@@ -64,6 +64,7 @@ fn review_and_sync() {
         .application_id("ch.lkmc.foldover.tests")
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
+    retry_failed_pages(&app);
     let ui = Window::open(&app);
     wait(|| {
         ui.snapshot
@@ -229,4 +230,39 @@ fn paths_remain_unambiguous() {
     assert_ne!(path(b"/work/a\n"), path(b"/work/a\\n"));
     assert_ne!(path(b"/work/\xff"), path(b"/work/\\xff"));
     assert_eq!(path("A&B/ä".as_bytes()), "A&B/ä");
+}
+
+fn retry_failed_pages(app: &adw::Application) {
+    let calls = Rc::new(Cell::new(0));
+    let attempts = calls.clone();
+    let pane = pages(move |after| {
+        let attempt = attempts.get();
+        attempts.set(attempt + 1);
+        async move {
+            let second = matches!(attempt, 2 | 3);
+            assert_eq!(after, second.then(|| vec![0xff]));
+            if matches!(attempt, 0 | 2) {
+                return Err("Connection lost".into());
+            }
+            let rows = list();
+            rows.append(&label(if second { "Second" } else { "First" }));
+            Ok(Page {
+                rows,
+                next: (!second).then(|| vec![0xff]),
+            })
+        }
+    });
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .child(&pane)
+        .build();
+    window.present();
+    click(&pane, "Try again");
+    click(&pane, "Next");
+    click(&pane, "Try again");
+    wait(|| find(pane.as_ref(), &|l: &gtk::Label| l.text() == "Second"));
+    click(&pane, "Previous");
+    wait(|| find(pane.as_ref(), &|l: &gtk::Label| l.text() == "First"));
+    assert_eq!(calls.get(), 5);
+    window.close();
 }
