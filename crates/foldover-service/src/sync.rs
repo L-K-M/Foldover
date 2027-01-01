@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(test)]
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use foldover_engine::{
     Action, Approval, Commit, Completion, DeletionReview, Effort, Engine, InterruptedRun,
@@ -240,20 +240,22 @@ impl RunProgress for Progress {
 }
 
 impl Progress {
-    fn wire(&self) -> SyncProgress {
+    /// A burst of small files can give a wildly optimistic first estimate.
+    const RATE_WARMUP: Duration = Duration::from_secs(2);
+
+    fn wire(&self, now: Instant) -> SyncProgress {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let copied = read(&self.copied);
-        // The apply clock starts when the plan lands; a job that has not
-        // copied yet reports no rate rather than a misleading one.
+        // The plan starts this job's clock after comparison and lease waits.
+        // Keep fractional seconds so the ETA doesn't jump each whole second.
         let rate = self
             .applying_since
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .filter(|_| copied > 0)
-            .map_or(0, |since| {
-                // Sub-second elapsed counts as a whole second: rounding
-                // up keeps the rate conservative, never overstated.
-                (copied as u128 / since.elapsed().as_secs_f64().ceil().max(1.0) as u128) as u64
+            .map(|since| now.saturating_duration_since(since))
+            .filter(|&elapsed| elapsed >= Self::RATE_WARMUP)
+            .map_or(0, |elapsed| {
+                (u128::from(copied) * Duration::from_secs(1).as_nanos() / elapsed.as_nanos()) as u64
             });
         SyncProgress {
             listed: read(&self.listed),
@@ -462,7 +464,7 @@ impl Jobs {
             } => SyncStatus::Working {
                 job: *work,
                 cancelling: job.cancel.load(Ordering::Relaxed),
-                progress: job.progress.wire(),
+                progress: job.progress.wire(Instant::now()),
                 pair: pair.clone(),
             },
             status => status.clone(),
@@ -1749,15 +1751,32 @@ mod tests {
     }
 
     #[test]
-    fn progress_reports_no_rate_until_a_copy_lands() {
+    fn progress_waits_for_two_seconds_and_a_completed_copy_before_reporting_speed() {
         let progress = Progress::default();
-        assert_eq!(progress.wire().rate, 0);
-        progress.planned(3, 100);
-        assert_eq!(progress.wire().rate, 0);
+        assert_eq!(progress.wire(Instant::now()).rate, 0);
+        progress.planned(3, 300);
+        let start = progress.applying_since.lock().unwrap().unwrap();
+        let ready = start + Duration::from_secs(2);
+        assert_eq!(progress.wire(ready).rate, 0);
         progress.applied(100);
-        // The rate is nonzero but never exceeds copied per whole second.
-        let rate = progress.wire().rate;
-        assert!(rate > 0 && rate <= 100, "unexpected rate {rate}");
+        let early = progress.wire(ready - Duration::from_nanos(1));
+        assert_eq!((early.applied, early.copied), (1, 100));
+        assert_eq!(early.rate, 0);
+        assert_eq!(progress.wire(ready).rate, 50);
+    }
+
+    #[test]
+    fn progress_uses_fractional_seconds_for_the_copy_rate() {
+        let progress = Progress::default();
+        progress.planned(2, u64::MAX);
+        let start = progress.applying_since.lock().unwrap().unwrap();
+        progress.applied(250);
+        assert_eq!(progress.wire(start + Duration::from_millis(2500)).rate, 100);
+        progress.applied(u64::MAX - 250);
+        assert_eq!(
+            progress.wire(start + Duration::from_secs(3)).rate,
+            u64::MAX / 3
+        );
     }
 
     async fn settled(jobs: &Jobs, id: PairId) -> SyncStatus {

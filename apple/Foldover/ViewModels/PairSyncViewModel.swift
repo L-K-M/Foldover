@@ -438,9 +438,7 @@ struct PairSyncViewModel {
         if progress.bytes > 0 {
             text += " · " + String(localized: "\(byteText(progress.copied)) of \(byteText(progress.bytes))")
         }
-        // The agent reports 0 until the first copy lands; no invented speed.
-        // A wait on another Mac freezes `copied`, so the cumulative rate
-        // would decay and its ETA balloon — hide both during the stall.
+        // Keep the counts visible while the agent warms up its estimate.
         if progress.rate > 0, progress.waitingFor == nil {
             text += " · " + throughputText(progress.rate)
             if let seconds = secondsLeft(progress) {
