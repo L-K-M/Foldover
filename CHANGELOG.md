@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the Devices dialog shows this computer’s device ID, groups
+  the pairing code in threes, uses one paired-devices heading, and names
+  the device and its lost access before you stop sharing a folder.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
