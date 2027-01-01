@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, choosing **Keep**, **Keep both** or **Skip once** now previews the
+  pair again, so the listed changes and counts reflect the choice before syncing.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
