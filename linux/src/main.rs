@@ -10,6 +10,7 @@ use adw::prelude::*;
 use foldover_client::{self as agent, Automation, PairId, PairState, SocketLocation, SyncStatus};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use widgets::*;
@@ -111,6 +112,9 @@ struct Window {
     snapshot: RefCell<Option<Snapshot>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
+    /// What a person chose in each pair's current review. The agent keeps
+    /// the reviewed plan until the next preview, so only the window knows.
+    decisions: RefCell<HashMap<PairId, preview::Decisions>>,
 }
 
 impl Window {
@@ -191,6 +195,7 @@ impl Window {
             snapshot: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
+            decisions: RefCell::default(),
         });
         ui.action("new", |ui| {
             if ui.snapshot.borrow().is_some() {
@@ -299,9 +304,9 @@ impl Window {
             return;
         }
         self.epoch.set(self.epoch.get() + 1);
-        // Disabling input clears keyboard focus. Keep arrow navigation
-        // on the selected pair when its sidebar is still on screen.
-        let focus = GtkWindowExt::focus(&self.win).filter(|w| w.is_ancestor(&self.sidebar));
+        // Disabling input clears keyboard focus. Put it back afterwards, so
+        // arrow keys keep moving through the pairs or the changes.
+        let focus = GtkWindowExt::focus(&self.win);
         let content = self.win.content();
         if let Some(content) = &content {
             content.set_sensitive(false);
@@ -316,10 +321,17 @@ impl Window {
                     content.set_sensitive(true);
                 }
                 if let Some(widget) = focus
-                    && !ui.split.is_collapsed()
-                    && widget.is_mapped()
+                    && !(ui.split.is_collapsed() && widget.is_ancestor(&ui.sidebar))
                 {
-                    widget.grab_focus();
+                    // A decided change has no button left. Stay on its row.
+                    let row = widget.ancestor(gtk::ListBoxRow::static_type());
+                    if let Some(widget) = [Some(widget), row]
+                        .into_iter()
+                        .flatten()
+                        .find(|w| w.is_mapped())
+                    {
+                        widget.grab_focus();
+                    }
                 }
                 ui.busy.set(false);
                 if let Err(message) = result {

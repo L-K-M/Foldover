@@ -9,7 +9,14 @@ use foldover_client::{
     SyncStatus,
 };
 use gtk::glib;
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
+
+/// Choices made in one review. A new preview has a new token, so they
+/// never show against a plan that already includes them.
+pub(super) struct Decisions {
+    token: ReviewToken,
+    made: HashMap<Vec<u8>, Choice>,
+}
 
 #[derive(Clone, Copy)]
 struct Review {
@@ -119,6 +126,7 @@ impl Window {
             self.banner.set_revealed(true);
         }
         let actions = &self.actions;
+        let mut refresh = None;
         if !working && state.safe_mode.is_none() {
             let preview = button("Preview", self, move |ui| {
                 ui.perform(async move {
@@ -137,6 +145,7 @@ impl Window {
                 preview.add_css_class("suggested-action");
             }
             actions.append(&preview);
+            refresh = Some(preview);
         }
         match &state.status {
             SyncStatus::Idle => body.append(&label(
@@ -217,6 +226,12 @@ impl Window {
                         body.append(&total);
                     }
                     let counts = preview.counts;
+                    let pending = label(
+                        "Your choices are saved. Update the preview to see what the next sync will do.",
+                    );
+                    pending.set_visible(false);
+                    body.append(&pending);
+                    let mut sync = None;
                     if state.safe_mode.is_none() {
                         let mut message = format!("{}\n\n{summary}", draft.name());
                         if review.left > 0 || review.right > 0 {
@@ -259,10 +274,26 @@ impl Window {
                         }));
                         run.add_css_class("pill");
                         actions.append(&run);
+                        sync = Some(run);
+                    }
+                    // The agent would refuse this plan after a choice. Ask
+                    // for the new one, once for any number of choices.
+                    let decided: Rc<dyn Fn()> = Rc::new(move || {
+                        pending.set_visible(true);
+                        if let Some(sync) = &sync {
+                            sync.set_visible(false);
+                        }
+                        if let Some(refresh) = &refresh {
+                            refresh.set_label("Update preview");
+                            refresh.add_css_class("suggested-action");
+                        }
+                    });
+                    if !self.decided(review).is_empty() {
+                        decided();
                     }
                     failures(&body, &preview.failures);
                     if !preview.items.is_empty() {
-                        self.changes(&body, review, preview);
+                        self.changes(&body, review, preview, &decided);
                     }
                 } else {
                     body.append(&label(
@@ -431,7 +462,34 @@ impl Window {
         self.tools.append(&menu);
     }
 
-    fn changes(self: &Rc<Self>, body: &gtk::Box, review: Review, plan: &SyncPreview) {
+    /// The choices made in `review`, forgetting those of an earlier one.
+    fn decided(&self, review: Review) -> HashMap<Vec<u8>, Choice> {
+        let mut decisions = self.decisions.borrow_mut();
+        match decisions.get(&review.id) {
+            Some(decisions) if decisions.token == review.token => decisions.made.clone(),
+            _ => {
+                decisions.remove(&review.id);
+                HashMap::new()
+            }
+        }
+    }
+
+    fn decide(&self, review: Review, path: &[u8], choice: Choice) {
+        let mut made = self.decided(review);
+        made.insert(path.to_vec(), choice);
+        let token = review.token;
+        self.decisions
+            .borrow_mut()
+            .insert(review.id, Decisions { token, made });
+    }
+
+    fn changes(
+        self: &Rc<Self>,
+        body: &gtk::Box,
+        review: Review,
+        plan: &SyncPreview,
+        decided: &Rc<dyn Fn()>,
+    ) {
         let counts = plan.counts;
         let total = counts.copies
             + counts.updates
@@ -451,11 +509,15 @@ impl Window {
             self,
             #[weak]
             pane,
+            #[strong]
+            decided,
             move |filter| {
                 clear(&pane);
                 let weak = Rc::downgrade(&ui);
+                let decided = decided.clone();
                 pane.append(&pages(move |after| {
                     let weak = weak.clone();
+                    let decided = decided.clone();
                     async move {
                         let page = call(async move {
                             agent::sync_items(
@@ -470,8 +532,10 @@ impl Window {
                         .await?;
                         let ui = weak.upgrade().ok_or("Window closed")?;
                         let rows = list();
+                        let made = ui.decided(review);
                         for item in &page.items {
-                            ui.change(&rows, review, item);
+                            let choice = made.get(&item.path).copied();
+                            ui.change(&rows, review, item, choice, &decided);
                         }
                         let next = if page.more {
                             page.items.last().map(|i| i.path.clone())
@@ -488,7 +552,14 @@ impl Window {
             .connect_toggled(move |b| show(b.is_active().then_some(agent::SyncItemKind::Conflict)));
     }
 
-    fn change(self: &Rc<Self>, rows: &gtk::ListBox, review: Review, item: &SyncItem) {
+    fn change(
+        self: &Rc<Self>,
+        rows: &gtk::ListBox,
+        review: Review,
+        item: &SyncItem,
+        made: Option<Choice>,
+        decided: &Rc<dyn Fn()>,
+    ) {
         let title = path(&item.path);
         let entry = row(&title, &describe(item));
         entry.set_title_selectable(true);
@@ -508,10 +579,14 @@ impl Window {
         image.add_css_class(style);
         entry.add_prefix(&image);
         let actions = choices(item.action);
-        if !actions.is_empty() {
+        if let Some(choice) = made {
+            entry.set_subtitle(choice.outcome());
+        } else if !actions.is_empty() {
             let tip = format!("Options for {title}");
             let choose = button("Options", self, {
                 let item = item.clone();
+                let entry = entry.downgrade();
+                let decided = decided.clone();
                 move |ui| {
                     let dialog = adw::AlertDialog::new(Some(&title), Some(&describe(&item)));
                     dialog.add_response("cancel", "Cancel");
@@ -523,6 +598,9 @@ impl Window {
                     let choices = actions.clone();
                     let bytes = item.path.clone();
                     let win = ui.win.clone();
+                    let weak = Rc::downgrade(ui);
+                    let entry = entry.clone();
+                    let decided = decided.clone();
                     ui.perform(async move {
                         let response = dialog.choose_future(Some(&win)).await;
                         let Ok(index) = response.parse::<usize>() else { return Ok(()) };
@@ -530,13 +608,26 @@ impl Window {
                         if choice == Choice::Both && !confirm(&win, "Keep both versions?",
                             "Save a copy of folder B’s version beside the file now. The next sync will keep folder A’s version at the original path.",
                             "Keep both", Suggested).await { return Ok(()); }
+                        let path = bytes.clone();
                         call(async move {
                             match choice {
-                                Choice::Keep(side) => agent::resolve_conflict(&SOCKET, review.id, &bytes, side, review.token).await,
-                                Choice::Both => agent::keep_both(&SOCKET, review.id, &bytes, review.token).await,
-                                Choice::Skip => agent::skip_once(&SOCKET, review.id, &bytes, review.token).await,
+                                Choice::Keep(side) => agent::resolve_conflict(&SOCKET, review.id, &path, side, review.token).await,
+                                Choice::Both => agent::keep_both(&SOCKET, review.id, &path, review.token).await,
+                                Choice::Skip => agent::skip_once(&SOCKET, review.id, &path, review.token).await,
                             }
-                        }).await.map(|_| ())
+                        }).await?;
+                        if let Some(ui) = weak.upgrade() {
+                            ui.decide(review, &bytes, choice);
+                        }
+                        if let Some(entry) = entry.upgrade() {
+                            entry.set_subtitle(choice.outcome());
+                            if let Some(choose) = entry.activatable_widget() {
+                                choose.set_visible(false);
+                            }
+                            entry.set_activatable_widget(gtk::Widget::NONE);
+                        }
+                        decided();
+                        Ok(())
                     });
                 }
             });
@@ -561,6 +652,17 @@ enum Choice {
     Keep(Side),
     Both,
     Skip,
+}
+
+impl Choice {
+    fn outcome(self) -> &'static str {
+        match self {
+            Self::Keep(Side::Left) => "You chose folder A’s version",
+            Self::Keep(Side::Right) => "You chose folder B’s version",
+            Self::Both => "You chose to keep both versions",
+            Self::Skip => "You chose to skip this once",
+        }
+    }
 }
 
 fn choices(action: SyncAction) -> Vec<(&'static str, Choice)> {

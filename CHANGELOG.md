@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, choosing a version of a conflict or skipping a change shows on
+  its row right away. It looked as if nothing had happened, and **Sync now**
+  then stopped for another approval. You can now make several choices and
+  choose **Update preview** once to see what the next sync will do.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
