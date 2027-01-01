@@ -995,3 +995,357 @@ fn copy_data_against_a_real_server() {
     session.close(target).unwrap();
     assert_eq!(fs::read(directory.path().join("to")).unwrap(), data);
 }
+
+fn small(name: &'static [u8], size: u32) -> SmallFile<'static> {
+    SmallFile {
+        handle: Handle(name.to_vec()),
+        path: name,
+        size,
+    }
+}
+
+/// Every request of a group arrives before the first answer, and each
+/// file's CLOSE, which parallel servers finish reads before, precedes the
+/// LSTAT that proves it unchanged.
+#[test]
+fn small_files_are_read_closed_and_stated_in_one_exchange() {
+    let mut session = fixture(snappy(), |mut server| {
+        server.handshake();
+        let mut asked = Vec::new();
+        for _ in 0..7 {
+            let Some((kind, id, _)) = server.request() else {
+                return;
+            };
+            asked.push((kind, id));
+        }
+        let kinds: Vec<_> = asked.iter().map(|(kind, _)| *kind).collect();
+        let whole = [wire::READ, wire::READ, wire::CLOSE, wire::LSTAT];
+        assert_eq!(kinds, [&whole[..], &whole[1..]].concat());
+        let ids: Vec<_> = asked.iter().map(|(_, id)| *id).collect();
+        server.data(ids[0], b"data");
+        server.status(ids[1], wire::STATUS_EOF);
+        // A refused CLOSE says nothing about the bytes read.
+        server.status(ids[2], wire::STATUS_PERMISSION_DENIED);
+        server.attrs(ids[3]);
+        server.status(ids[4], wire::STATUS_EOF);
+        server.status(ids[5], wire::STATUS_OK);
+        server.attrs(ids[6]);
+        server.serve(|server, _, id, _| server.attrs(id));
+    });
+    let read = session
+        .read_small_files(vec![small(b"full", 4), small(b"empty", 0)])
+        .unwrap();
+    let data: Vec<_> = read.into_iter().map(|file| file.unwrap().data).collect();
+    assert_eq!(data, [b"data".to_vec(), Vec::new()]);
+    session.lstat(b"next").unwrap();
+}
+
+/// Anything but the whole file, its end and then its stat proves nothing,
+/// and costs neither the other files nor the session.
+#[test]
+fn a_small_file_is_unproven_unless_every_answer_fits() {
+    type Answers = fn(&mut Fake, [u32; 4]);
+    let end = |server: &mut Fake, [_, probe, close, stat]: [u32; 4]| {
+        server.status(probe, wire::STATUS_EOF);
+        server.status(close, wire::STATUS_OK);
+        server.attrs(stat);
+    };
+    let cases: [(&str, Answers); 7] = [
+        ("short", |server, ids| {
+            server.data(ids[0], b"dat");
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+            server.attrs(ids[3]);
+        }),
+        ("ended", |server, ids| {
+            server.status(ids[0], wire::STATUS_EOF);
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+            server.attrs(ids[3]);
+        }),
+        ("refused", |server, ids| {
+            server.status(ids[0], wire::STATUS_PERMISSION_DENIED);
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+            server.attrs(ids[3]);
+        }),
+        ("grown", |server, ids| {
+            server.data(ids[0], b"data");
+            server.data(ids[1], b"+");
+            server.status(ids[2], wire::STATUS_OK);
+            server.attrs(ids[3]);
+        }),
+        ("gone", |server, ids| {
+            server.data(ids[0], b"data");
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+            server.status(ids[3], wire::STATUS_NO_SUCH_FILE);
+        }),
+        ("stated before the read", |server, ids| {
+            server.attrs(ids[3]);
+            server.data(ids[0], b"data");
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+        }),
+        ("stated before the end", |server, ids| {
+            server.data(ids[0], b"data");
+            server.attrs(ids[3]);
+            server.status(ids[1], wire::STATUS_EOF);
+            server.status(ids[2], wire::STATUS_OK);
+        }),
+    ];
+    for (name, answers) in cases {
+        let mut session = fixture(quick(), move |mut server| {
+            server.handshake();
+            let ids: Vec<u32> = (0..8).map(|_| server.request().unwrap().1).collect();
+            answers(&mut server, ids[..4].try_into().unwrap());
+            server.data(ids[4], b"good");
+            end(&mut server, ids[4..].try_into().unwrap());
+            server.serve(|server, _, id, _| server.attrs(id));
+        });
+        let read = session
+            .read_small_files(vec![small(b"odd", 4), small(b"fine", 4)])
+            .unwrap();
+        assert!(read[0].is_none(), "{name}");
+        assert_eq!(read[1].as_ref().unwrap().data, b"good", "{name}");
+        session.lstat(b"next").unwrap();
+    }
+}
+
+#[test]
+fn opens_in_one_exchange_answer_for_their_own_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let Some(mut session) = session(directory.path()) else {
+        return;
+    };
+    fs::write(directory.path().join("there"), b"data").unwrap();
+    let mut handles = session
+        .open_read_each(&[b"missing".to_vec(), b"there".to_vec()])
+        .unwrap();
+    let there = handles.pop().unwrap().unwrap();
+    let missing = handles.pop().unwrap().unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    let file = SmallFile {
+        handle: there,
+        path: b"there",
+        size: 4,
+    };
+    let read = session.read_small_files(vec![file]).unwrap();
+    let whole = read.into_iter().next().unwrap().unwrap();
+    assert_eq!(whole.data, b"data");
+    assert_eq!(whole.after, session.lstat(b"there").unwrap());
+}
+
+/// What a scripted server answers to each request `write_closing` sends.
+#[derive(Clone, Copy)]
+struct Refusals {
+    write: u32,
+    close: u32,
+    set: u32,
+    stat: u32,
+}
+
+const ACCEPTED: Refusals = Refusals {
+    write: wire::STATUS_OK,
+    close: wire::STATUS_OK,
+    set: wire::STATUS_OK,
+    stat: wire::STATUS_OK,
+};
+
+/// Write one small file to a server that answers only once it has all four
+/// requests, and check that the session stays usable.
+fn write_small(answers: Refusals) -> io::Result<Option<Attributes>> {
+    let mut session = fixture(quick(), move |mut server| {
+        server.handshake();
+        let asked: Vec<_> = (0..4).map(|_| server.request().unwrap()).collect();
+        let kinds: Vec<_> = asked.iter().map(|(kind, ..)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [wire::WRITE, wire::CLOSE, wire::SETSTAT, wire::LSTAT]
+        );
+        server.status(asked[0].1, answers.write);
+        server.status(asked[1].1, answers.close);
+        server.status(asked[2].1, answers.set);
+        match answers.stat {
+            wire::STATUS_OK => server.attrs(asked[3].1),
+            refused => server.status(asked[3].1, refused),
+        }
+        server.serve(|server, kind, id, _| {
+            assert_eq!(kind, wire::LSTAT, "the handle was closed already");
+            server.attrs(id);
+        });
+    });
+    let closed = session.write_closing(Handle(b"new".to_vec()), b"new", Some((7, 7)), |sink| {
+        sink(b"data")
+    });
+    session.lstat(b"next").unwrap();
+    closed
+}
+
+#[test]
+fn a_small_write_is_closed_timed_and_stated_in_one_exchange() {
+    assert!(write_small(ACCEPTED).unwrap().is_some());
+}
+
+/// Requests sent behind a write cannot make up for its refusal, nor for
+/// that of the close, where servers report a full disk or quota late.
+#[test]
+fn a_refused_write_or_close_fails_whatever_followed_it() {
+    for answers in [
+        Refusals {
+            write: 4,
+            ..ACCEPTED
+        },
+        Refusals {
+            close: 4,
+            ..ACCEPTED
+        },
+    ] {
+        assert!(write_small(answers).is_err());
+    }
+}
+
+#[test]
+fn a_refused_time_or_stat_leaves_the_attributes_unknown() {
+    for answers in [
+        Refusals {
+            set: wire::STATUS_OP_UNSUPPORTED,
+            ..ACCEPTED
+        },
+        Refusals {
+            stat: wire::STATUS_NO_SUCH_FILE,
+            ..ACCEPTED
+        },
+    ] {
+        assert!(write_small(answers).unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_failed_producer_still_closes_the_file() {
+    let (closes, closed) = std::sync::mpsc::channel();
+    let mut session = fixture(quick(), move |mut server| {
+        server.handshake();
+        server.serve(|server, kind, id, _| match kind {
+            wire::LSTAT => server.attrs(id),
+            kind => {
+                closes.send(kind).unwrap();
+                server.status(id, wire::STATUS_OK);
+            }
+        });
+    });
+    let error = session
+        .write_closing(Handle(b"new".to_vec()), b"new", None, |sink| {
+            sink(&vec![0; CHUNK + 1])?;
+            Err(io::Error::other("the source failed"))
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the source failed");
+    session.lstat(b"next").unwrap();
+    drop(session);
+    assert_eq!(
+        closed.iter().collect::<Vec<_>>(),
+        [wire::WRITE, wire::CLOSE]
+    );
+}
+
+/// A large file's last writes and the requests behind them stay within the
+/// window, so a server may answer all of them in reverse.
+#[test]
+fn closing_a_large_write_keeps_to_the_window() {
+    // As many writes as go out before the first wait, and several windows.
+    for size in [(WINDOW - 1) * CHUNK + 5, (2 * WINDOW + 3) * CHUNK + 5] {
+        write_large(size);
+    }
+}
+
+fn write_large(size: usize) {
+    let (lengths, written) = std::sync::mpsc::channel();
+    let mut session = fixture(quick(), move |mut server| {
+        server.handshake();
+        let stream = server.stream.try_clone().unwrap();
+        let pause = Timespec::try_from(Duration::from_millis(100)).unwrap();
+        // All that arrives until the client waits for an answer.
+        while let Some(first) = server.request() {
+            let mut asked = vec![first];
+            while poll(&mut [PollFd::new(&stream, PollFlags::IN)], Some(&pause)).unwrap() > 0 {
+                let Some(next) = server.request() else {
+                    break;
+                };
+                asked.push(next);
+            }
+            assert!(asked.len() <= WINDOW, "{} requests", asked.len());
+            for (kind, id, fields) in asked.into_iter().rev() {
+                if kind == wire::WRITE {
+                    let mut fields = Reader::new(&fields);
+                    fields.bytes().unwrap();
+                    let offset = fields.u64().unwrap() as usize;
+                    lengths
+                        .send((offset, fields.bytes().unwrap().len()))
+                        .unwrap();
+                }
+                match kind {
+                    wire::LSTAT => server.attrs(id),
+                    _ => server.status(id, wire::STATUS_OK),
+                }
+            }
+        }
+    });
+    let found = session
+        .write_closing(Handle(b"new".to_vec()), b"new", Some((7, 7)), |sink| {
+            sink(&vec![0; size])
+        })
+        .unwrap();
+    assert!(found.is_none(), "the stat arrived before the writes");
+    drop(session);
+    let mut written: Vec<_> = written.iter().collect();
+    written.sort_unstable();
+    let end = written.iter().fold(0, |end, (offset, length)| {
+        assert_eq!(*offset, end);
+        end + length
+    });
+    assert_eq!(end, size);
+}
+
+#[test]
+fn paired_requests_report_each_answer() {
+    let directory = tempfile::tempdir().unwrap();
+    let Some(mut session) = session(directory.path()) else {
+        return;
+    };
+    fs::write(directory.path().join("taken"), b"data").unwrap();
+
+    let (found, created) = session.lstat_and_create(b"free", b"new", 0o600).unwrap();
+    assert_eq!(found.unwrap_err().kind(), io::ErrorKind::NotFound);
+    session.close(created.unwrap()).unwrap();
+    // The stat does not stop the creation.
+    let (found, created) = session.lstat_and_create(b"taken", b"other", 0o600).unwrap();
+    assert_eq!(found.unwrap().size, Some(4));
+    session.close(created.unwrap()).unwrap();
+    assert!(directory.path().join("other").exists());
+
+    let (moved, listed) = session.rename_and_lstat(b"new", b"placed").unwrap();
+    moved.unwrap();
+    assert_eq!(listed.unwrap(), session.lstat(b"placed").unwrap());
+    // A rename still never replaces; the stat describes what was there.
+    let (moved, listed) = session.rename_and_lstat(b"placed", b"taken").unwrap();
+    assert!(moved.is_err());
+    assert_eq!(listed.unwrap().size, Some(4));
+    assert_eq!(fs::read(directory.path().join("taken")).unwrap(), b"data");
+}
+
+#[test]
+fn a_stat_that_overtakes_the_rename_cannot_confirm_placement() {
+    let mut session = fixture(quick(), |mut server| {
+        server.handshake();
+        let (_, rename, _) = server.request().unwrap();
+        let (_, stat, _) = server.request().unwrap();
+        server.attrs(stat);
+        server.status(rename, wire::STATUS_OK);
+        server.serve(|server, _, id, _| server.attrs(id));
+    });
+    let (moved, listed) = session.rename_and_lstat(b"new", b"placed").unwrap();
+    moved.unwrap();
+    assert!(listed.is_err());
+    session.lstat(b"next").unwrap();
+}

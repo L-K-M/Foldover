@@ -30,26 +30,58 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use foldover_net::sftp::{Attributes, FileKind, Handle, Session, SshTarget};
+use foldover_net::sftp::{
+    Attributes, FileKind, Handle, SMALL_FILE_BYTES, SMALL_FILES, Session, SmallFile, SshTarget,
+    WholeFile,
+};
 use foldover_types::{
     Digest, Durability, Effort, EndpointId, EntryKind, EntryVersion, MetadataPolicy,
     PathPrefixIndex, Propagation, ScanControl, SftpRoot, SyncPath,
 };
 
 use crate::lease::{LEASE_LIMIT, LockFile};
-use crate::local::Archiving;
 use crate::local::archive::{
     ARCHIVE_ROOT, Found, Pruning, archive_time, archived_page, date_name, parse_run, sibling_name,
 };
 use crate::local::filter::{IGNORE_FILE, IGNORE_FILE_LIMIT, parse_ignore_file};
 use crate::local::version::{Observed, Payload, entry_version, metadata_version};
-use crate::local::{Fingerprint, TEMPORARY_PREFIX, child_path, protected, temporary};
+use crate::local::{
+    Archiving, Fingerprint, TEMPORARY_PREFIX, child_path, connection_lost, protected, temporary,
+};
 use crate::observation_cache::Cache;
 use crate::observation_reads::Reads;
 use crate::{
     ApplyError, ArchivedItem, ArchivedRun, Filter, ListedEntry, ListedKind, NodeKind, Observation,
     ObserveStep, ObservedEntry, RunScope, ScanError, StatTrust,
 };
+
+/// A temporary open for a new file's data.
+struct Staging {
+    handle: Handle,
+    temporary: Vec<u8>,
+}
+
+/// A placed entry's stat, asked for no earlier than `observed_at`.
+struct Listed {
+    attributes: Attributes,
+    observed_at: SystemTime,
+}
+
+/// Why none of several files was read.
+enum Unread {
+    Cancelled,
+    Lost(io::Error),
+}
+
+impl Unread {
+    /// The failure as reading `path` alone reports it.
+    fn on(&self, path: &SyncPath) -> ScanError {
+        match self {
+            Self::Cancelled => ScanError::Cancelled,
+            Self::Lost(error) => at(Some(path), io::Error::new(error.kind(), error.to_string())),
+        }
+    }
+}
 
 /// Foldover's own folders and files.
 const PRIVATE_DIRECTORY: u32 = 0o700;
@@ -637,11 +669,12 @@ impl SftpEndpoint {
             &mut unavailable,
             control,
             progress,
-            |path, attributes, observation, unavailable, progress, mut control| {
-                let entry =
-                    self.observe_entry(&path, &attributes, previous, policy, trust, &mut control);
-                record(observation, unavailable, &path, entry)?;
-                progress(ObserveStep::Checked);
+            |files, observation, unavailable, progress, mut control| {
+                let entries = self.observe_files(&files, previous, policy, trust, &mut control);
+                for ((path, _), entry) in files.iter().zip(entries) {
+                    record(observation, unavailable, path, entry)?;
+                    progress(ObserveStep::Checked);
+                }
                 Ok(())
             },
         )?;
@@ -654,7 +687,8 @@ impl SftpEndpoint {
     /// The walk on this thread, the reads on one bounded pool scoped to the
     /// whole walk. This thread alone asks `control`, reports `progress`, and
     /// mutates the observation and the unavailable index; a worker only
-    /// captures one entry's verified version and checks the shared stop.
+    /// captures the verified versions of one job's files and checks the
+    /// shared stop.
     #[allow(clippy::too_many_arguments)] // Mirrors the serial walk plus the pool its jobs use.
     fn observe_reporting_overlapped(
         &self,
@@ -669,9 +703,8 @@ impl SftpEndpoint {
     ) -> Result<Observation, ScanError> {
         let mut unavailable = PathPrefixIndex::default();
         let stop = AtomicBool::new(false);
-        let read = |(path, attributes): &(SyncPath, Attributes),
-                    asked: &dyn Fn() -> ScanControl| {
-            self.observe_entry(path, attributes, previous, policy, trust, &mut || asked())
+        let read = |files: &Vec<(SyncPath, Attributes)>, asked: &dyn Fn() -> ScanControl| {
+            self.observe_files(files, previous, policy, trust, &mut || asked())
         };
         let (walked, finish_reads) = thread::scope(|threads| {
             let mut pending = Reads::start(threads, workers, self.effort, &stop, &read);
@@ -684,12 +717,14 @@ impl SftpEndpoint {
                 &mut unavailable,
                 control,
                 progress,
-                |path, attributes, observation, unavailable, progress, mut control| {
+                |files, observation, unavailable, progress, mut control| {
                     pending.submit(
-                        (path, attributes),
-                        &mut |(path, _), entry| {
-                            record(observation, unavailable, path, entry)?;
-                            progress(ObserveStep::Checked);
+                        files,
+                        &mut |files, entries| {
+                            for ((path, _), entry) in files.iter().zip(entries) {
+                                record(observation, unavailable, path, entry)?;
+                                progress(ObserveStep::Checked);
+                            }
                             Ok(())
                         },
                         &mut control,
@@ -702,9 +737,11 @@ impl SftpEndpoint {
                 stop.store(true, Ordering::Relaxed);
             }
             let finish_reads = pending.finish(
-                &mut |(path, _), entry| {
-                    record(&mut observation, &mut unavailable, path, entry)?;
-                    progress(ObserveStep::Checked);
+                &mut |files, entries| {
+                    for ((path, _), entry) in files.iter().zip(entries) {
+                        record(&mut observation, &mut unavailable, path, entry)?;
+                        progress(ObserveStep::Checked);
+                    }
                     Ok(())
                 },
                 control,
@@ -717,7 +754,9 @@ impl SftpEndpoint {
     }
 
     /// Walk the tree, streaming one listing batch at a time. `submit`
-    /// verifies a listed file on this thread or on the reader pool; a
+    /// verifies listed files on this thread or on the reader pool: up to
+    /// `SMALL_FILES` small ones of a folder together, which are read in
+    /// the same round trips, and any other entry alone. A
     /// directory settles here, needing no server request, and so does a
     /// file whose stat `trust` lets prove its stored version.
     #[allow(clippy::too_many_arguments)] // One walk, one handoff, one settle.
@@ -732,8 +771,7 @@ impl SftpEndpoint {
         control: &mut impl FnMut() -> ScanControl,
         progress: &mut impl FnMut(ObserveStep),
         mut submit: impl FnMut(
-            SyncPath,
-            Attributes,
+            Vec<(SyncPath, Attributes)>,
             &mut Observation,
             &mut PathPrefixIndex,
             &mut dyn FnMut(ObserveStep),
@@ -767,6 +805,7 @@ impl SftpEndpoint {
                     }
                 }
             };
+            let mut small = Vec::new();
             for (name, attributes) in entries {
                 if control() == ScanControl::Cancel {
                     return Err(ScanError::Cancelled);
@@ -802,15 +841,32 @@ impl SftpEndpoint {
                     observation.reuse(path, known);
                     progress(ObserveStep::Checked);
                 } else {
+                    let files = if small_size(&attributes).is_none() {
+                        vec![(path, attributes)]
+                    } else {
+                        small.push((path, attributes));
+                        if small.len() < SMALL_FILES {
+                            continue;
+                        }
+                        std::mem::take(&mut small)
+                    };
                     submit(
-                        path,
-                        attributes,
+                        files,
                         &mut *observation,
                         &mut *unavailable,
                         &mut *progress,
                         &mut *control,
                     )?;
                 }
+            }
+            if !small.is_empty() {
+                submit(
+                    small,
+                    &mut *observation,
+                    &mut *unavailable,
+                    &mut *progress,
+                    &mut *control,
+                )?;
             }
         }
         Ok(())
@@ -831,6 +887,95 @@ impl SftpEndpoint {
         Ok(observation)
     }
 
+    /// `observe_entry` for each of `files`, in their order. Several small
+    /// ones are read together; one of them that this does not prove, for
+    /// whatever reason, is read again alone.
+    fn observe_files(
+        &self,
+        files: &[(SyncPath, Attributes)],
+        previous: &Cache<'_>,
+        policy: MetadataPolicy,
+        trust: StatTrust,
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Vec<Result<ObservedEntry, ScanError>> {
+        let observed_at = SystemTime::now();
+        let read = match files {
+            [_] => vec![None],
+            _ => match self.read_together(files, control) {
+                Ok(read) => read,
+                Err(error) => return files.iter().map(|(path, _)| Err(error.on(path))).collect(),
+            },
+        };
+        files
+            .iter()
+            .zip(read)
+            .map(|((path, attributes), read)| match read {
+                Some(file) if stat_key(&file.after) != stat_key(attributes) => {
+                    Err(ScanError::Changed(Some(path.clone())))
+                }
+                Some(file) => {
+                    let digest = Digest::from_bytes(*blake3::hash(&file.data).as_bytes());
+                    let version =
+                        entry_version(Payload::File(digest), &observed(attributes)?, policy);
+                    Ok(settled(
+                        path,
+                        attributes,
+                        version,
+                        observed_at,
+                        previous,
+                        trust,
+                    ))
+                }
+                None => self.observe_entry(path, attributes, previous, policy, trust, control),
+            })
+            .collect()
+    }
+
+    /// Read several small files on one session in two round trips: one
+    /// opens them, the other reads, closes and stats them. `None` for a
+    /// file that could not be proven this way. A lost connection fails all
+    /// of them: reading one alone would wait for another connection, for
+    /// as long as the server is away, before the scan learns of it.
+    fn read_together(
+        &self,
+        files: &[(SyncPath, Attributes)],
+        control: &mut impl FnMut() -> ScanControl,
+    ) -> Result<Vec<Option<WholeFile>>, Unread> {
+        let paths: Vec<Vec<u8>> = files
+            .iter()
+            .map(|(path, _)| self.remote(path.as_bytes()))
+            .collect();
+        let mut session = self
+            .session_unless_cancelled(control)
+            .map_err(|_| Unread::Cancelled)?;
+        let read = session.open_read_each(&paths).and_then(|handles| {
+            // A refused open is retried alone: the name may be stored in
+            // another spelling.
+            let (places, opened): (Vec<usize>, Vec<SmallFile<'_>>) = files
+                .iter()
+                .zip(&paths)
+                .zip(handles)
+                .enumerate()
+                .filter_map(|(place, (((_, attributes), path), handle))| {
+                    let (handle, size) = handle.ok().zip(small_size(attributes))?;
+                    Some((place, SmallFile { handle, path, size }))
+                })
+                .unzip();
+            let mut read: Vec<Option<WholeFile>> = files.iter().map(|_| None).collect();
+            for (place, file) in places.into_iter().zip(session.read_small_files(opened)?) {
+                read[place] = file;
+            }
+            Ok(read)
+        });
+        match read {
+            Ok(read) => Ok(read),
+            Err(error) if connection_lost(error.kind()) => Err(Unread::Lost(error)),
+            // The session is unusable, e.g. after a malformed answer, but
+            // the files may still be read alone on another.
+            Err(_) => Ok(files.iter().map(|_| None).collect()),
+        }
+    }
+
     fn observe_entry(
         &self,
         path: &SyncPath,
@@ -840,27 +985,15 @@ impl SftpEndpoint {
         trust: StatTrust,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<ObservedEntry, ScanError> {
-        let key = stat_key(attributes);
-        let size = attributes.size.unwrap_or(0);
         let observed_at = SystemTime::now();
         let version = self.version(path, attributes, policy, control)?;
-
-        // Read again and found the same: the stored observation stands, so
-        // the snapshot has nothing to rewrite for this entry. Only a regular
-        // file where stats are trusted records the confirming read's time,
-        // so a fingerprint too fresh or too old to trust can prove the file
-        // next run (ADR 0057); folders and links are never proved by stat.
-        if (trust == StatTrust::Read || attributes.kind() != FileKind::File)
-            && let Some(known) = previous.get(path)
-            && known.version() == version
-            && known.fingerprint().same_stat(&key, size)
-        {
-            return Ok(known.as_ref().clone());
-        }
-
-        Ok(ObservedEntry::new(
+        Ok(settled(
+            path,
+            attributes,
             version,
-            Fingerprint::from_key(key, size, observed_at),
+            observed_at,
+            previous,
+            trust,
         ))
     }
 
@@ -966,13 +1099,33 @@ impl SftpEndpoint {
         if expected.size.is_some_and(|size| from > size) {
             return Err(ScanError::Changed(Some(path.clone())));
         }
-        let (handle, remote) = self
+        let (mut handle, remote) = self
             .on_stored_with(session, path.as_bytes(), |session, remote| {
                 session
                     .open_read(remote)
                     .map(|handle| (handle, remote.to_vec()))
             })
             .map_err(|source| at(Some(path), source))?;
+        if from == 0
+            && let Some(size) = small_size(expected)
+        {
+            let file = SmallFile {
+                handle,
+                path: &remote,
+                size,
+            };
+            let read = session
+                .read_small_files(vec![file])
+                .map_err(|source| at(Some(path), source))?;
+            if let Some(whole) = read.into_iter().flatten().next() {
+                return deliver(path, expected, &whole, control, sink);
+            }
+            // Nothing was proven and the handle is closed. Reading step by
+            // step from a new one also finds out why.
+            handle = session
+                .open_read(&remote)
+                .map_err(|source| at(Some(path), source))?;
+        }
         let mut hasher = blake3::Hasher::new();
         let mut taken = from;
         let mut cancelled = false;
@@ -1323,6 +1476,103 @@ impl SftpEndpoint {
         Ok(mode & PERMISSION_BITS)
     }
 
+    /// Check that nothing is at `path` and open a temporary beside it for
+    /// its new file, in one round trip. The temporary goes again when the
+    /// path turns out to be taken; nothing was written to it then.
+    fn stage_absent_on(
+        &self,
+        session: &mut Session,
+        path: &SyncPath,
+        permissions: u32,
+    ) -> Result<Staging, ApplyError> {
+        // Finding a name stored in another spelling takes several steps.
+        if spelling::respellable(path.as_bytes()) {
+            return match self.attributes_on(session, path)? {
+                None => self
+                    .open_staging_on(session, path, permissions)
+                    .map_err(|source| write_error(path, source)),
+                Some(_) => Err(ApplyError::DestinationChanged(path.clone())),
+            };
+        }
+        let temporary = self.beside_on(session, path.as_bytes());
+        let (found, created) = session
+            .lstat_and_create(&self.remote(path.as_bytes()), &temporary, permissions)
+            .map_err(|source| {
+                // The temporary may exist all the same.
+                self.forget_parent(&temporary);
+                at(Some(path), source)
+            })?;
+        let taken = match found {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => Some(at(Some(path), source).into()),
+            Ok(_) => Some(ApplyError::DestinationChanged(path.clone())),
+        };
+        match (taken, created) {
+            (None, Ok(handle)) => Ok(Staging { handle, temporary }),
+            (None, Err(source)) => {
+                self.forget_parent(&temporary);
+                Err(write_error(path, source))
+            }
+            (Some(error), created) => {
+                if let Ok(handle) = created {
+                    let _ = session.close(handle);
+                    self.discard_on(session, &temporary);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Open a temporary beside `path` for a file that will take its place.
+    fn open_staging_on(
+        &self,
+        session: &mut Session,
+        path: &SyncPath,
+        permissions: u32,
+    ) -> io::Result<Staging> {
+        let temporary = self.beside_on(session, path.as_bytes());
+        match session.create_new(&temporary, permissions) {
+            Ok(handle) => Ok(Staging { handle, temporary }),
+            Err(error) => {
+                self.forget_parent(&temporary);
+                Err(error)
+            }
+        }
+    }
+
+    /// Write `produce`'s data to `staging` and give it the synced part of
+    /// `metadata`. Returns the temporary's path and the attributes it ended
+    /// up with, or `None` for these where `set_file_metadata_on` still has
+    /// to settle them: when the server refused or changed the time, or when
+    /// the file needs another mode.
+    fn fill_staging_on(
+        &self,
+        session: &mut Session,
+        staging: Staging,
+        metadata: crate::ForeignMetadata,
+        policy: MetadataPolicy,
+        produce: impl FnOnce(foldover_net::sftp::Chunks<'_>) -> io::Result<()>,
+    ) -> io::Result<(Vec<u8>, Option<Attributes>)> {
+        let Staging { handle, temporary } = staging;
+        let times = synced_times(EntryKind::File, metadata, policy);
+        let found = match session.write_closing(handle, &temporary, times, produce) {
+            Ok(found) => found,
+            Err(error) => {
+                // A failed write may have left a partial file behind.
+                let _ = session.remove_file(&temporary);
+                self.forget_parent(&temporary);
+                return Err(error);
+            }
+        };
+        // A written temporary joined its parent's listing.
+        self.note_added(&temporary);
+        let settled = found.filter(|attributes| {
+            times.is_none_or(|(_, modified)| attributes.modified() == Some(modified))
+                && synced_mode(EntryKind::File, attributes, metadata, policy).is_none()
+        });
+        Ok((temporary, settled))
+    }
+
     /// The version a staged file will have, from its attributes and the
     /// digest of the data written.
     fn staged_version_on(
@@ -1332,10 +1582,7 @@ impl SftpEndpoint {
         digest: Digest,
         policy: MetadataPolicy,
     ) -> io::Result<EntryVersion> {
-        let attributes = session.lstat(remote)?;
-        let observed =
-            observed(&attributes).map_err(|error| io::Error::other(error.to_string()))?;
-        Ok(entry_version(Payload::File(digest), &observed, policy))
+        file_version(&session.lstat(remote)?, digest, policy)
     }
 
     fn set_file_metadata_on(
@@ -1347,11 +1594,7 @@ impl SftpEndpoint {
         policy: MetadataPolicy,
     ) -> io::Result<EntryVersion> {
         match self.set_metadata_on(session, remote, EntryKind::File, metadata, policy)? {
-            Some(attributes) => {
-                let observed =
-                    observed(&attributes).map_err(|error| io::Error::other(error.to_string()))?;
-                Ok(entry_version(Payload::File(digest), &observed, policy))
-            }
+            Some(attributes) => file_version(&attributes, digest, policy),
             // A successful SETSTAT contains no attributes. Read the final
             // stored state instead of assuming the server kept our values.
             None => self.staged_version_on(session, remote, digest, policy),
@@ -1374,31 +1617,15 @@ impl SftpEndpoint {
         policy: MetadataPolicy,
     ) -> io::Result<Option<Attributes>> {
         let current = session.lstat(remote)?;
-        let mode = current.permissions.unwrap_or(0) & PERMISSION_BITS;
-        let wanted = match policy.permissions() {
-            foldover_types::Propagation::Sync => metadata.permissions & PERMISSION_BITS,
-            foldover_types::Propagation::Ignore if kind == EntryKind::File => {
-                if metadata.permissions & EXECUTE_BITS != 0 {
-                    mode | ((mode & 0o444) >> 2)
-                } else {
-                    mode & !EXECUTE_BITS
-                }
-            }
-            foldover_types::Propagation::Ignore => mode,
-        };
-        let times = (policy.modification_times() == foldover_types::Propagation::Sync
-            && kind == EntryKind::File)
-            .then(|| {
-                let seconds = whole_seconds(metadata.modified);
-                (seconds, seconds)
-            });
-        if wanted == mode && times.is_none() {
+        let permissions = synced_mode(kind, &current, metadata, policy);
+        let times = synced_times(kind, metadata, policy);
+        if permissions.is_none() && times.is_none() {
             return Ok(Some(current));
         }
         session.set_attributes(
             remote,
             &Attributes {
-                permissions: (wanted != mode).then_some(wanted),
+                permissions,
                 times,
                 ..Attributes::default()
             },
@@ -1459,7 +1686,8 @@ impl SftpEndpoint {
     /// Move a staged temporary to `path`. Creating never replaces, and
     /// names the entry composed beside the temporary; a replacement first
     /// sets the current entry aside and takes its spelling, as its folder
-    /// lists it.
+    /// lists it. Returns the placed entry's stat where the server gave one
+    /// along with the rename.
     fn place_on(
         &self,
         session: &mut Session,
@@ -1467,7 +1695,7 @@ impl SftpEndpoint {
         path: &SyncPath,
         replacing: Option<&Attributes>,
         run: &RunScope,
-    ) -> Result<(), ApplyError> {
+    ) -> Result<Option<Listed>, ApplyError> {
         let target = match replacing {
             Some(expected) => {
                 let current = self.lookup_on(session, path)?;
@@ -1499,15 +1727,20 @@ impl SftpEndpoint {
                 [folder, b"/".as_slice(), &spelling::compose(name)].concat()
             }
         };
-        let placed = self.renamed_on(session, temporary, &target);
-        if let Err(source) = placed {
-            let _ = self.removed_file_on(session, temporary);
-            return Err(match self.attributes_on(session, path) {
-                Ok(Some(_)) => ApplyError::DestinationChanged(path.clone()),
-                _ => write_error(path, source),
-            });
+        let observed_at = SystemTime::now();
+        match self.renamed_and_listed_on(session, temporary, &target) {
+            Ok(listed) => Ok(listed.map(|attributes| Listed {
+                attributes,
+                observed_at,
+            })),
+            Err(source) => {
+                let _ = self.removed_file_on(session, temporary);
+                Err(match self.attributes_on(session, path) {
+                    Ok(Some(_)) => ApplyError::DestinationChanged(path.clone()),
+                    _ => write_error(path, source),
+                })
+            }
         }
-        Ok(())
     }
 
     /// Move `path`, stored at `stored`, to the run's archive, creating its
@@ -1708,6 +1941,27 @@ impl SftpEndpoint {
             return unobserved;
         };
         drop(session);
+        Self::written_as(
+            version,
+            &Listed {
+                attributes,
+                observed_at,
+            },
+            policy,
+        )
+    }
+
+    /// `written`, from the stat the placed file was `listed` with.
+    fn written_as(
+        version: EntryVersion,
+        listed: &Listed,
+        policy: MetadataPolicy,
+    ) -> crate::Written {
+        let unobserved = crate::Written::unobserved(version);
+        let Listed {
+            attributes,
+            observed_at,
+        } = *listed;
         let Some(size) = attributes.size.filter(|_| attributes.modified().is_some()) else {
             return unobserved;
         };
@@ -2330,6 +2584,107 @@ fn reusable(
         .fingerprint()
         .proves_remote_unchanged(&stat_key(attributes), size, modified(attributes))
         .then_some(known)
+}
+
+/// The version of a file with `attributes` and the content `digest`.
+fn file_version(
+    attributes: &Attributes,
+    digest: Digest,
+    policy: MetadataPolicy,
+) -> io::Result<EntryVersion> {
+    let observed = observed(attributes).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(entry_version(Payload::File(digest), &observed, policy))
+}
+
+/// The mode an entry with the `current` attributes must be given for the
+/// synced part of `metadata`; `None` when it has it.
+fn synced_mode(
+    kind: EntryKind,
+    current: &Attributes,
+    metadata: crate::ForeignMetadata,
+    policy: MetadataPolicy,
+) -> Option<u32> {
+    let mode = current.permissions.unwrap_or(0) & PERMISSION_BITS;
+    let wanted = match policy.permissions() {
+        Propagation::Sync => metadata.permissions & PERMISSION_BITS,
+        Propagation::Ignore if kind == EntryKind::File => {
+            if metadata.permissions & EXECUTE_BITS != 0 {
+                mode | ((mode & 0o444) >> 2)
+            } else {
+                mode & !EXECUTE_BITS
+            }
+        }
+        Propagation::Ignore => mode,
+    };
+    (wanted != mode).then_some(wanted)
+}
+
+/// The access and modification times an entry is given for the synced part
+/// of `metadata`, if any.
+fn synced_times(
+    kind: EntryKind,
+    metadata: crate::ForeignMetadata,
+    policy: MetadataPolicy,
+) -> Option<(u32, u32)> {
+    let synced = policy.modification_times() == Propagation::Sync && kind == EntryKind::File;
+    let seconds = whole_seconds(metadata.modified);
+    synced.then_some((seconds, seconds))
+}
+
+/// Hand a file read `whole` to `sink` and return its digest, if its stat
+/// is still the `expected` one.
+fn deliver(
+    path: &SyncPath,
+    expected: &Attributes,
+    whole: &WholeFile,
+    control: &mut impl FnMut() -> ScanControl,
+    sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> Result<Digest, ScanError> {
+    if stat_key(&whole.after) != stat_key(expected) {
+        return Err(ScanError::Changed(Some(path.clone())));
+    }
+    if control() == ScanControl::Cancel {
+        return Err(ScanError::Cancelled);
+    }
+    if !whole.data.is_empty() {
+        sink(&whole.data).map_err(|source| at(Some(path), source))?;
+    }
+    Ok(Digest::from_bytes(*blake3::hash(&whole.data).as_bytes()))
+}
+
+/// The observation of the entry at `path`, read as `version` since
+/// `observed_at`.
+fn settled(
+    path: &SyncPath,
+    attributes: &Attributes,
+    version: EntryVersion,
+    observed_at: SystemTime,
+    previous: &Cache<'_>,
+    trust: StatTrust,
+) -> ObservedEntry {
+    let key = stat_key(attributes);
+    let size = attributes.size.unwrap_or(0);
+
+    // Read again and found the same: the stored observation stands, so
+    // the snapshot has nothing to rewrite for this entry. Only a regular
+    // file where stats are trusted records the confirming read's time,
+    // so a fingerprint too fresh or too old to trust can prove the file
+    // next run (ADR 0057); folders and links are never proved by stat.
+    if (trust == StatTrust::Read || attributes.kind() != FileKind::File)
+        && let Some(known) = previous.get(path)
+        && known.version() == version
+        && known.fingerprint().same_stat(&key, size)
+    {
+        return known.as_ref().clone();
+    }
+    ObservedEntry::new(version, Fingerprint::from_key(key, size, observed_at))
+}
+
+/// The size of a regular file one READ can answer, or `None` for any
+/// other entry.
+fn small_size(attributes: &Attributes) -> Option<u32> {
+    let size = u32::try_from(attributes.size?).ok()?;
+    (attributes.kind() == FileKind::File && size <= SMALL_FILE_BYTES).then_some(size)
 }
 
 /// Keep what observing `path` found, or skip it when its error allows.

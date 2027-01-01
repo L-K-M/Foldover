@@ -50,6 +50,15 @@ const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// Replies received ahead of their request's turn, bounded by the
 /// window: a server with more in flight is desynchronized.
 const MAX_STASHED: usize = WINDOW;
+/// The most a file may hold for `read_small_files`: one READ answers it.
+pub const SMALL_FILE_BYTES: u32 = CHUNK as u32;
+/// READ, the probe for bytes past the end, CLOSE and LSTAT.
+const SMALL_FILE_REQUESTS: usize = 4;
+/// Files one `read_small_files` takes, so its requests fit the window and
+/// a server may answer them in any order.
+pub const SMALL_FILES: usize = WINDOW / SMALL_FILE_REQUESTS;
+/// The last WRITE, CLOSE, SETSTAT and LSTAT of `write_closing`.
+const CLOSING_REQUESTS: usize = 4;
 
 /// Deadlines guarding every wait on the server; the defaults suit
 /// interactive SSH servers on real networks.
@@ -89,6 +98,29 @@ pub type Chunks<'a> = &'a mut dyn FnMut(&[u8]) -> io::Result<()>;
 /// An open file or directory on the server.
 #[derive(Debug)]
 pub struct Handle(Vec<u8>);
+
+/// A file opened to be read whole, of the size its listing gave.
+#[derive(Debug)]
+pub struct SmallFile<'a> {
+    pub handle: Handle,
+    pub path: &'a [u8],
+    /// At most `SMALL_FILE_BYTES`.
+    pub size: u32,
+}
+
+/// A file read from start to end, and its attributes after the read.
+#[derive(Debug)]
+pub struct WholeFile {
+    pub data: Vec<u8>,
+    pub after: Attributes,
+}
+
+/// Requests that go out in one write.
+#[derive(Default)]
+struct Group {
+    packets: Vec<u8>,
+    ids: Vec<u32>,
+}
 
 /// What the server supports beyond version 3.
 #[derive(Clone, Copy, Debug, Default)]
@@ -271,9 +303,7 @@ impl Session {
     }
 
     pub fn lstat(&mut self, path: &[u8]) -> io::Result<Attributes> {
-        let body = self.request(|id| Writer::new(wire::LSTAT, id).bytes(path))?;
-        let mut reader = expect(&body, wire::ATTRS)?;
-        reader.attributes()
+        attributes(&self.request(|id| stating(id, path))?)
     }
 
     /// Every entry of a directory except `.` and `..`.
@@ -362,26 +392,110 @@ impl Session {
     }
 
     pub fn open_read(&mut self, path: &[u8]) -> io::Result<Handle> {
-        self.handle(|id| {
-            Writer::new(wire::OPEN, id)
-                .bytes(path)
-                .u32(wire::OPEN_READ)
-                .attributes(&Attributes::default())
-        })
+        self.handle(|id| opening_read(id, path))
+    }
+
+    /// `open_read` for each of at most `WINDOW` paths in one round trip.
+    /// Only a lost connection fails the call; a refused open is the answer
+    /// for its own path.
+    pub fn open_read_each(&mut self, paths: &[Vec<u8>]) -> io::Result<Vec<io::Result<Handle>>> {
+        assert!(paths.len() <= WINDOW, "the opens exceed the window");
+        let mut group = Group::default();
+        let opens: Vec<u32> = paths
+            .iter()
+            .map(|path| self.queue(&mut group, |id| opening_read(id, path)))
+            .collect();
+        self.send_group(group)?;
+        opens
+            .into_iter()
+            .map(|id| Ok(opened(&self.receive_for(id)?)))
+            .collect()
+    }
+
+    /// Read at most `SMALL_FILES` opened files whole, close them and stat
+    /// their paths again, in one round trip. The handles are closed even
+    /// when a read is refused.
+    ///
+    /// A file's result is `None` unless its data has exactly the expected
+    /// size, a probe found nothing after it and its stat answered last:
+    /// then nothing is proven, and the caller reads the file the ordinary
+    /// way, which also finds the reason. Version 3 has servers process
+    /// requests for one file in the order sent. CLOSE goes before LSTAT
+    /// because servers that read in parallel finish the reads first there.
+    pub fn read_small_files(
+        &mut self,
+        files: Vec<SmallFile<'_>>,
+    ) -> io::Result<Vec<Option<WholeFile>>> {
+        assert!(files.len() <= SMALL_FILES, "the files exceed the window");
+        let mut group = Group::default();
+        let sent: Vec<_> = files
+            .iter()
+            .map(|file| {
+                assert!(
+                    file.size <= SMALL_FILE_BYTES,
+                    "the file needs several READs"
+                );
+                let data = (file.size > 0)
+                    .then(|| self.queue(&mut group, |id| reading(id, &file.handle, 0, file.size)));
+                let probe = self.queue(&mut group, |id| {
+                    reading(id, &file.handle, u64::from(file.size), 1)
+                });
+                let close = self.queue(&mut group, |id| closing(id, &file.handle));
+                let stat = self.queue(&mut group, |id| stating(id, file.path));
+                (data, probe, close, stat)
+            })
+            .collect();
+        self.send_group(group)?;
+        files
+            .iter()
+            .zip(sent)
+            .map(|(file, (data, probe, close, stat))| {
+                let data = data.map(|id| self.receive_for(id)).transpose()?;
+                let probe = self.receive_for(probe)?;
+                let overtaken = self.answered_early(stat);
+                // A server's CLOSE status is best effort for reads.
+                self.receive_for(close)?;
+                let after = self.receive_for(stat)?;
+                if overtaken || !is_eof(&probe) {
+                    return Ok(None);
+                }
+                let data = match &data {
+                    Some(body) => expect(body, wire::DATA)
+                        .and_then(|mut reader| reader.bytes().map(<[u8]>::to_vec)),
+                    None => Ok(Vec::new()),
+                };
+                let after = expect(&after, wire::ATTRS).and_then(|mut reader| reader.attributes());
+                Ok(data
+                    .ok()
+                    .filter(|data| data.len() == file.size as usize)
+                    .zip(after.ok())
+                    .map(|(data, after)| WholeFile { data, after }))
+            })
+            .collect()
     }
 
     /// Create a file that must not exist yet, with `permissions`.
     pub fn create_new(&mut self, path: &[u8], permissions: u32) -> io::Result<Handle> {
-        let attributes = Attributes {
-            permissions: Some(permissions),
-            ..Attributes::default()
-        };
-        self.handle(|id| {
-            Writer::new(wire::OPEN, id)
-                .bytes(path)
-                .u32(wire::OPEN_WRITE | wire::OPEN_CREATE | wire::OPEN_EXCLUSIVE)
-                .attributes(&attributes)
-        })
+        self.handle(|id| creating(id, path, permissions))
+    }
+
+    /// Stat `path` and create `new`, as `lstat` and `create_new` do, in one
+    /// round trip. Each has its own answer, so the file may exist although
+    /// the stat says it should not; only a lost connection fails the call.
+    #[allow(clippy::type_complexity)]
+    pub fn lstat_and_create(
+        &mut self,
+        path: &[u8],
+        new: &[u8],
+        permissions: u32,
+    ) -> io::Result<(io::Result<Attributes>, io::Result<Handle>)> {
+        let mut group = Group::default();
+        let stat = self.queue(&mut group, |id| stating(id, path));
+        let create = self.queue(&mut group, |id| creating(id, new, permissions));
+        self.send_group(group)?;
+        let found = self.receive_for(stat)?;
+        let created = self.receive_for(create)?;
+        Ok((attributes(&found), opened(&created)))
     }
 
     /// Open an existing file for writing, keeping its contents.
@@ -461,14 +575,7 @@ impl Session {
                         break;
                     }
                     let id = self.id();
-                    self.send_for(
-                        id,
-                        Writer::new(wire::READ, id)
-                            .bytes(&handle.0)
-                            .u64(at)
-                            .u32(requested as u32)
-                            .finish(),
-                    )?;
+                    self.send_for(id, reading(id, handle, at, requested as u32).finish())?;
                     pending.push_back((id, requested));
                     if probing {
                         break;
@@ -558,32 +665,110 @@ impl Session {
         self.check_alive()?;
         let mut offset = start;
         let mut pending = VecDeque::new();
+        let finished = self
+            .stream_writes(&mut pending, handle, &mut offset, produce)
+            .and_then(|rest| {
+                if !rest.is_empty() {
+                    self.queue_write(&mut pending, handle, &rest, &mut offset)?;
+                }
+                while let Some(id) = pending.pop_front() {
+                    status(&self.receive_for(id)?)?;
+                }
+                Ok(offset)
+            });
+        if finished.is_err() {
+            let _ = self.drain();
+        }
+        finished
+    }
+
+    /// Write the chunks `produce` pushes to the new file `handle` at
+    /// `path`, as `write_chunks` does, close it, set its access and
+    /// modification `times` and stat it. What follows the last write goes
+    /// out with it, so a small file takes one round trip.
+    ///
+    /// Returns the stat, or `None` if it arrived before a write, the close
+    /// or a time change, or the server refused the stat or times.
+    /// Fails unless the server accepted every write and the close, whatever
+    /// it answered after them. The handle is closed in every case.
+    pub fn write_closing(
+        &mut self,
+        handle: Handle,
+        path: &[u8],
+        times: Option<(u32, u32)>,
+        produce: impl FnOnce(Chunks<'_>) -> io::Result<()>,
+    ) -> io::Result<Option<Attributes>> {
+        self.check_alive()?;
+        let mut offset = 0;
+        let mut pending = VecDeque::new();
+        let streamed = self
+            .stream_writes(&mut pending, &handle, &mut offset, produce)
+            .and_then(|rest| {
+                // Make room, so everything in flight still fits the window.
+                while pending.len() + CLOSING_REQUESTS > WINDOW {
+                    let first = pending.pop_front().expect("a write is pending");
+                    status(&self.receive_for(first)?)?;
+                }
+                Ok(rest)
+            });
+        let rest = match streamed {
+            Ok(rest) => rest,
+            Err(error) => {
+                let _ = self.drain();
+                let _ = self.close(handle);
+                return Err(error);
+            }
+        };
+        let mut group = Group::default();
+        if !rest.is_empty() {
+            pending.push_back(self.queue(&mut group, |id| writing(id, &handle, offset, &rest)));
+        }
+        pending.push_back(self.queue(&mut group, |id| closing(id, &handle)));
+        let set = times.is_some().then(|| {
+            let attributes = Attributes {
+                times,
+                ..Attributes::default()
+            };
+            self.queue(&mut group, |id| setting(id, path, &attributes))
+        });
+        let stat = self.queue(&mut group, |id| stating(id, path));
+        self.send_group(group)?;
+        // Take every answer before judging one, so none stays owed.
+        let stored = pending
+            .into_iter()
+            .map(|id| self.receive_for(id))
+            .collect::<io::Result<Vec<_>>>()?;
+        let set = set.map(|id| self.receive_for(id)).transpose()?;
+        let early = self.answered_early(stat);
+        let found = self.receive_for(stat)?;
+        stored.iter().try_for_each(|body| status(body))?;
+        let refused = set.is_some_and(|body| status(&body).is_err());
+        Ok(attributes(&found).ok().filter(|_| !early && !refused))
+    }
+
+    /// Send what `produce` pushes in whole `CHUNK`s, and return the rest,
+    /// which the caller sends. On an error, replies may still be owed.
+    fn stream_writes(
+        &mut self,
+        pending: &mut VecDeque<u32>,
+        handle: &Handle,
+        offset: &mut u64,
+        produce: impl FnOnce(Chunks<'_>) -> io::Result<()>,
+    ) -> io::Result<Vec<u8>> {
         let mut buffer = Vec::with_capacity(CHUNK);
-        let produced = produce(&mut |mut chunk: &[u8]| {
+        produce(&mut |mut chunk: &[u8]| {
             while !chunk.is_empty() {
                 let taken = chunk.len().min(CHUNK - buffer.len());
                 buffer.extend_from_slice(&chunk[..taken]);
                 chunk = &chunk[taken..];
                 if buffer.len() == CHUNK {
-                    self.queue_write(&mut pending, handle, &buffer, &mut offset)?;
+                    self.queue_write(pending, handle, &buffer, offset)?;
                     buffer.clear();
                 }
             }
             Ok(())
-        });
-        let finished = produced.and_then(|()| {
-            if !buffer.is_empty() {
-                self.queue_write(&mut pending, handle, &buffer, &mut offset)?;
-            }
-            while let Some(id) = pending.pop_front() {
-                status(&self.receive_for(id)?)?;
-            }
-            Ok(offset)
-        });
-        if finished.is_err() {
-            let _ = self.drain();
-        }
-        finished
+        })?;
+        Ok(buffer)
     }
 
     /// Send one WRITE, collecting the oldest reply once the window is
@@ -596,14 +781,7 @@ impl Session {
         offset: &mut u64,
     ) -> io::Result<()> {
         let id = self.id();
-        self.send_for(
-            id,
-            Writer::new(wire::WRITE, id)
-                .bytes(&handle.0)
-                .u64(*offset)
-                .bytes(data)
-                .finish(),
-        )?;
+        self.send_for(id, writing(id, handle, *offset, data).finish())?;
         pending.push_back(id);
         *offset += data.len() as u64;
         if pending.len() >= WINDOW {
@@ -684,11 +862,7 @@ impl Session {
     }
 
     pub fn set_attributes(&mut self, path: &[u8], attributes: &Attributes) -> io::Result<()> {
-        let body = self.request(|id| {
-            Writer::new(wire::SETSTAT, id)
-                .bytes(path)
-                .attributes(attributes)
-        })?;
+        let body = self.request(|id| setting(id, path, attributes))?;
         status(&body)
     }
 
@@ -706,7 +880,7 @@ impl Session {
     }
 
     pub fn close(&mut self, handle: Handle) -> io::Result<()> {
-        let body = self.request(|id| Writer::new(wire::CLOSE, id).bytes(&handle.0))?;
+        let body = self.request(|id| closing(id, &handle))?;
         status(&body)
     }
 
@@ -714,20 +888,17 @@ impl Session {
     /// A server's CLOSE status is best effort for reads; writes must use
     /// `close` and check its result. Transport failures still fail this call.
     pub fn close_read_and_lstat(&mut self, handle: Handle, path: &[u8]) -> io::Result<Attributes> {
-        let close_id = self.id();
-        let stat_id = self.id();
-        let mut batch = Writer::new(wire::CLOSE, close_id).bytes(&handle.0).finish();
-        batch.extend(Writer::new(wire::LSTAT, stat_id).bytes(path).finish());
-        self.check_alive()?;
-        self.send(batch)?;
-        self.inflight.extend([close_id, stat_id]);
+        let mut group = Group::default();
+        let close_id = self.queue(&mut group, |id| closing(id, &handle));
+        let stat_id = self.queue(&mut group, |id| stating(id, path));
+        self.send_group(group)?;
         // Both requests follow the completed read. Their replies may arrive
         // in either order; collect both before parsing so a server refusal
         // cannot leave a reply owed on a reusable session.
         let closed = self.receive_for(close_id)?;
-        let attributes = self.receive_for(stat_id)?;
+        let found = self.receive_for(stat_id)?;
         let _ = status(&closed);
-        expect(&attributes, wire::ATTRS)?.attributes()
+        attributes(&found)
     }
 
     pub fn make_directory(&mut self, path: &[u8], permissions: u32) -> io::Result<()> {
@@ -755,8 +926,35 @@ impl Session {
 
     /// Rename without replacing: version 3 fails when `to` exists.
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        let body = self.request(|id| Writer::new(wire::RENAME, id).bytes(from).bytes(to))?;
+        let body = self.request(|id| renaming(id, from, to))?;
         status(&body)
+    }
+
+    /// Rename and stat `to` in one round trip. Once the server answers
+    /// the rename, even a disconnect affects only the stat. A stat that
+    /// arrived before the rename answer cannot confirm the new entry.
+    #[allow(clippy::type_complexity)]
+    pub fn rename_and_lstat(
+        &mut self,
+        from: &[u8],
+        to: &[u8],
+    ) -> io::Result<(io::Result<()>, io::Result<Attributes>)> {
+        let mut group = Group::default();
+        let rename = self.queue(&mut group, |id| renaming(id, from, to));
+        let stat = self.queue(&mut group, |id| stating(id, to));
+        self.send_group(group)?;
+        let moved = self.receive_for(rename)?;
+        let early = self.answered_early(stat);
+        let listed = self.receive_for(stat).and_then(|body| {
+            if early {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The SFTP stat arrived before the rename acknowledgement",
+                ));
+            }
+            attributes(&body)
+        });
+        Ok((status(&moved), listed))
     }
 
     /// Rename over an existing entry atomically, where the server can.
@@ -815,9 +1013,7 @@ impl Session {
     }
 
     fn handle(&mut self, build: impl FnOnce(u32) -> Writer) -> io::Result<Handle> {
-        let body = self.request(build)?;
-        let mut reader = expect(&body, wire::HANDLE)?;
-        Ok(Handle(reader.bytes()?.to_vec()))
+        opened(&self.request(build)?)
     }
 
     fn id(&mut self) -> u32 {
@@ -830,6 +1026,23 @@ impl Session {
         let id = self.id();
         self.send_for(id, build(id).finish())?;
         self.receive_for(id)
+    }
+
+    /// Add a request to `group` and return its id.
+    fn queue(&mut self, group: &mut Group, build: impl FnOnce(u32) -> Writer) -> u32 {
+        let id = self.id();
+        group.packets.extend(build(id).finish());
+        group.ids.push(id);
+        id
+    }
+
+    /// Send `group` in one write and register its requests as awaiting
+    /// replies.
+    fn send_group(&mut self, group: Group) -> io::Result<()> {
+        self.check_alive()?;
+        self.send(group.packets)?;
+        self.inflight.extend(group.ids);
+        Ok(())
     }
 
     /// Send a request and register it as awaiting a reply.
@@ -870,6 +1083,11 @@ impl Session {
             }
         }
         self.input.flush()
+    }
+
+    /// Did this reply arrive while waiting for a preceding request?
+    fn answered_early(&self, id: u32) -> bool {
+        self.stashed.iter().any(|(reply, _)| *reply == id)
     }
 
     /// The answer to request `id`. Answers that arrive ahead of it are
@@ -1032,6 +1250,65 @@ impl Drop for Session {
             let _ = child.wait();
         }
     }
+}
+
+fn opening_read(id: u32, path: &[u8]) -> Writer {
+    Writer::new(wire::OPEN, id)
+        .bytes(path)
+        .u32(wire::OPEN_READ)
+        .attributes(&Attributes::default())
+}
+
+fn creating(id: u32, path: &[u8], permissions: u32) -> Writer {
+    Writer::new(wire::OPEN, id)
+        .bytes(path)
+        .u32(wire::OPEN_WRITE | wire::OPEN_CREATE | wire::OPEN_EXCLUSIVE)
+        .attributes(&Attributes {
+            permissions: Some(permissions),
+            ..Attributes::default()
+        })
+}
+
+fn reading(id: u32, handle: &Handle, offset: u64, length: u32) -> Writer {
+    Writer::new(wire::READ, id)
+        .bytes(&handle.0)
+        .u64(offset)
+        .u32(length)
+}
+
+fn writing(id: u32, handle: &Handle, offset: u64, data: &[u8]) -> Writer {
+    Writer::new(wire::WRITE, id)
+        .bytes(&handle.0)
+        .u64(offset)
+        .bytes(data)
+}
+
+fn closing(id: u32, handle: &Handle) -> Writer {
+    Writer::new(wire::CLOSE, id).bytes(&handle.0)
+}
+
+fn stating(id: u32, path: &[u8]) -> Writer {
+    Writer::new(wire::LSTAT, id).bytes(path)
+}
+
+fn setting(id: u32, path: &[u8], attributes: &Attributes) -> Writer {
+    Writer::new(wire::SETSTAT, id)
+        .bytes(path)
+        .attributes(attributes)
+}
+
+fn renaming(id: u32, from: &[u8], to: &[u8]) -> Writer {
+    Writer::new(wire::RENAME, id).bytes(from).bytes(to)
+}
+
+/// The answer to an OPEN.
+fn opened(body: &[u8]) -> io::Result<Handle> {
+    Ok(Handle(expect(body, wire::HANDLE)?.bytes()?.to_vec()))
+}
+
+/// The answer to an LSTAT.
+fn attributes(body: &[u8]) -> io::Result<Attributes> {
+    expect(body, wire::ATTRS)?.attributes()
 }
 
 /// The body after its type and id, if it has the expected type; a status

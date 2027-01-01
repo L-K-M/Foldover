@@ -12,6 +12,8 @@ use foldover_types::{CaseMatching, Durability, NameMatching, PairOptions, Unicod
 use super::*;
 use crate::{Endpoint, Expected, Filter, LocalEndpoint};
 
+mod small_files;
+
 fn server() -> Option<PathBuf> {
     std::env::var_os("FOLDOVER_SFTP_SERVER")
         .map(PathBuf::from)
@@ -3278,6 +3280,7 @@ impl Resumable {
             run,
             control,
         )
+        .map(|written| written.version)
     }
 }
 
