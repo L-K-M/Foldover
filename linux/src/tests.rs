@@ -1,0 +1,133 @@
+use super::*;
+use std::time::Instant;
+
+fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        while glib::MainContext::default().iteration(false) {}
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "Timed out waiting for GTK"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool) -> Option<T> {
+    if !widget.is_visible() {
+        return None;
+    }
+    if let Ok(obj) = widget.clone().downcast::<T>()
+        && matches(&obj)
+    {
+        return Some(obj);
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(found) = find(&w, matches) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
+fn click(parent: &impl IsA<gtk::Widget>, name: &str) {
+    let button = wait(|| {
+        find(parent.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some(name) && b.is_sensitive()
+        })
+    });
+    button.emit_clicked();
+}
+
+#[test]
+#[ignore = "run linux/smoke.sh with an isolated agent and display"]
+fn review_and_sync() {
+    let dir = std::env::var("FOLDOVER_GTK_FIXTURE").expect("run linux/smoke.sh");
+    assert_eq!(
+        std::env::var("XDG_RUNTIME_DIR").unwrap(),
+        format!("{dir}/run")
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("ch.lkmc.foldover.tests")
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let ui = Window::open(&app);
+    wait(|| {
+        ui.snapshot
+            .borrow()
+            .as_ref()
+            .map(|state| assert!(state.pairs.is_empty()))
+    });
+    gio::prelude::ActionGroupExt::activate_action(&ui.win, "new", None);
+    let form = wait(|| ui.win.visible_dialog());
+    for (field, value) in [
+        ("Pair name", "Notes & drafts".to_owned()),
+        ("Folder A", format!("{dir}/A")),
+        ("Folder B", format!("{dir}/B")),
+    ] {
+        let entry = wait(|| find(form.as_ref(), &|e: &adw::EntryRow| e.title() == field));
+        entry.set_text(&value);
+    }
+    let schedule = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Schedule"));
+    schedule.set_selected(3);
+    let time = wait(|| {
+        find(form.as_ref(), &|e: &adw::EntryRow| {
+            e.title() == "Local time (HH:MM)"
+        })
+    });
+    time.set_text("24:00");
+    click(&form, "Save");
+    assert!(ui.selected.get().is_none());
+    assert_eq!(time.text(), "24:00");
+    schedule.set_selected(0);
+    click(&form, "Save");
+    wait(|| ui.selected.get());
+    click(&ui.detail, "Preview");
+    let ready = || {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => Some(preview.counts.copies),
+            _ => None,
+        })
+    };
+    assert_eq!(wait(ready), 102);
+    wait(|| {
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "Notes <draft>.txt"
+        })
+    });
+    click(&ui.detail, "Next");
+    click(&ui.detail, "Previous");
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Cancel");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    assert_eq!(ready(), Some(102));
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!((result.copied, result.failure_count), (102, 0));
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    ui.win.close();
+}
+
+#[test]
+fn paths_remain_unambiguous() {
+    assert_ne!(path(b"/work/a\n"), path(b"/work/a\\n"));
+    assert_ne!(path(b"/work/\xff"), path(b"/work/\\xff"));
+    assert_eq!(path("A&B/ä".as_bytes()), "A&B/ä");
+}

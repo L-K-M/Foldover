@@ -54,6 +54,42 @@ jobs:
       - name: Agent materialization and resource policy template
         run: python3 scripts/test-materialization-policy.py --check-template
 
+  linux-desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the desktop toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libadwaita-1-dev libgtk-4-dev desktop-file-utils \
+            dpkg-dev dbus-x11 xvfb xauth librsvg2-common adwaita-icon-theme
+      - name: Check the GTK client
+        run: |
+          cargo clippy --locked -p foldover-gtk --features desktop --all-targets -- -D warnings
+          cargo test --locked -p foldover-gtk --features desktop
+      - name: Build, package and test the desktop app
+        run: |
+          scripts/build.sh app
+          desktop-file-validate linux/ch.lkmc.foldover.desktop
+          version="$(dist/foldoverd --version | cut -d' ' -f2)"
+          bash linux/package.sh "$version"
+          sudo apt-get install -y ./dist/foldover_*.deb
+          test -z "$(dpkg --verify foldover)"
+          cmp dist/foldover-gtk /usr/bin/foldover-gtk
+          cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
+          systemd-analyze verify --man=no /usr/lib/systemd/user/foldoverd.service
+          bash linux/smoke.sh
+      - name: Upload the Debian package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Foldover-Linux-amd64
+          path: dist/foldover_*.deb
+          if-no-files-found: error
+
   deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -70,7 +106,7 @@ jobs:
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       - name: cargo deny check
-        run: cargo deny --locked check
+        run: cargo deny --all-features --locked check
 
       # The notices embed-agent.sh writes into the app, checked early on
       # Linux: fails on a linked crate without license text, a workspace
@@ -99,7 +135,7 @@ jobs:
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       - name: shellcheck scripts/*.sh
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh linux/*.sh
 
       - name: build.sh --install against a fake macOS toolchain
         run: bash scripts/test-build-install.sh
@@ -254,7 +290,7 @@ jobs:
   # Report a result even when a prerequisite failed or was skipped.
   ci:
     if: always()
-    needs: [rust, deny, shellcheck, docs, macos]
+    needs: [rust, linux-desktop, deny, shellcheck, docs, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

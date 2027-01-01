@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The Linux desktop preview lets you set up local, mounted and SFTP folder
+  pairs, review changes, resolve conflicts, sync, undo and restore archived
+  files. The Debian package includes the CLI and an optional systemd user
+  service for background syncs.
+
 ## [0.3.1] - 2027-01-01
 
 ### Changed

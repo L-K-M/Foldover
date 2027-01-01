@@ -46,6 +46,23 @@ pub fn local_time(at: SystemTime) -> Option<LocalDateTime> {
     clock::local_time(at)
 }
 
+/// Start the installed service for this login only. Never enable it at
+/// login or run a second, unsupervised agent when systemd is unavailable.
+#[cfg(target_os = "linux")]
+pub fn start_user_agent() -> io::Result<()> {
+    let result = std::process::Command::new("/usr/bin/systemctl")
+        .args(["--user", "--no-ask-password", "start", "foldoverd.service"])
+        .output()?;
+    if result.status.success() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "Could not start foldoverd.service ({}). {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr).trim()
+    )))
+}
+
 /// This computer's name for other Macs, e.g. "Studio-iMac" from
 /// `Studio-iMac.local`; "Mac" when the system reports none.
 pub fn computer_name() -> String {
