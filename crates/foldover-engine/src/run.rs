@@ -2303,19 +2303,19 @@ impl<'a> Executor<'a> {
             moved_from: Some(from.clone()),
         });
         self.written += 1;
-        let stored = match stored {
-            Ok(Some(stored)) => stored,
-            Ok(None) => {
-                // The rename is complete. Carry the old base to its new path
-                // so a fresh scan can reconcile the unverified metadata.
-                if let Some(before) = run.base.get(from) {
-                    self.pending.push(BaseUpdate::Record(to.clone(), *before));
-                }
-                self.forgotten.push((on.other(), to.clone()));
-                self.report.moved += 1;
-                return;
+        let Ok(Some(stored)) = stored else {
+            // The rename landed even if copying or verifying its metadata
+            // failed. Carry the old base to the new path and rescan both
+            // copies so the next run can reconcile against that history.
+            if let Some(before) = run.base.get(from) {
+                self.pending.push(BaseUpdate::Record(to.clone(), *before));
             }
-            Err(error) => return self.fail(to, &error),
+            self.forgotten.push((on.other(), to.clone()));
+            if let Err(error) = stored {
+                return self.fail(to, &error);
+            }
+            self.report.moved += 1;
+            return;
         };
         let (left, right) = match on {
             Side::Left => (stored, source.version()),
