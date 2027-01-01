@@ -68,10 +68,11 @@ const PATHS: &[&str] = &[
     "photos/2026/h.jpg",
 ];
 
-/// Leases quick enough that one a failed run could not release is taken
-/// over at once.
+/// A renewal has to promote its claim and read it back within the TTL.
+/// Allow for a descheduled worker on a busy test host, while keeping
+/// abandoned leases recoverable well inside the one-second wait.
 const MEMORY_LEASES: LeaseTiming = LeaseTiming {
-    ttl: Duration::from_millis(5),
+    ttl: Duration::from_millis(100),
     beat: Duration::from_millis(1),
     poll: Duration::from_millis(1),
     wait: Duration::from_secs(1),

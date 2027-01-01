@@ -4177,6 +4177,41 @@ fn a_write_that_reports_no_observation_forgets_the_stored_one() {
 }
 
 #[test]
+fn a_landed_move_keeps_its_base_when_the_source_changes_before_metadata_copy() {
+    let mut pair = fixture(SyncMode::Sync);
+    let left = pair.left.path().to_owned();
+    let right = pair.right.path().to_owned();
+    fs::write(left.join("a"), b"same").unwrap();
+    assert!(pair.sync().failures().is_empty());
+    let before = pair.base[&path(b"a")];
+    fs::rename(left.join("a"), left.join("b")).unwrap();
+    let source = fs::File::options()
+        .write(true)
+        .open(left.join("b"))
+        .unwrap();
+    let now = std::time::SystemTime::now();
+    source
+        .set_modified(now - Duration::from_secs(3600))
+        .unwrap();
+    let prepared = pair.prepare();
+    // The destination can complete the rename, but the metadata source
+    // no longer matches the observation used to plan it.
+    source
+        .set_modified(now - Duration::from_secs(7200))
+        .unwrap();
+    let outcome = observations(prepared, &mut pair, RunContext::Interactive);
+    assert!(!outcome.report.failures().is_empty());
+    assert!(!right.join("a").exists());
+    assert_eq!(fs::read(right.join("b")).unwrap(), b"same");
+    assert!(!pair.base.contains_key(&path(b"a")));
+    assert_eq!(pair.base.get(&path(b"b")), Some(&before));
+    assert!(outcome.forgotten.contains(&(Side::Left, path(b"b"))));
+    let next = pair.sync();
+    assert!(next.failures().is_empty());
+    assert_eq!(next.updated(), 1);
+}
+
+#[test]
 fn an_unverified_metadata_write_keeps_the_base_and_drops_both_snapshots() {
     use std::os::unix::fs::PermissionsExt;
 
