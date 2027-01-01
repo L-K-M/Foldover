@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
+- Starting the Linux background agent from the desktop now reloads newly
+  installed or updated systemd user units first, so the first start after
+  installing a package can find the service.
 
 ## [0.3.1] - 2027-01-01
 
