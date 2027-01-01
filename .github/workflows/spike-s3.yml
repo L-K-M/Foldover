@@ -43,6 +43,8 @@ jobs:
   # command-line process on macOS. The job fails only when the harness
   # breaks; a missed measurement is data, recorded in the JSON and the ADR.
   run:
+    # Run manually with `gh workflow run spike-s3.yml --ref <branch>`.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer

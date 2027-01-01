@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   identity:
+    # Run manually with `gh workflow run spike-s7.yml --ref <branch>`.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 15
     env:

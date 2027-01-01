@@ -163,6 +163,16 @@ section; a release with nothing under Unreleased is refused.
   `licenses/rust-overrides.json`, never drop it. Keep the `deny` job's
   check and `package-app.sh`'s notice checks passing.
 
+## Mac checks on GitHub
+
+Pull requests and branch pushes skip GitHub's Mac jobs. Before merging a
+Mac-specific change, run the build and tests locally on a Mac or start
+`gh workflow run ci.yml --ref <branch>` and wait for it to pass. Release
+tags require the full CI suite, including the Mac job.
+
+The device matrix still runs nightly and on demand. Start the UI tour
+and the Mac spike jobs manually with their respective workflows.
+
 <!-- shared-rules:start -->
 
 ## Working practices

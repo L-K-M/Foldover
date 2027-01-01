@@ -20,6 +20,8 @@ jobs:
   # Sweetbriar's list benchmark does. run.sh fails only when the
   # harness itself breaks; a measured miss is data for the ADR.
   bench:
+    # Run manually with `gh workflow run spike-s5.yml --ref <branch>`.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 45
     env:

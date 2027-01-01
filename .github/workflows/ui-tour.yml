@@ -23,6 +23,8 @@ concurrency:
 
 jobs:
   tour:
+    # Run manually with `gh workflow run ui-tour.yml --ref <branch>`.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -52,7 +54,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
 
       - name: Generate the Xcode project
-        run: "$RUNNER_TEMP/xcodegen/bin/xcodegen generate --spec apple/project.yml"
+        run: |
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec apple/project.yml
 
       - name: Run the tour
         run: |
