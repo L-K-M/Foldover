@@ -176,6 +176,9 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     pane.append(&nav);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pane.append(&content);
+    let retry = gtk::Button::with_label("Try again");
+    retry.set_halign(gtk::Align::Start);
+    pane.append(&retry);
     let cursors = Rc::new(std::cell::RefCell::new(vec![None]));
     let load = Rc::new(load);
     let show = glib::clone!(
@@ -189,7 +192,10 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
         back,
         #[weak]
         next,
+        #[weak]
+        retry,
         move |index: usize| {
+            retry.set_visible(false);
             nav.set_sensitive(false);
             clear(&content);
             content.append(&gtk::Spinner::builder().spinning(true).build());
@@ -209,7 +215,10 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
                                 cursors.push(Some(after));
                             }
                         }
-                        Err(reason) => content.append(&label(&reason)),
+                        Err(reason) => {
+                            content.append(&label(&reason));
+                            retry.set_visible(true);
+                        }
                     }
                     count.set_text(&format!("Page {}", index + 1));
                     back.set_sensitive(index > 0);
@@ -221,6 +230,13 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
         }
     );
     let index = Rc::new(std::cell::Cell::new(0usize));
+    retry.connect_clicked(glib::clone!(
+        #[strong]
+        show,
+        #[strong]
+        index,
+        move |_| show(index.get())
+    ));
     back.connect_clicked(glib::clone!(
         #[strong]
         show,
