@@ -634,14 +634,14 @@ dependencies = [
 
 [[package]]
 name = "foldover-bindgen"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "foldover-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-client",
  "foldover-proto",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-ipc",
  "foldover-proto",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-db"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "linux-raw-sys",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-endpoint"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-ffi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-client",
  "thiserror",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-fs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "cap-fs-ext",
@@ -746,14 +746,14 @@ dependencies = [
 
 [[package]]
 name = "foldover-host"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-os",
 ]
 
 [[package]]
 name = "foldover-ipc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-net",
  "foldover-proto",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-net"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "core-foundation",
  "mdns-sd",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-os"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "block2",
  "core-foundation",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-proto"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-types",
  "proptest",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "foldover-service"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "foldover-engine",
@@ -828,14 +828,14 @@ dependencies = [
 
 [[package]]
 name = "foldover-sim"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-endpoint",
 ]
 
 [[package]]
 name = "foldover-state"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -847,14 +847,14 @@ dependencies = [
 
 [[package]]
 name = "foldover-types"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "foldover-watch"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "notify",
  "tempfile",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "foldoverd"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldover-ipc",
  "foldover-service",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",

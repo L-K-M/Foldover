@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Changed
 
 - Syncs with an SFTP server wait less for each small file. In a test with a
