@@ -7,7 +7,7 @@
 // manifest and the compatibility overloads are handwritten.
 //
 // The generated files contain code from UniFFI's Swift and C templates
-// (uniffi_bindgen 0.32.2, https://github.com/mozilla/uniffi-rs), which
+// (uniffi_bindgen 0.33.0, https://github.com/mozilla/uniffi-rs), which
 // is under the MPL-2.0, not the repository's Unlicense. The app's
 // Third-Party-Notices.txt carries that license and the source location.
 
