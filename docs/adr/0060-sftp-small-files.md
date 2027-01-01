@@ -44,9 +44,9 @@ steps, so an unusual server costs time, never a check.
   one file in order. Servers that read in parallel finish those reads at
   CLOSE, so a stat after it cannot predate the data.
 - **An upload counts** only if every WRITE and the CLOSE succeeded. If the
-  times or the stat were refused, if the server stored another time, or if
-  the file needs another mode, the separate metadata steps and their final
-  stat follow.
+  stat arrived early, the times or stat were refused, the server stored
+  another time, or the file needs another mode, the separate metadata
+  steps and their final stat follow.
 - **The destination check still comes first.** If something is there, the
   temporary, still empty, is closed and removed, and the copy fails as
   before. RENAME does not replace in version 3, so a file that appears later
@@ -96,4 +96,6 @@ Each of fifteen deliberate faults in the new checks fails at least one test.
 - A reader job holds up to four small files, and at most 128 KiB of their
   data. A folder's only small file takes two round trips by itself.
 - A connection that drops between RENAME and its answer leaves the same
-  uncertainty as before; the next run compares again.
+  uncertainty as before. Once the server confirms the rename, the copy
+  belongs in the undo journal even if the final LSTAT is lost. An early
+  LSTAT is retried, and a disconnect leaves the next scan to read the file.

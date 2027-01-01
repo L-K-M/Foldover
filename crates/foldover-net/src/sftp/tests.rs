@@ -1296,7 +1296,7 @@ fn write_large(size: usize) {
             sink(&vec![0; size])
         })
         .unwrap();
-    assert!(found.is_some());
+    assert!(found.is_none(), "the stat arrived before the writes");
     drop(session);
     let mut written: Vec<_> = written.iter().collect();
     written.sort_unstable();
@@ -1332,4 +1332,20 @@ fn paired_requests_report_each_answer() {
     assert!(moved.is_err());
     assert_eq!(listed.unwrap().size, Some(4));
     assert_eq!(fs::read(directory.path().join("taken")).unwrap(), b"data");
+}
+
+#[test]
+fn a_stat_that_overtakes_the_rename_cannot_confirm_placement() {
+    let mut session = fixture(quick(), |mut server| {
+        server.handshake();
+        let (_, rename, _) = server.request().unwrap();
+        let (_, stat, _) = server.request().unwrap();
+        server.attrs(stat);
+        server.status(rename, wire::STATUS_OK);
+        server.serve(|server, _, id, _| server.attrs(id));
+    });
+    let (moved, listed) = session.rename_and_lstat(b"new", b"placed").unwrap();
+    moved.unwrap();
+    assert!(listed.is_err());
+    session.lstat(b"next").unwrap();
 }

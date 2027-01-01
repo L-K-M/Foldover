@@ -420,11 +420,18 @@ fn a_mixed_folder_is_observed_exactly() {
     fs::write(&locked, b"secret").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
 
+    // Privileged test runners may read mode-000 files. Compare with the
+    // same user's local view when the permissions cannot deny the read.
+    let (expected, unavailable) = if fs::File::open(&locked).is_ok() {
+        (contents(&observe(&local, policy)), Vec::new())
+    } else {
+        (expected, vec![path(b"locked")])
+    };
     let servers = [sftp(directory.path()), odd(directory.path(), "short", "")];
     for remote in servers.into_iter().flatten() {
         let observed = observe(&Endpoint::Sftp(remote), policy);
         assert_eq!(contents(&observed), expected);
-        assert_eq!(observed.unavailable(), &[path(b"locked")]);
+        assert_eq!(observed.unavailable(), unavailable);
     }
 }
 

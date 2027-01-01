@@ -287,6 +287,11 @@ pub(super) fn copy_at(
                 run,
                 control,
             )?;
+            // The server confirmed placement but disconnected before the
+            // stat. Journal the copy without waiting for a new connection.
+            if !session.alive() {
+                return Ok(Written::unobserved(sent.0));
+            }
             // `written` borrows a session of its own.
             drop(session);
             let policy = run.options().metadata();

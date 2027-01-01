@@ -452,7 +452,7 @@ impl Session {
             .map(|(file, (data, probe, close, stat))| {
                 let data = data.map(|id| self.receive_for(id)).transpose()?;
                 let probe = self.receive_for(probe)?;
-                let overtaken = self.stashed.iter().any(|(reply, _)| *reply == stat);
+                let overtaken = self.answered_early(stat);
                 // A server's CLOSE status is best effort for reads.
                 self.receive_for(close)?;
                 let after = self.receive_for(stat)?;
@@ -687,7 +687,8 @@ impl Session {
     /// modification `times` and stat it. What follows the last write goes
     /// out with it, so a small file takes one round trip.
     ///
-    /// Returns the stat, or `None` when the server refused it or the times.
+    /// Returns the stat, or `None` if it arrived before a write, the close
+    /// or a time change, or the server refused the stat or times.
     /// Fails unless the server accepted every write and the close, whatever
     /// it answered after them. The handle is closed in every case.
     pub fn write_closing(
@@ -738,10 +739,11 @@ impl Session {
             .map(|id| self.receive_for(id))
             .collect::<io::Result<Vec<_>>>()?;
         let set = set.map(|id| self.receive_for(id)).transpose()?;
+        let early = self.answered_early(stat);
         let found = self.receive_for(stat)?;
         stored.iter().try_for_each(|body| status(body))?;
         let refused = set.is_some_and(|body| status(&body).is_err());
-        Ok(attributes(&found).ok().filter(|_| !refused))
+        Ok(attributes(&found).ok().filter(|_| !early && !refused))
     }
 
     /// Send what `produce` pushes in whole `CHUNK`s, and return the rest,
@@ -928,9 +930,9 @@ impl Session {
         status(&body)
     }
 
-    /// `rename`, and what `lstat` finds at `to` afterwards, in one round
-    /// trip. Only a lost connection fails the call, and then the rename may
-    /// have happened.
+    /// Rename and stat `to` in one round trip. Once the server answers
+    /// the rename, even a disconnect affects only the stat. A stat that
+    /// arrived before the rename answer cannot confirm the new entry.
     #[allow(clippy::type_complexity)]
     pub fn rename_and_lstat(
         &mut self,
@@ -942,8 +944,17 @@ impl Session {
         let stat = self.queue(&mut group, |id| stating(id, to));
         self.send_group(group)?;
         let moved = self.receive_for(rename)?;
-        let found = self.receive_for(stat)?;
-        Ok((status(&moved), attributes(&found)))
+        let early = self.answered_early(stat);
+        let listed = self.receive_for(stat).and_then(|body| {
+            if early {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The SFTP stat arrived before the rename acknowledgement",
+                ));
+            }
+            attributes(&body)
+        });
+        Ok((status(&moved), listed))
     }
 
     /// Rename over an existing entry atomically, where the server can.
@@ -1072,6 +1083,11 @@ impl Session {
             }
         }
         self.input.flush()
+    }
+
+    /// Did this reply arrive while waiting for a preceding request?
+    fn answered_early(&self, id: u32) -> bool {
+        self.stashed.iter().any(|(reply, _)| *reply == id)
     }
 
     /// The answer to request `id`. Answers that arrive ahead of it are
