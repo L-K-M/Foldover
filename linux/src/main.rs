@@ -254,6 +254,9 @@ impl Window {
             return;
         }
         self.epoch.set(self.epoch.get() + 1);
+        // Disabling input clears keyboard focus. Keep arrow navigation
+        // on the selected pair when its sidebar is still on screen.
+        let focus = GtkWindowExt::focus(&self.win).filter(|w| w.is_ancestor(&self.sidebar));
         let content = self.win.content();
         if let Some(content) = &content {
             content.set_sensitive(false);
@@ -266,6 +269,12 @@ impl Window {
                 ui.display(call(load(ui.selected.get())).await);
                 if let Some(content) = content {
                     content.set_sensitive(true);
+                }
+                if let Some(widget) = focus
+                    && !ui.split.is_collapsed()
+                    && widget.is_mapped()
+                {
+                    widget.grab_focus();
                 }
                 ui.busy.set(false);
                 if let Err(message) = result {
@@ -286,9 +295,9 @@ impl Window {
         };
         self.win.set_content(Some(&self.split));
         let previous = self.snapshot.borrow();
-        let changed = previous.as_ref().is_none_or(|s| {
-            s.pairs != state.pairs || s.paused != state.paused || s.active != state.active
-        });
+        let changed = previous
+            .as_ref()
+            .is_none_or(|s| s.pairs != state.pairs || s.paused != state.paused);
         if changed {
             self.show_sidebar(&state);
         }
@@ -334,6 +343,7 @@ impl Window {
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Browse);
         list.add_css_class("navigation-sidebar");
         let mut ids = Vec::new();
         for pair in &state.pairs {
@@ -344,6 +354,7 @@ impl Window {
                 mode(draft.mode())
             };
             let row = row(draft.name(), subtitle);
+            row.set_activatable(true);
             row.set_title_lines(1);
             row.set_tooltip_text(Some(draft.name()));
             list.append(&row);
@@ -353,9 +364,18 @@ impl Window {
             ids.push(pair.config.id());
         }
         let weak = Rc::downgrade(self);
-        list.connect_row_activated(move |_, row| {
-            if let Some(ui) = weak.upgrade() {
+        list.connect_row_selected(move |_, row| {
+            if let (Some(ui), Some(row)) = (weak.upgrade(), row) {
+                row.grab_focus();
                 ui.refresh(Some(ids[row.index() as usize]));
+            }
+        });
+        // After navigating back in a narrow window, clicking the current
+        // pair activates the row without changing the selection.
+        let split = self.split.downgrade();
+        list.connect_row_activated(move |_, _| {
+            if let Some(split) = split.upgrade() {
+                split.set_show_content(true);
             }
         });
         let scroll = scroll(&list);

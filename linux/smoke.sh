@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$work" XDG_DATA_HOME="$work/data" XDG_RUNTIME_DIR="$work/run"
 export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"
-mkdir -m 700 "$work/run" "$work/A" "$work/B"
+mkdir -m 700 "$work/run" "$work/A" "$work/B" "$work/C" "$work/D"
 printf 'first version' > "$work/A/Notes <draft>.txt"
 for i in {1..101}; do printf 'file %s' "$i" > "$work/A/file-$i"; done
 dist/foldoverd &

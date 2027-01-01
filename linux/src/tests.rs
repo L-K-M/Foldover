@@ -154,6 +154,30 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    let root =
+        |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
+    let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
+        .unwrap();
+    let second = runtime
+        .block_on(agent::create_pair(&SOCKET, &draft))
+        .unwrap();
+    ui.refresh(None);
+    let sidebar = wait(|| {
+        find(ui.sidebar.as_ref(), &|list: &gtk::ListBox| {
+            list.row_at_index(1).is_some()
+        })
+    });
+    let row = sidebar.row_at_index(1).unwrap();
+    assert!(
+        row.is_activatable(),
+        "reopen a selected pair in a narrow window"
+    );
+    sidebar.select_row(Some(&row));
+    assert_eq!(ui.selected.get(), Some(second.config.id()));
+    wait(|| (ui.title.title() == "Second").then_some(()));
+    assert!(row.is_focus(), "arrow keys should keep navigating pairs");
+    click(&ui.detail, "Preview");
+    assert_eq!(wait(ready), 0);
     ui.win.close();
 }
 
