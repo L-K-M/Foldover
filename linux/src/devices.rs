@@ -20,7 +20,7 @@ enum Action {
     Reject(DeviceId),
     Forget(DeviceId, String),
     Share(DeviceId, String),
-    Remove(ShareId, String),
+    Remove(ShareId, String, String),
     Browse(DeviceId),
 }
 
@@ -121,6 +121,11 @@ fn display(
     about.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
     let here = list();
     here.append(&about);
+    if let Some(device) = &status.device {
+        let id = row("Device ID", &path(device.as_bytes()));
+        id.set_subtitle_selectable(true);
+        here.append(&id);
+    }
     body.append(&here);
     if status.device.is_none() {
         body.append(&label("Discovery announces this computer on your local network. Only paired devices can sync folders you share with them."));
@@ -148,10 +153,7 @@ fn display(
             continue;
         }
         let section = group(body, "Compare the code on both devices");
-        let entry = row(
-            &format!("{:06}", request.code),
-            &path(request.name.as_bytes()),
-        );
+        let entry = row(&pairing_code(request.code), &path(request.name.as_bytes()));
         section.add(&entry);
         let answers = horizontal();
         answers.set_halign(gtk::Align::End);
@@ -187,12 +189,20 @@ fn display(
             ));
         }
     }
+    let mut first_device = true;
     for peer in &status.devices {
         let Ok(id) = peer.device.parse() else {
             continue;
         };
         let name = path(peer.name.as_bytes());
-        let section = group(body, "Paired device");
+        let section = if first_device {
+            first_device = false;
+            group(body, "Paired devices")
+        } else {
+            let section = adw::PreferencesGroup::new();
+            body.append(&section);
+            section
+        };
         let entry = row(&name, &peer.device);
         entry.set_subtitle_selectable(true);
         entry.add_suffix(&command(send, "Forget", Action::Forget(id, name.clone())));
@@ -201,7 +211,11 @@ fn display(
             let Ok(key) = share.id.parse() else { continue };
             let folder = path(&share.root);
             let entry = row(&path(share.name.as_bytes()), &folder);
-            entry.add_suffix(&command(send, "Stop sharing", Action::Remove(key, folder)));
+            entry.add_suffix(&command(
+                send,
+                "Stop sharing",
+                Action::Remove(key, folder, name.clone()),
+            ));
             section.add(&entry);
         }
         let actions = horizontal();
@@ -210,6 +224,10 @@ fn display(
         actions.append(&command(send, "Browse folders", Action::Browse(id)));
         body.append(&actions);
     }
+}
+
+fn pairing_code(code: u32) -> String {
+    format!("{:03} {:03}", code / 1_000, code % 1_000)
 }
 
 async fn perform(ui: &Rc<Window>, dialog: &adw::Dialog, action: Action) -> Result<(), String> {
@@ -245,11 +263,14 @@ async fn perform(ui: &Rc<Window>, dialog: &adw::Dialog, action: Action) -> Resul
                 call(agent::revoke_device(&SOCKET, id)).await?;
             }
         }
-        Action::Remove(id, folder) => {
+        Action::Remove(id, folder, device) => {
+            let message = format!(
+                "{device} can no longer read, change or delete files in this folder:\n\n{folder}\n\nPairs using this shared folder will wait until it is shared again."
+            );
             if confirm(
                 dialog,
-                "Stop sharing?",
-                &folder,
+                &format!("Stop sharing with {device}?"),
+                &message,
                 "Stop sharing",
                 Destructive,
             )
@@ -318,4 +339,16 @@ async fn perform(ui: &Rc<Window>, dialog: &adw::Dialog, action: Action) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pairing_code;
+
+    #[test]
+    fn pairing_codes_are_read_in_two_groups() {
+        assert_eq!(pairing_code(123), "000 123");
+        assert_eq!(pairing_code(123456), "123 456");
+        assert_eq!(pairing_code(999999), "999 999");
+    }
 }
