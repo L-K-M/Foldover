@@ -1,0 +1,19 @@
+#!/bin/sh
+# This agent shares only the sandbox's data and document grants. A second
+# launch may activate the first window. Never signal another launch's agent.
+set -eu
+umask 077
+foldoverd &
+agent=$!
+cleanup() {
+    kill "$agent" 2>/dev/null || :
+    wait "$agent" || :
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+tries=0
+until foldover status >/dev/null 2>&1 || [ "$tries" -ge 30 ]; do
+    sleep 0.1
+    tries=$((tries+1))
+done
+foldover-gtk

@@ -1,5 +1,9 @@
 use foldover_os::IdentityStoreError;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-keyring"),
+    test
+))]
 use foldover_os::PeerIdentityStore;
 
 use crate::PeerIdentity;
@@ -10,24 +14,37 @@ pub enum PeerIdentityError {
     Storage(#[from] IdentityStoreError),
     #[error(transparent)]
     Identity(#[from] foldover_net::peer::PeerError),
-    #[error("The peer identity disappeared from the Keychain; reconnect after restoring access")]
+    #[error(
+        "The peer identity disappeared from the credential store; reconnect after restoring access"
+    )]
     MissingAfterCreate,
 }
 
-/// Load this Mac's persistent peer identity, creating it only if absent.
-/// Keychain access is blocking; call outside async runtime worker threads.
+/// Load this computer's persistent peer identity, creating it only if absent.
+/// Credential store access is blocking; call outside async runtime worker threads.
 pub fn load_peer_identity() -> Result<PeerIdentity, PeerIdentityError> {
     #[cfg(target_os = "macos")]
     {
         load_from(&foldover_os::KeychainIdentityStore::open()?)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+    {
+        load_from(&foldover_os::SecretServiceIdentityStore::open()?)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-keyring")
+    )))]
     {
         Err(IdentityStoreError::Unsupported.into())
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-keyring"),
+    test
+))]
 fn load_from(store: &impl PeerIdentityStore) -> Result<PeerIdentity, PeerIdentityError> {
     if let Some(bytes) = store.read()? {
         return Ok(PeerIdentity::from_secret_bytes(&bytes)?);

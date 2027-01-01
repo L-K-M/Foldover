@@ -27,5 +27,5 @@ for _ in {1..100}; do
 done
 dist/foldover status
 export FOLDOVER_GTK_FIXTURE="$work" GTK_A11Y=none GSK_RENDERER=cairo G_DEBUG=fatal-warnings
-dbus-run-session -- xvfb-run -a cargo test --locked -p foldover-gtk --features desktop -- --ignored
+dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" cargo test --locked -p foldover-gtk --features desktop -- --ignored
 diff -r -x .foldover "$work/A" "$work/B"

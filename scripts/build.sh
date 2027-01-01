@@ -20,8 +20,8 @@
 #   scripts/build.sh --no-open      # do not open Finder or relaunch the app
 #
 # On Linux, app stages foldover-gtk, the agent, CLI and notices.
-# --install builds and installs a local Debian package using dpkg-dev
-# and apt. It leaves starting the user service up to you.
+# --install builds and installs a local package with apt or dnf.
+# It leaves starting the user service up to you.
 #
 # On macOS, --install replaces /Applications/Foldover.app with the app this run
 # built. A running Foldover is quit first and reopened afterwards. Both
@@ -204,17 +204,17 @@ build_core() {
 # ---------------------------------------------------------------------------
 build_linux_app() {
   echo "==> app (Linux)"
-  local -a args=(--locked -p foldover-gtk -p foldoverd -p foldover-cli --features foldover-gtk/desktop)
+  local -a args=(--locked -p foldover-gtk -p foldoverd -p foldover-cli --features "foldover-gtk/desktop,foldoverd/linux-keyring")
   [[ "$PROFILE" == release ]] && args+=(--release)
   if $CHECK; then
     echo "-- would run: cargo build ${args[*]}"
     echo "-- would stage: dist/foldover-gtk, dist/foldoverd, dist/foldover and license notices"
-    $INSTALL && echo "-- would install: local Debian package with apt"
+    $INSTALL && echo "-- would install: local package with apt or dnf"
     record "app: checked (would build $PROFILE)"
     return 0
   fi
-  if ! have cargo || ! have python3 || ! have pkg-config || ! pkg-config --exists 'gtk4 >= 4.10' 'libadwaita-1 >= 1.5'; then
-    skip_or_fail app "needs cargo, python3, pkg-config, GTK 4.10+ and libadwaita 1.5+ development files"
+  if ! have cargo || ! have python3 || ! have pkg-config || ! pkg-config --exists 'gtk4 >= 4.10' 'libadwaita-1 >= 1.5' libsecret-1; then
+    skip_or_fail app "needs cargo, python3, pkg-config, libsecret, GTK 4.10+ and libadwaita 1.5+ development files"
     return
   fi
   if $CLEAN; then
@@ -226,7 +226,7 @@ build_linux_app() {
     stage "${CARGO_TARGET_DIR:-target}/$PROFILE/$bin" "$bin" || return 1
   done
   python3 scripts/rust-notices.py -p foldover-gtk -p foldoverd -p foldover-cli \
-    --features foldover-gtk/desktop --target host --title Foldover \
+    --features "foldover-gtk/desktop,foldoverd/linux-keyring" --target host --title Foldover \
     --overrides licenses/rust-overrides.json --own-license Unlicense \
     --out "$DIST/Third-Party-Notices.txt" --rust-std "$DIST/Rust-Licenses.html" \
     || { record "app: FAILED (licenses)"; return 1; }
@@ -237,7 +237,16 @@ build_linux_app() {
 install_linux_app() {
   local -a elevate=()
   if [[ $EUID != 0 ]]; then elevate=(sudo); fi
-  if ! bash linux/package.sh "$VERSION" ||
+  if [[ -f /etc/fedora-release ]]; then
+    bash linux/package-rpm.sh "$VERSION" || return 1
+    local package
+    package="$DIST/foldover-$VERSION-1$(rpm --eval '%{?dist}').$(uname -m).rpm"
+    local action=install
+    if rpm -q "$(rpm -qp "$package")" >/dev/null 2>&1; then
+      action=reinstall
+    fi
+    "${elevate[@]}" dnf "$action" "$package" || return 1
+  elif ! bash linux/package.sh "$VERSION" ||
      ! "${elevate[@]}" apt-get install --reinstall "$DIST/foldover_${VERSION}_$(dpkg --print-architecture).deb"; then
     record "install app: FAILED (Debian package)"
     return 1

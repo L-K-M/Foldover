@@ -73,6 +73,22 @@ fn review_and_sync() {
     });
     ui.win.set_default_size(380, 580);
     wait(|| (1..=420).contains(&ui.win.width()).then_some(()));
+    gio::prelude::ActionGroupExt::activate_action(&ui.win, "devices", None);
+    let devices = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(devices.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Start discovery") && b.is_mapped()
+        })
+    });
+    assert!(
+        runtime
+            .block_on(agent::peer_status(&SOCKET))
+            .unwrap()
+            .device
+            .is_none()
+    );
+    devices.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "new", None);
     let form = wait(|| ui.win.visible_dialog());
     let mode = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Mode"));
@@ -184,6 +200,27 @@ fn review_and_sync() {
     assert!(row.is_focus(), "arrow keys should keep navigating pairs");
     click(&ui.detail, "Preview");
     assert_eq!(wait(ready), 0);
+    // A completed first sync records the folder identities. Even a pair
+    // of empty folders needs that step before it can run unattended.
+    assert!(
+        find(ui.detail.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Sync now")
+        })
+        .is_some(),
+        "An empty first preview still needs approval"
+    );
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!((result.copied, result.failure_count), (0, 0));
+                Some(())
+            }
+            _ => None,
+        })
+    });
     ui.win.close();
 }
 

@@ -149,7 +149,10 @@ fn concurrent_loaders_converge_on_one_saved_identity() {
     assert_eq!(load_from(&store).unwrap().id(), ids[0]);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-keyring")
+)))]
 #[test]
 fn unsupported_platforms_do_not_fall_back_to_plaintext_storage() {
     assert!(matches!(

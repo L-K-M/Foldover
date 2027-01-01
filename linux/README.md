@@ -4,14 +4,24 @@ Foldover compares two folders and lets you review the changes before syncing.
 Use local disks, already mounted shares or an SFTP server accessible with
 your SSH keys. This is a preview build. Keep independent backups.
 
+## Install on Fedora 45
+
+Choose the RPM for your architecture. In the directory containing the
+download, run the following command.
+
+```sh
+sudo dnf install ./foldover-*.fc45."$(uname -m)".rpm
+```
+
 ## Install on Debian 13 or Ubuntu 24.04
 
 Use a package built for your distribution and CPU architecture.
-In the directory containing that package, run the following command.
 
 ```sh
 sudo apt install ./foldover_*.deb
 ```
+
+## Start the native app
 
 Open **Foldover** from the application menu. Choose **Start agent** to run it
 for this login. The agent keeps working after the window closes. To start
@@ -19,13 +29,33 @@ it automatically at future logins, run `systemctl --user enable --now foldoverd.
 Use `systemctl --user disable --now foldoverd.service` to stop it and
 turn off automatic startup. Stopping the agent interrupts running jobs.
 
-This local package adds no software repository. To update, finish any
+Local packages add no software repository. To update, finish any
 active jobs, close Foldover, install the newer package and run
 `systemctl --user daemon-reload` followed by
 `systemctl --user try-restart foldoverd.service`.
-For a rebuild with the same version, add `--reinstall` to the install command.
-Remove the package with `sudo apt remove foldover` after stopping the agent.
+For a rebuild of the same version, use `dnf reinstall` or `apt install --reinstall`.
+Stop the agent before removing Foldover with `sudo dnf remove foldover` or
+`sudo apt remove foldover`.
 Removal leaves your folders, archives and saved pairs in place.
+
+## Install the Flatpak
+
+Use the Flatpak for local folders. It has its own catalog and runs its
+agent only while Foldover is open. Choose both folders with the file
+picker to grant access. The sandbox has no network or general home
+directory access. Use a native package for SFTP, paired devices or
+unattended syncs. Avoid setting up the same folders in both editions.
+
+```sh
+flatpak install --user ./Foldover-"$(uname -m)".flatpak
+flatpak run ch.lkmc.foldover
+```
+
+The bundle uses GNOME 50 from Flathub. Review the runtime source during
+installation. A standalone bundle needs a new download to update.
+[Signed repositories](distribution.md) let the software manager find
+new versions. Automatic installation depends on your desktop settings.
+This project does not yet host a Linux update repository.
 
 ## Sync your first pair
 
@@ -39,7 +69,7 @@ Removal leaves your folders, archives and saved pairs in place.
    on **Manual** for the first run. An automatic schedule can start
    immediately unless you require approval.
 3. Save the pair and choose **Preview**. Check the directions, counts and
-   any conflicts. Use **Options** on a row to skip it once or choose a
+   any conflicts. Use the row menu to skip a file once, or **Resolve** to choose a
    version. **Keep both** saves a copy of B immediately after confirmation.
 4. Choose **Sync now** and confirm. If the plan changes, Foldover asks for
    another review. Check the result and the history button for failures.
@@ -52,32 +82,67 @@ canaries, size and age limits, bandwidth limits and other advanced
 settings. The editor preserves options it does not expose. Use the CLI to
 edit non-UTF-8 folder paths and to restore a whole archive run.
 
+## Pair a Linux computer or Mac
+
+Use the native package with an unlocked Secret Service login keyring
+(such as GNOME Keyring). Open **Devices** from the main menu or press
+Ctrl+D. Start discovery on a trusted local network. Foldover announces
+your computer’s name and device ID. It starts discovery again at login
+if you have paired devices and the agent starts.
+
+1. Choose **Allow pairing** on one computer. The window lasts ten minutes.
+   On a Mac use the Mac-to-Mac controls.
+2. Choose **Pair** on the other computer. Compare all six digits on both
+   screens. Confirm on both only if the codes match.
+3. On the computer offering a folder, choose **Share folder**. The other
+   computer can read, change and delete files there. On the receiving
+   computer choose **Browse folders** and select the folder for a new pair.
+4. Choose **Stop sharing** or **Forget** to withdraw access.
+
+If discovery is blocked, see `foldover --help` for pairing by address.
+The agent uses multicast DNS and UDP. The native desktop build refuses
+to pair when its credential store is unavailable.
+
 ## Build from source
 
-From the repository root, with rustup and the
-[pinned toolchain](../rust-toolchain.toml) available, run the following.
+Use rustup with the [pinned toolchain](../rust-toolchain.toml). Install
+the development tools for your system.
+
+On Fedora 45, run the following command.
 
 ```sh
-sudo apt install build-essential pkg-config python3 libgtk-4-dev libadwaita-1-dev dpkg-dev
-scripts/build.sh app --install
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config python3 gtk4-devel libadwaita-devel libsecret-devel rpm-build systemd-rpm-macros
 ```
 
-To build the package without installing, run `scripts/build.sh app` followed by
-`bash linux/package.sh "$(dist/foldoverd --version | cut -d' ' -f2)"`.
+On Debian 13 or Ubuntu 24.04, run the following command.
+
+```sh
+sudo apt install build-essential pkg-config python3 libgtk-4-dev libadwaita-1-dev libsecret-1-dev dpkg-dev
+```
+
+From the repository root, run `scripts/build.sh app --install`.
+To package without installing, run `scripts/build.sh app` followed by
+`bash linux/package-rpm.sh "$(dist/foldoverd --version | cut -d' ' -f2)"`
+on Fedora or `bash linux/package.sh "$(dist/foldoverd --version | cut -d' ' -f2)"`
+on Debian or Ubuntu.
 The package in `dist/` includes the desktop launcher, user service, CLI and
 license notices. The installed notices are in `/usr/share/foldover/`.
 
 Other distributions need GTK 4.10 or later, libadwaita 1.5 or later,
-their development files, a C toolchain, pkg-config and Python 3.
+libsecret, their development files, a C toolchain, pkg-config and Python 3.
 Run `scripts/build.sh app`, then start `dist/foldoverd` and
 `dist/foldover-gtk` as the same unprivileged user in separate terminals.
 The source build works without systemd when you run the agent yourself.
-`scripts/build.sh core` still builds just the agent and CLI without GTK.
+`scripts/build.sh core` still builds just the agent and CLI without GTK. The headless build uses session-only peer identities.
 
 For the GTK smoke test, install `dbus-x11 xvfb xauth librsvg2-common adwaita-icon-theme`
-and run `bash linux/smoke.sh` after building. It uses temporary folders
+or the Fedora equivalents and run `bash linux/smoke.sh` after building. It uses temporary folders
 and an isolated agent. Unit tests run with
 `cargo test --locked -p foldover-gtk --features desktop`.
+
+In an isolated Linux test environment with GNOME Keyring and D-Bus, run
+`python3 linux/peer-smoke.py` as an ordinary user. It creates two temporary
+keyrings and checks pairing, restart and revocation.
 
 ## Scope and storage
 
@@ -87,6 +152,6 @@ and an isolated agent. Unit tests run with
 - Folder identity, recovery and archives use the shared engine. See the
   [sync guide](../README.md#sync). Mount shares before using them and keep
   the same mount point. Foldover does not mount them on Linux.
-- Mac peer pairing, Keychain integration, macOS power and metered-network
-  policies, Finder actions and the menu bar are Mac features. There is no
-  Flatpak or automatic update channel for this preview.
+- The Flatpak stores its catalog under `~/.var/app/ch.lkmc.foldover/data`.
+- Keychain integration, macOS power and metered-network policies, Finder
+  actions and the menu bar are Mac features.

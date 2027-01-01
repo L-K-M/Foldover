@@ -371,6 +371,26 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn document_portal_host_path_is_never_user_metadata() {
+        use super::super::AttributeRole;
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("file"), b"portal").unwrap();
+        let metadata = Root::open(directory.path())
+            .unwrap()
+            .metadata(&path())
+            .unwrap();
+        assert_eq!(
+            metadata.attribute_role(b"user.document-portal.host-path"),
+            AttributeRole::SystemManaged
+        );
+        assert_eq!(
+            metadata.attribute_role(b"user.label"),
+            AttributeRole::Synced
+        );
+    }
+
     #[test]
     fn fused_observation_matches_separate_content_and_metadata_reads() {
         use super::super::{AccessControl, AttributeRole, CaptureRoles};

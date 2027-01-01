@@ -27,7 +27,7 @@ pub use network::{NETWORK_SERVERS, NetworkServer, NetworkServers};
 mod peer;
 pub use peer::{
     MAX_PAIRING_MINUTES, PEER_CANCEL, PEER_CONFIRM, PEER_PAIR, PEER_PAIRING_CLOSE,
-    PEER_PAIRING_OPEN, PEER_REVOKE, PEER_START, PEER_STATUS, PeerDeviceRecord, PeerKey,
+    PEER_PAIRING_OPEN, PEER_REVOKE, PEER_START, PEER_STATUS, PeerAnswer, PeerDeviceRecord, PeerKey,
     PeerNearbyRecord, PeerPair, PeerPairingOpen, PeerPendingRecord, PeerStatus,
 };
 

@@ -8,7 +8,7 @@
 [![CI](https://github.com/L-K-M/Foldover/actions/workflows/ci.yml/badge.svg)](https://github.com/L-K-M/Foldover/actions/workflows/ci.yml)
 
 Sync folders between local disks, mounted shares and SFTP servers on macOS
-and Linux. On macOS you can also sync directly with another Mac.
+and Linux. You can also pair Macs and Linux computers on your local network.
 Preview what will change before it happens. No cloud, no
 account, no subscription.
 
@@ -60,7 +60,7 @@ the screenshot follows your light or dark appearance.
 ## Install
 
 **Linux** users can [build and install the desktop app](linux/README.md#build-from-source).
-The Linux CI job also produces a Debian package for amd64.
+Linux CI produces a Fedora 45 RPM, a Debian package and a Flatpak for x86-64.
 
 **macOS**
 
@@ -76,7 +76,7 @@ once, then open it.
 scripts/build.sh            # everything this host can build, staged in dist/
 scripts/build.sh core       # Rust agent and CLI (macOS or Linux)
 scripts/build.sh app        # native app for this host (macOS or Linux)
-scripts/build.sh --install  # install into /Applications or via apt on Debian
+scripts/build.sh --install  # install into /Applications or via apt or dnf on Linux
 scripts/build.sh app --install --no-open  # install without opening GUI windows
 cargo xtask ci              # the Linux CI gate
 ```

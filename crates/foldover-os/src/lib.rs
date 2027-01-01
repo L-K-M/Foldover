@@ -16,6 +16,8 @@ pub use peer_identity::{IdentityStoreError, PeerIdentityStore};
 
 #[cfg(target_os = "macos")]
 pub use peer_identity::KeychainIdentityStore;
+#[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+pub use peer_identity::SecretServiceIdentityStore;
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

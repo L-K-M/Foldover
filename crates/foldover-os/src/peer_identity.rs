@@ -7,6 +7,11 @@ mod keychain;
 #[cfg(target_os = "macos")]
 pub use keychain::KeychainIdentityStore;
 
+#[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+mod secret_service;
+#[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+pub use secret_service::SecretServiceIdentityStore;
+
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityStoreError {
     #[error("Peer identity storage is not available on this platform")]
@@ -18,7 +23,9 @@ pub enum IdentityStoreError {
         operation: &'static str,
         status: i32,
     },
-    #[error("The Keychain returned invalid peer identity data")]
+    #[error("Could not access the login keyring. Unlock it and try again.")]
+    Keyring,
+    #[error("The credential store returned invalid or ambiguous device data")]
     InvalidData,
 }
 

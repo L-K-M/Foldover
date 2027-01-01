@@ -21,6 +21,14 @@ const MODES: [SyncMode; 5] = [
 ];
 
 pub(super) fn edit(ui: &Rc<Window>, editing: Option<PairConfig>) {
+    present(ui, editing, None);
+}
+
+pub(super) fn from_device(ui: &Rc<Window>, name: &str, root: &str) {
+    present(ui, None, Some((name, root)));
+}
+
+fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &str)>) {
     let original = editing.as_ref().map(PairConfig::draft);
     let title = if original.is_some() {
         "Edit pair"
@@ -45,7 +53,11 @@ pub(super) fn edit(ui: &Rc<Window>, editing: Option<PairConfig>) {
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
     dialog.set_child(Some(&view));
-    if original.is_none() {
+    if let Some((name, root)) = remote {
+        fields.name.set_text(name);
+        fields.right.set_text(root);
+        dialog.set_focus(Some(&fields.left));
+    } else if original.is_none() {
         dialog.set_focus(Some(&fields.name));
     }
 
@@ -115,9 +127,11 @@ impl Fields {
     fn build(body: &gtk::Box, draft: Option<&PairDraft>) -> Self {
         let options = draft.map(|d| d.options().clone()).unwrap_or_default();
         let folders = adw::PreferencesGroup::builder()
-            .description(
-                "Choose existing folders or enter an SFTP address such as sftp://user@host/path.",
-            )
+            .description(if super::sandboxed() {
+                "Choose folders with the file picker. Keep Foldover open to run scheduled syncs."
+            } else {
+                "Choose existing folders or enter an SFTP address such as sftp://user@host/path."
+            })
             .build();
         let name = adw::EntryRow::builder().title("Pair name").build();
         name.set_text(draft.map_or("", PairDraft::name));
@@ -294,6 +308,9 @@ impl Fields {
 
     fn draft(&self) -> Result<PairDraft, String> {
         let root = |row: &adw::EntryRow| {
+            if super::sandboxed() && !row.text().starts_with('/') {
+                return Err("Choose a local folder using the file picker.".to_owned());
+            }
             PairRoot::from_bytes(row.text().as_bytes().to_vec()).map_err(|e| {
                 row.grab_focus();
                 format!("{}. {e}", row.title())

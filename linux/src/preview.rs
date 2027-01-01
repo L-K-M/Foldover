@@ -5,7 +5,8 @@ use adw::{
 };
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncPreview, SyncStatus,
+    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
+    SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -43,6 +44,8 @@ impl Review {
 impl Window {
     pub(super) fn show_pair(self: &Rc<Self>, state: &Snapshot) {
         clear(&self.tools);
+        clear(&self.actions);
+        self.detail.set_reveal_bottom_bars(false);
         self.banner.set_revealed(false);
         let Some(pair) = state
             .pairs
@@ -71,10 +74,28 @@ impl Window {
         self.pair_menu(pair, &state.status);
         let body = column();
         let roots = list();
-        for (name, root) in [("Folder A", draft.left()), ("Folder B", draft.right())] {
-            let item = row(name, &path(root.as_bytes()));
+        let names = match draft.mode() {
+            SyncMode::Sync => ["Folder A", "Folder B"],
+            SyncMode::Backup { source: Side::Left } | SyncMode::Mirror { source: Side::Left } => {
+                ["Source · A", "Destination · B"]
+            }
+            _ => ["Destination · A", "Source · B"],
+        };
+        for (name, root) in names.into_iter().zip([draft.left(), draft.right()]) {
+            let location = path(root.as_bytes());
+            let item = row(name, &location);
             item.set_subtitle_selectable(true);
-            item.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+            let glyph = if location.starts_with("sftp://") {
+                "folder-remote-symbolic"
+            } else if location.starts_with("peer://") {
+                "computer-symbolic"
+            } else {
+                "folder-symbolic"
+            };
+            let icon = gtk::Image::from_icon_name(glyph);
+            icon.set_pixel_size(24);
+            icon.add_css_class("accent");
+            item.add_prefix(&icon);
             roots.append(&item);
         }
         body.append(&roots);
@@ -97,8 +118,7 @@ impl Window {
             });
             self.banner.set_revealed(true);
         }
-        let actions = horizontal();
-        body.append(&actions);
+        let actions = &self.actions;
         if !working && state.safe_mode.is_none() {
             let preview = button("Preview", self, move |ui| {
                 ui.perform(async move {
@@ -107,9 +127,12 @@ impl Window {
                         .map(|_| ())
                 });
             });
-            if !matches!(
-                state.status,
-                SyncStatus::Previewed { .. } | SyncStatus::NeedsApproval { .. }
+            preview.add_css_class("pill");
+            preview.set_halign(gtk::Align::End);
+            preview.set_hexpand(true);
+            if !matches!(&state.status,
+                SyncStatus::Previewed { preview } | SyncStatus::NeedsApproval { preview }
+                    if Review::new(&pair.config, preview).is_some()
             ) {
                 preview.add_css_class("suggested-action");
             }
@@ -131,6 +154,7 @@ impl Window {
                     SyncJob::Undo => "Undoing sync",
                 };
                 let heading = if *cancelling { "Stopping…" } else { action };
+                actions.append(&gtk::Spinner::builder().spinning(true).build());
                 actions.append(&label(heading));
                 let cancel = button("Cancel", self, move |ui| {
                     ui.perform(async move {
@@ -176,9 +200,22 @@ impl Window {
                         ));
                     }
                     let summary = summary(preview);
-                    let total = label(&summary);
-                    total.add_css_class("heading");
-                    body.append(&total);
+                    let unchanged = preview.counts == agent::SyncCounts::default()
+                        && preview.failure_count == 0;
+                    if unchanged {
+                        let done = adw::StatusPage::builder()
+                            .icon_name("emblem-ok-symbolic")
+                            .title("No changes")
+                            .description("Sync now records the current state of both folders.")
+                            .build();
+                        done.add_css_class("compact");
+                        body.append(&done);
+                    } else {
+                        let total = label(&summary);
+                        total.add_css_class("heading");
+                        total.set_margin_top(8);
+                        body.append(&total);
+                    }
                     let counts = preview.counts;
                     if state.safe_mode.is_none() {
                         let mut message = format!("{}\n\n{summary}", draft.name());
@@ -188,7 +225,9 @@ impl Window {
                                 review.left, review.right
                             ));
                         }
-                        if draft.unrecorded().is_some() {
+                        if unchanged {
+                            message.push_str("\n\nFoldover will record the current state of both folders. No files need to be copied or removed.");
+                        } else if draft.unrecorded().is_some() {
                             message.push_str("\n\nReplaced backup files cannot be recovered.");
                         } else {
                             message.push_str("\n\nReplaced and removed files go to the archive.");
@@ -202,7 +241,11 @@ impl Window {
                             ui.perform(async move {
                                 if confirm(
                                     &win,
-                                    "Sync these changes?",
+                                    if unchanged {
+                                        "Record this sync?"
+                                    } else {
+                                        "Sync these changes?"
+                                    },
                                     &message,
                                     "Sync now",
                                     Suggested,
@@ -214,6 +257,7 @@ impl Window {
                                 Ok(())
                             });
                         }));
+                        run.add_css_class("pill");
                         actions.append(&run);
                     }
                     failures(&body, &preview.failures);
@@ -268,6 +312,8 @@ impl Window {
                 }));
             }
         }
+        self.detail
+            .set_reveal_bottom_bars(actions.first_child().is_some());
         self.detail.set_content(Some(&scroll(
             &adw::Clamp::builder().maximum_size(900).child(&body).build(),
         )));
@@ -446,8 +492,24 @@ impl Window {
         let title = path(&item.path);
         let entry = row(&title, &describe(item));
         entry.set_title_selectable(true);
+        let (glyph, style) = match item.action {
+            SyncAction::Copy { to: PairSide::Left } => ("go-previous-symbolic", "accent"),
+            SyncAction::Copy {
+                to: PairSide::Right,
+            } => ("go-next-symbolic", "accent"),
+            SyncAction::Archive { .. } => ("package-x-generic-symbolic", "warning"),
+            SyncAction::Conflict { .. } => ("dialog-warning-symbolic", "warning"),
+            SyncAction::Blocked => ("action-unavailable-symbolic", "error"),
+            SyncAction::Move { .. } => ("go-jump-symbolic", "accent"),
+            SyncAction::Update { .. } => ("document-edit-symbolic", "accent"),
+            SyncAction::Keep => ("emblem-ok-symbolic", "dim-label"),
+        };
+        let image = gtk::Image::from_icon_name(glyph);
+        image.add_css_class(style);
+        entry.add_prefix(&image);
         let actions = choices(item.action);
         if !actions.is_empty() {
+            let tip = format!("Options for {title}");
             let choose = button("Options", self, {
                 let item = item.clone();
                 move |ui| {
@@ -478,6 +540,15 @@ impl Window {
                     });
                 }
             });
+            choose.set_tooltip_text(Some(&tip));
+            choose.update_property(&[gtk::accessible::Property::Label(&tip)]);
+            if matches!(item.action, SyncAction::Conflict { .. }) {
+                choose.set_label("Resolve");
+            } else {
+                choose.set_icon_name("view-more-symbolic");
+                choose.add_css_class("flat");
+                choose.add_css_class("circular");
+            }
             entry.add_suffix(&choose);
             entry.set_activatable_widget(Some(&choose));
         }

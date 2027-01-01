@@ -174,7 +174,9 @@ impl EntryMetadata {
 
     #[cfg(not(target_os = "macos"))]
     pub fn attribute_role(&self, name: &[u8]) -> AttributeRole {
-        if name.starts_with(USER_NAMESPACE) {
+        // The document portal exposes a read-only host path on each
+        // grant. It belongs to the mount and can differ for identical files.
+        if name.starts_with(USER_NAMESPACE) && name != b"user.document-portal.host-path" {
             return AttributeRole::Synced;
         }
         AttributeRole::SystemManaged
