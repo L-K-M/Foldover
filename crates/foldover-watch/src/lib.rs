@@ -11,6 +11,8 @@ mod history;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use notify::event::{AccessKind, EventKind};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 pub use history::{changed_since, current_event, history_id};
@@ -34,6 +36,14 @@ impl Watcher {
         let inner = notify::recommended_watcher(move |event: notify::Result<Event>| {
             changed(match event {
                 Ok(event) if event.need_rescan() || event.paths.is_empty() => Change::Unknown,
+                // Inotify reports every open, including the agent reading a
+                // directory during a scan. Keep writes and close-after-write
+                // events, but don't let a scan keep scheduling itself.
+                #[cfg(target_os = "linux")]
+                Ok(Event {
+                    kind: EventKind::Access(AccessKind::Open(_)),
+                    ..
+                }) => return,
                 Ok(event) => Change::Paths(event.paths),
                 Err(_) => Change::Unknown,
             });
@@ -66,6 +76,32 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scanning_an_unchanged_folder_does_not_schedule_another_scan() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().canonicalize().unwrap();
+        let file = folder.join("existing");
+        let marker = folder.join("changed");
+        std::fs::write(&file, b"unchanged").unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let mut watcher = Watcher::new(move |change| {
+            let _ = sender.send(change);
+        })
+        .unwrap();
+        watcher.watch(&folder).unwrap();
+
+        // Inotify delivers events in order. An actual write after the
+        // scan lets us test for silence without a timing assumption.
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+        std::fs::write(&marker, b"new").unwrap();
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Change::Paths(vec![marker])
+        );
+    }
 
     #[test]
     fn writes_below_a_watched_folder_are_reported() {
