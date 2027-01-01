@@ -611,12 +611,32 @@ impl SftpEndpoint {
         to: &[u8],
     ) -> io::Result<()> {
         let moved = session.rename(from, to);
-        match &moved {
+        self.note_renamed(from, to, &moved);
+        moved
+    }
+
+    /// `renamed_on`, with the stat of `to` after the rename when the
+    /// server gave one in the same round trip.
+    pub(super) fn renamed_and_listed_on(
+        &self,
+        session: &mut Session,
+        from: &[u8],
+        to: &[u8],
+    ) -> io::Result<Option<Attributes>> {
+        let (moved, listed) = match session.rename_and_lstat(from, to) {
+            Ok((moved, listed)) => (moved, listed.ok()),
+            Err(lost) => (Err(lost), None),
+        };
+        self.note_renamed(from, to, &moved);
+        moved.map(|()| listed)
+    }
+
+    fn note_renamed(&self, from: &[u8], to: &[u8], moved: &io::Result<()>) {
+        match moved {
             Ok(()) => self.note_moved(from, to),
             Err(error) if Self::answered(error) => {}
             Err(_) => self.rename_lost(from, to),
         }
-        moved
     }
 
     /// `renamed_on` on a pooled session.
@@ -766,7 +786,7 @@ impl SftpEndpoint {
 }
 
 /// Whether `path` has a spelling in another normalization.
-fn respellable(path: &[u8]) -> bool {
+pub(super) fn respellable(path: &[u8]) -> bool {
     if path.is_ascii() {
         return false;
     }

@@ -563,24 +563,20 @@ impl Endpoint {
         run: &RunScope,
         control: &mut impl FnMut() -> ScanControl,
     ) -> Result<Written, ApplyError> {
-        let version = match (self, source) {
+        match (self, source) {
             (Self::Local(to), Self::Local(from_endpoint)) => {
-                return to.copy_written(from_endpoint, path, from, current, run, control);
+                to.copy_written(from_endpoint, path, from, current, run, control)
             }
             #[cfg(feature = "simulation")]
-            (Self::Memory(to), Self::Memory(from_endpoint)) => {
-                to.copy_from(from_endpoint, path, from, current, run)
-            }
+            (Self::Memory(to), Self::Memory(from_endpoint)) => to
+                .copy_from(from_endpoint, path, from, current, run)
+                .map(Written::unobserved),
             #[cfg(feature = "simulation")]
             (Self::Memory(_), _) | (_, Self::Memory(_)) => {
                 Err(ApplyError::Unsupported(path.clone()))
             }
             _ => crate::sftp::copy(self, source, path, from, current, run, control),
-        }?;
-        Ok(match self {
-            Self::Sftp(to) => to.written(path, version, run.options().metadata(), control),
-            _ => Written::unobserved(version),
-        })
+        }
     }
 
     /// Give `path` `source`'s synced metadata, leaving content alone.

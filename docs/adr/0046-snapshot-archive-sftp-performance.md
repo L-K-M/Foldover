@@ -44,7 +44,8 @@ A performance audit found four costs that grow with a pair's size:
   on the caller and reads its files on up to eight pooled sessions. As in ADR 0043, only the run's thread
   records results and asks the run's control. The handoff holds at most
   twice the worker count of queued, running and completed-but-unrecorded
-  owned jobs. Each folder's listing is released as its entries are handed
+  owned jobs: one file each, or up to four small files of a folder
+  ([ADR 0060](0060-sftp-small-files.md)). Each folder's listing is released as its entries are handed
   off; the walk does not retain the whole tree's file metadata. A single
   wide flat folder is still materialized by `Session::read_dir`. Late
   directory failures suppress any already read descendants. Content

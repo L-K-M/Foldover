@@ -12,9 +12,14 @@ use foldover_net::sftp::{Attributes, FileKind, Session};
 use foldover_proto::peer::IncomingKind;
 use foldover_types::{Digest, EntryContent, EntryKind, EntryVersion, ScanControl, SyncPath};
 
-use super::{DEFAULT_DIRECTORY, DEFAULT_FILE, PERMISSION_BITS, SftpEndpoint, write_error};
+use super::{
+    DEFAULT_DIRECTORY, DEFAULT_FILE, Listed, PERMISSION_BITS, SftpEndpoint, file_version,
+    write_error,
+};
 use crate::local::{Archiving, Carried};
-use crate::{ApplyError, Endpoint, Expected, ForeignMetadata, ObservedEntry, RunScope, ScanError};
+use crate::{
+    ApplyError, Endpoint, Expected, ForeignMetadata, ObservedEntry, RunScope, ScanError, Written,
+};
 
 /// What a source provides for one entry.
 enum Source<'a> {
@@ -138,7 +143,8 @@ impl Source<'_> {
     }
 }
 
-/// Make `to`'s `path` hold `from`'s entry and return the version stored.
+/// Make `to`'s `path` hold `from`'s entry and return the version stored,
+/// with the entry as observed after the write on a server.
 pub(crate) fn copy(
     to: &Endpoint,
     from: &Endpoint,
@@ -147,7 +153,7 @@ pub(crate) fn copy(
     current: Expected<'_>,
     run: &RunScope,
     control: &mut impl FnMut() -> ScanControl,
-) -> Result<EntryVersion, ApplyError> {
+) -> Result<Written, ApplyError> {
     copy_at(
         SystemTime::now(),
         to,
@@ -173,7 +179,7 @@ pub(super) fn copy_at(
     current: Expected<'_>,
     run: &RunScope,
     control: &mut impl FnMut() -> ScanControl,
-) -> Result<EntryVersion, ApplyError> {
+) -> Result<Written, ApplyError> {
     if let Endpoint::Sftp(_) = to {
         super::check_durability(run.options().durability(), path)?;
     }
@@ -191,7 +197,7 @@ pub(super) fn copy_at(
         Endpoint::Memory(_) => Err(ApplyError::Unsupported(path.clone())),
         Endpoint::Local(local) => {
             let destination = local.receiving(path, current, run, control)?;
-            match kind {
+            let received = match kind {
                 EntryKind::Directory => {
                     if destination.is_some() {
                         return Err(ApplyError::Unsupported(path.clone()));
@@ -239,7 +245,8 @@ pub(super) fn copy_at(
                     );
                     received.map_err(|error| failure.into_inner().unwrap_or(error))
                 }
-            }
+            };
+            received.map(Written::unobserved)
         }
         Endpoint::Sftp(remote) => {
             // Read an SFTP source link before holding the destination's
@@ -267,8 +274,7 @@ pub(super) fn copy_at(
                 _ => None,
             };
             let mut session = remote.session_unless_cancelled(control)?;
-            let destination = receiving_on(remote, &mut session, path, current, run, control)?;
-            send_on(
+            let sent = send_on(
                 remote,
                 &mut session,
                 &source,
@@ -276,11 +282,18 @@ pub(super) fn copy_at(
                 kind,
                 link_target.as_deref(),
                 expected,
-                destination.as_ref(),
+                current,
                 partial.as_ref(),
                 run,
                 control,
-            )
+            )?;
+            // `written` borrows a session of its own.
+            drop(session);
+            let policy = run.options().metadata();
+            Ok(match sent {
+                (version, Some(listed)) => SftpEndpoint::written_as(version, &listed, policy),
+                (version, None) => remote.written(path, version, policy, control),
+            })
         }
         Endpoint::Peer(remote) => {
             let kind = match kind {
@@ -315,10 +328,12 @@ pub(super) fn copy_at(
                         .map(|_| ())
                 },
             );
-            received.map_err(|error| match error {
-                error @ ApplyError::Write { .. } => failure.into_inner().unwrap_or(error),
-                error => error,
-            })
+            received
+                .map(Written::unobserved)
+                .map_err(|error| match error {
+                    error @ ApplyError::Write { .. } => failure.into_inner().unwrap_or(error),
+                    error => error,
+                })
         }
     }
 }
@@ -509,6 +524,9 @@ fn receiving_on(
     }
 }
 
+/// Send the entry to `path`, which must still hold `current`. Returns the
+/// stored version and, for a file, the stat it was placed with if the
+/// server gave one.
 #[allow(clippy::too_many_arguments)]
 fn send_on(
     remote: &SftpEndpoint,
@@ -518,11 +536,11 @@ fn send_on(
     kind: EntryKind,
     link_target: Option<&[u8]>,
     expected: EntryContent,
-    destination: Option<&Attributes>,
+    current: Expected<'_>,
     partial: Option<&super::Partial<'_>>,
     run: &RunScope,
     control: &mut impl FnMut() -> ScanControl,
-) -> Result<EntryVersion, ApplyError> {
+) -> Result<(EntryVersion, Option<Listed>), ApplyError> {
     let options = run.options();
     let policy = options.metadata();
     let metadata = source.metadata();
@@ -530,6 +548,16 @@ fn send_on(
         foldover_types::Propagation::Sync => metadata.permissions & PERMISSION_BITS,
         foldover_types::Propagation::Ignore => default,
     };
+    // A new file's destination is checked as its temporary opens.
+    let mut staging = None;
+    let destination = match (kind, current, partial) {
+        (EntryKind::File, Expected::Absent, None) => {
+            staging = Some(remote.stage_absent_on(session, path, synced_mode(DEFAULT_FILE))?);
+            None
+        }
+        _ => receiving_on(remote, session, path, current, run, control)?,
+    };
+    let destination = destination.as_ref();
     match kind {
         EntryKind::Directory => {
             if destination.is_some() {
@@ -541,7 +569,8 @@ fn send_on(
                     Ok(Some(_)) => ApplyError::DestinationChanged(path.clone()),
                     _ => write_error(path, source),
                 })?;
-            remote.placed_version_on(session, path, None, policy, control)
+            let version = remote.placed_version_on(session, path, None, policy, control)?;
+            Ok((version, None))
         }
         EntryKind::Symlink => {
             let target = link_target.expect("a symlink target is read before its destination");
@@ -549,7 +578,8 @@ fn send_on(
                 .stage_link_on(session, path.as_bytes(), target)
                 .map_err(|source| write_error(path, source))?;
             remote.place_on(session, &staged, path, destination, run)?;
-            remote.placed_version_on(session, path, None, policy, control)
+            let version = remote.placed_version_on(session, path, None, policy, control)?;
+            Ok((version, None))
         }
         EntryKind::File => {
             let failure = RefCell::new(None);
@@ -557,7 +587,7 @@ fn send_on(
             // A resumed copy sends only the rest; the source's digest of
             // the whole file stands for the bytes the server kept.
             let whole = Cell::new(None);
-            let staged = match partial {
+            let (staged, attributes) = match partial {
                 Some(partial) => {
                     let staged = remote.upload_partial_on(
                         session,
@@ -585,14 +615,16 @@ fn send_on(
                     if staged.is_err() && source_failed {
                         remote.discard_on(session, &partial.remote);
                     }
-                    staged
+                    staged.map(|staged| (staged, None))
                 }
-                None => remote.upload_on(
-                    session,
-                    path.as_bytes(),
-                    synced_mode(DEFAULT_FILE),
-                    options.durability(),
-                    |sink| {
+                None => {
+                    let staging = match staging.take() {
+                        Some(staging) => staging,
+                        None => remote
+                            .open_staging_on(session, path, synced_mode(DEFAULT_FILE))
+                            .map_err(|source| write_error(path, source))?,
+                    };
+                    remote.fill_staging_on(session, staging, metadata, policy, |sink| {
                         source
                             .push(
                                 path,
@@ -606,15 +638,18 @@ fn send_on(
                                 &failure,
                             )
                             .map(|_| ())
-                    },
-                ),
+                    })
+                }
             }
             .map_err(|source| failure.take().unwrap_or_else(|| write_error(path, source)))?;
             let digest = match whole.take() {
                 Some(digest) if partial.is_some() => digest,
                 _ => Digest::from_bytes(*digest.into_inner().finalize().as_bytes()),
             };
-            let version = remote.set_file_metadata_on(session, &staged, digest, metadata, policy);
+            let version = match attributes {
+                Some(attributes) => file_version(&attributes, digest, policy),
+                None => remote.set_file_metadata_on(session, &staged, digest, metadata, policy),
+            };
             let version = match version {
                 Ok(version) if version.content() == expected => version,
                 Ok(_) => {
@@ -626,8 +661,8 @@ fn send_on(
                     return Err(write_error(path, source));
                 }
             };
-            remote.place_on(session, &staged, path, destination, run)?;
-            Ok(version)
+            let listed = remote.place_on(session, &staged, path, destination, run)?;
+            Ok((version, listed))
         }
     }
 }
