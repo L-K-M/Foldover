@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Linux sync progress updates in place instead of rebuilding the page, keeps
+  keyboard focus and scroll position, and shows copy speed and estimated time
+  left when the agent has measured them.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

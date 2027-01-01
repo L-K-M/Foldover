@@ -109,6 +109,7 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    progress: RefCell<Option<preview::Progress>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -189,6 +190,7 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            progress: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
@@ -270,12 +272,19 @@ impl Window {
                 return;
             }
             if let Ok(status @ SyncStatus::Working { .. }) = result {
-                let mut state = self.snapshot.borrow_mut();
-                if let Some(state) = state.as_mut()
-                    && status != state.status
-                {
-                    state.status = status;
-                    self.show_pair(state);
+                let changed = {
+                    let mut state = self.snapshot.borrow_mut();
+                    if let Some(state) = state.as_mut()
+                        && status != state.status
+                    {
+                        state.status = status;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.refresh_working();
                 }
                 return;
             }
@@ -344,18 +353,59 @@ impl Window {
             self.win.set_content(Some(&self.split));
         }
         let previous = self.snapshot.borrow();
+        let progress_only = previous.as_ref().is_some_and(|old| {
+            old.active == state.active
+                && old.pairs == state.pairs
+                && old.paused == state.paused
+                && old.safe_mode == state.safe_mode
+                && matches!((&old.status, &state.status),
+                    (SyncStatus::Working { job: old_job, pair: old_pair, .. },
+                     SyncStatus::Working { job, pair, .. })
+                        if old_job == job && old_pair == pair)
+        });
         let changed = previous
             .as_ref()
             .is_none_or(|s| s.pairs != state.pairs || s.paused != state.paused);
         if changed {
             self.show_sidebar(&state);
         }
-        if previous.as_ref() != Some(&state) {
+        if progress_only {
+            self.update_progress();
+        } else if previous.as_ref() != Some(&state) {
             self.selected.set(state.active);
             self.show_pair(&state);
         }
         drop(previous);
         self.snapshot.replace(Some(state));
+    }
+
+    fn refresh_working(self: &Rc<Self>) {
+        let same_job = {
+            let snapshot = self.snapshot.borrow();
+            let Some(SyncStatus::Working { job, pair, .. }) = snapshot.as_ref().map(|s| &s.status)
+            else {
+                return;
+            };
+            self.progress
+                .borrow()
+                .as_ref()
+                .is_some_and(|progress| progress.job == *job && &progress.pair == pair)
+        };
+        if same_job {
+            self.update_progress();
+        } else if let Some(snapshot) = self.snapshot.borrow().as_ref() {
+            self.show_pair(snapshot);
+        }
+    }
+
+    fn update_progress(self: &Rc<Self>) {
+        let snapshot = self.snapshot.borrow();
+        let Some(status) = snapshot.as_ref().map(|s| &s.status) else {
+            return;
+        };
+        if let Some(progress) = self.progress.borrow_mut().as_mut() {
+            progress.update(status);
+        }
     }
 
     fn offline(self: &Rc<Self>, message: &str) {

@@ -5,8 +5,8 @@ use adw::{
 };
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPairContext,
+    SyncPreview, SyncProgress, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -41,8 +41,81 @@ impl Review {
     }
 }
 
+pub(super) struct Progress {
+    job: SyncJob,
+    pair: SyncPairContext,
+    heading: gtk::Label,
+    detail: gtk::Label,
+    bar: gtk::ProgressBar,
+    cancel: gtk::Button,
+}
+
+impl Progress {
+    fn new(ui: &Rc<Window>, id: PairId, job: SyncJob, pair: &SyncPairContext) -> Self {
+        let heading = label("");
+        let detail = label("");
+        let bar = gtk::ProgressBar::new();
+        bar.set_show_text(false);
+        bar.update_property(&[
+            gtk::accessible::Property::Label("Sync progress"),
+            gtk::accessible::Property::ValueMax(1.),
+            gtk::accessible::Property::ValueNow(0.),
+        ]);
+        let cancel = button("Cancel", ui, move |ui| {
+            ui.perform(async move {
+                call(async move { agent::cancel_sync(&SOCKET, id).await })
+                    .await
+                    .map(|_| ())
+            });
+        });
+        Self {
+            job,
+            pair: pair.clone(),
+            heading,
+            detail,
+            bar,
+            cancel,
+        }
+    }
+
+    fn update(&self, status: &SyncStatus) {
+        let SyncStatus::Working {
+            cancelling,
+            progress,
+            ..
+        } = status
+        else {
+            return;
+        };
+        let action = match self.job {
+            SyncJob::Preview => "Comparing folders",
+            SyncJob::Run => "Syncing",
+            SyncJob::Undo => "Undoing sync",
+        };
+        self.heading
+            .set_text(if *cancelling { "Stopping…" } else { action });
+        self.cancel.set_sensitive(!cancelling);
+        let text = progress_text(progress);
+        self.detail.set_text(&text);
+        if progress.changes > 0 {
+            let applied = progress.applied.min(progress.changes);
+            self.bar
+                .set_fraction(applied as f64 / progress.changes as f64);
+            self.bar.update_property(&[
+                gtk::accessible::Property::Label(&text),
+                gtk::accessible::Property::ValueNow(applied as f64),
+                gtk::accessible::Property::ValueMax(progress.changes as f64),
+            ]);
+            self.bar.set_visible(true);
+        } else {
+            self.bar.set_visible(false);
+        }
+    }
+}
+
 impl Window {
     pub(super) fn show_pair(self: &Rc<Self>, state: &Snapshot) {
+        self.progress.take();
         clear(&self.tools);
         clear(&self.actions);
         self.detail.set_reveal_bottom_bars(false);
@@ -148,47 +221,19 @@ impl Window {
                 progress,
                 pair: context,
             } => {
-                let action = match job {
-                    SyncJob::Preview => "Comparing folders",
-                    SyncJob::Run => "Syncing",
-                    SyncJob::Undo => "Undoing sync",
-                };
-                let heading = if *cancelling { "Stopping…" } else { action };
                 actions.append(&gtk::Spinner::builder().spinning(true).build());
-                actions.append(&label(heading));
-                let cancel = button("Cancel", self, move |ui| {
-                    ui.perform(async move {
-                        call(async move { agent::cancel_sync(&SOCKET, id).await })
-                            .await
-                            .map(|_| ())
-                    });
-                });
-                cancel.set_sensitive(!cancelling);
-                actions.append(&cancel);
+                let progress = Progress::new(self, id, *job, context);
+                actions.append(&progress.heading);
+                actions.append(&progress.cancel);
+                progress.update(&state.status);
+                body.append(&progress.detail);
+                body.append(&progress.bar);
+                self.progress.replace(Some(progress));
                 if context.revision != pair.config.revision() {
                     body.append(&label(&format!(
                         "This job is using the previous folders\nA  {}\nB  {}",
                         path(&context.left_root),
                         path(&context.right_root)
-                    )));
-                }
-                if let Some(owner) = &progress.waiting_for {
-                    body.append(&label(&format!("Waiting for {owner} to finish.")));
-                } else if progress.changes > 0 {
-                    let bar = gtk::ProgressBar::new();
-                    bar.set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
-                    body.append(&bar);
-                    body.append(&label(&format!(
-                        "{} of {} changes applied · {} of {} copied",
-                        progress.applied,
-                        progress.changes,
-                        size(progress.copied),
-                        size(progress.bytes)
-                    )));
-                } else {
-                    body.append(&label(&format!(
-                        "{} items found · {} checked",
-                        progress.listed, progress.checked
                     )));
                 }
             }
@@ -644,6 +689,120 @@ fn summary(plan: &SyncPreview) -> String {
         "No changes".into()
     } else {
         parts.join(" · ")
+    }
+}
+
+fn progress_text(progress: &SyncProgress) -> String {
+    if let Some(owner) = &progress.waiting_for {
+        return format!("Waiting for {owner} to finish.");
+    }
+    let mut text = if progress.changes > 0 {
+        format!(
+            "{} of {} changes applied · {} of {} copied",
+            progress.applied,
+            progress.changes,
+            size(progress.copied),
+            size(progress.bytes)
+        )
+    } else {
+        format!(
+            "{} items found · {} checked",
+            progress.listed, progress.checked
+        )
+    };
+    if progress.changes > 0 && progress.rate > 0 {
+        text.push_str(&format!(" · {}/s", size(progress.rate)));
+        if let Some(seconds) = seconds_left(progress) {
+            text.push_str(&format!(" · about {} left", duration(seconds)));
+        }
+    }
+    text
+}
+
+fn seconds_left(progress: &SyncProgress) -> Option<u64> {
+    if progress.rate == 0 || progress.bytes <= progress.copied {
+        return None;
+    }
+    let remaining = progress.bytes - progress.copied;
+    Some(remaining / progress.rate + u64::from(remaining % progress.rate != 0))
+}
+
+fn duration(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} sec")
+    } else if seconds < 3600 {
+        format!("{} min", seconds / 60)
+    } else if seconds < 7200 {
+        "1 hr".into()
+    } else {
+        format!("{} hrs", seconds / 3600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_progress_does_not_invent_a_percentage() {
+        let progress = SyncProgress {
+            listed: 10_000,
+            checked: 20,
+            ..Default::default()
+        };
+        assert_eq!(progress_text(&progress), "10,000 items found · 20 checked");
+    }
+
+    #[test]
+    fn copy_progress_shows_rate_and_rounded_remaining_time() {
+        let progress = SyncProgress {
+            changes: 10,
+            applied: 2,
+            bytes: 1_000,
+            copied: 250,
+            rate: 100,
+            ..Default::default()
+        };
+        let text = progress_text(&progress);
+        assert!(text.contains("2 of 10 changes applied"), "{text}");
+        assert!(text.contains("about 8 sec left"), "{text}");
+    }
+
+    #[test]
+    fn copy_progress_waits_for_a_measured_rate() {
+        let progress = SyncProgress {
+            changes: 1,
+            bytes: 1_000,
+            rate: 0,
+            ..Default::default()
+        };
+        assert!(!progress_text(&progress).contains("left"));
+    }
+
+    #[test]
+    fn completed_copies_have_no_remaining_time() {
+        let progress = SyncProgress {
+            changes: 1,
+            applied: 1,
+            bytes: u64::MAX,
+            copied: u64::MAX,
+            rate: u64::MAX,
+            ..Default::default()
+        };
+        assert_eq!(seconds_left(&progress), None);
+        assert!(!progress_text(&progress).contains("left"));
+    }
+
+    #[test]
+    fn waiting_progress_does_not_claim_copy_speed() {
+        let progress = SyncProgress {
+            changes: 1,
+            bytes: 1_000,
+            rate: 100,
+            waiting_for: Some("Studio".into()),
+            ..Default::default()
+        };
+        assert_eq!(progress_text(&progress), "Waiting for Studio to finish.");
     }
 }
 
