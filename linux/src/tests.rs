@@ -74,6 +74,16 @@ fn review_and_sync() {
         ("Folder B", format!("{dir}/B")),
     ] {
         let entry = wait(|| find(form.as_ref(), &|e: &adw::EntryRow| e.title() == field));
+        if field == "Folder B" {
+            entry.set_text("sftp://server/~/Notes");
+            let warning = find(form.as_ref(), &|label: &gtk::Label| {
+                label.text().contains("trusted server")
+            });
+            assert!(
+                warning.is_some(),
+                "show SFTP limits before contacting the server"
+            );
+        }
         entry.set_text(&value);
     }
     let schedule = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Schedule"));

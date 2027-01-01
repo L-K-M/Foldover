@@ -31,7 +31,9 @@ Removal leaves your folders, archives and saved pairs in place.
 
 1. Choose **New pair** (Ctrl+N). Name the pair and select two existing
    folders. For SFTP, enter an address such as `sftp://user@host/~/Photos`.
-   Set up SSH access and verify the server's host key first.
+   Use a trusted server and verify its SSH host key first. Server-side
+   link changes can redirect access outside the selected folder.
+   [SFTP limits](../docs/guide/nas-and-sftp.md) also apply on Linux.
 2. Choose **Two-way sync**, **Backup** or **Mirror**. A backup keeps
    destination-only files. A mirror archives them. Leave the schedule
    on **Manual** for the first run. An automatic schedule can start

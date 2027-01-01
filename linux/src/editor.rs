@@ -126,6 +126,27 @@ impl Fields {
         folders.add(&right);
         body.append(&folders);
 
+        let notice = label(
+            "Use SFTP only with a trusted server. Changes to links on the server can redirect access outside the selected folder. SFTP omits extended attributes and ACLs. Files with resource forks cannot be copied.",
+        );
+        let update_notice = glib::clone!(
+            #[weak]
+            left,
+            #[weak]
+            right,
+            #[weak]
+            notice,
+            move |_: &adw::EntryRow| {
+                notice.set_visible(
+                    left.text().starts_with("sftp://") || right.text().starts_with("sftp://"),
+                );
+            }
+        );
+        update_notice(&left);
+        left.connect_changed(update_notice.clone());
+        right.connect_changed(update_notice);
+        body.append(&notice);
+
         let settings = adw::PreferencesGroup::new();
         let selected = draft.map_or(SyncMode::Sync, PairDraft::mode);
         let mode = adw::ComboRow::builder()
