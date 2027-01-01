@@ -8,13 +8,19 @@ pub use foldover_endpoint::{
     PeerIdentity, PeerLink, PendingPairing, Presence, serve_folder,
 };
 
-/// This Mac's identity for other Macs: the one in the Keychain on macOS,
-/// a fresh one per agent start elsewhere (no Mac-to-Mac outside macOS).
+/// Use the desktop credential store so a restart keeps existing pairings.
+/// Standalone headless builds retain their session-only identity.
 pub fn peer_identity() -> Result<PeerIdentity, LinkError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-keyring")
+    ))]
     return foldover_endpoint::load_peer_identity()
         .map_err(|error| LinkError::Identity(error.to_string()));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-keyring")
+    )))]
     Ok(PeerIdentity::generate()?)
 }
 

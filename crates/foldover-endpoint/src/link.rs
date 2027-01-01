@@ -51,27 +51,27 @@ const MAX_NAME_BYTES: usize = 256;
 pub enum LinkError {
     #[error(transparent)]
     Peer(#[from] PeerError),
-    #[error("That Mac is not waiting for this pairing")]
+    #[error("That device is not waiting for this pairing")]
     NoSuchPairing,
-    #[error("That Mac runs another Foldover version; update both Macs and pair again")]
+    #[error("That device runs another Foldover version. Update both devices and pair again")]
     Protocol,
-    #[error("This Mac's identity for other Macs is unavailable: {0}")]
+    #[error("This device's identity for other devices is unavailable: {0}")]
     Identity(String),
     #[error(
-        "That Mac is not open for pairing on this network; open pairing on it, or give its address"
+        "That device is not open for pairing on this network. Open pairing on it, or give its address"
     )]
     NotNearby,
     #[error("{0}")]
     Discovery(String),
-    #[error("That Mac is not paired with this one")]
+    #[error("That device is not paired with this one")]
     NotPaired,
-    #[error("That Mac is not on this network; check that it is awake and runs Foldover")]
+    #[error("That device is not on this network. Check that it is awake and runs Foldover")]
     Unreachable,
-    #[error("This Mac stopped talking to other Macs")]
+    #[error("This device stopped talking to other devices")]
     Closed,
     #[error("The peer operation was cancelled")]
     Cancelled,
-    #[error("That Mac stopped answering")]
+    #[error("That device stopped answering")]
     TimedOut,
 }
 
@@ -381,10 +381,21 @@ impl PeerLink {
 
     /// Record this Mac's person's answer for `device`'s code.
     pub fn decide(&self, device: DeviceId, decision: Decision) -> Result<(), LinkError> {
+        self.decide_code(device, decision, None)
+    }
+
+    /// Match the displayed code and take its sender under the same lock.
+    pub fn decide_code(
+        &self,
+        device: DeviceId,
+        decision: Decision,
+        code: Option<u32>,
+    ) -> Result<(), LinkError> {
         let sender = self
             .state()
             .pending
             .get_mut(&device)
+            .filter(|pending| code.is_none_or(|code| pending.code == code))
             .and_then(|pending| pending.decide.take())
             .ok_or(LinkError::NoSuchPairing)?;
         sender.send(decision).map_err(|_| LinkError::NoSuchPairing)

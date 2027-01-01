@@ -39,6 +39,15 @@ pub struct PeerKey {
     pub device: String,
 }
 
+/// Graphical clients echo the displayed code. Older CLI and Mac clients
+/// identify a pending decision by device alone.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerAnswer {
+    pub device: String,
+    pub code: Option<u32>,
+}
+
 /// A code waiting for this Mac's person to compare and confirm.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

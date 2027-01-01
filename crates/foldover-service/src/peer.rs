@@ -13,8 +13,8 @@ use foldover_engine::{
 use foldover_proto::local::{
     INTERNAL_ERROR, INVALID_PARAMS, MAX_PAIRING_MINUTES, PEER_CANCEL, PEER_CONFIRM, PEER_PAIR,
     PEER_PAIRING_CLOSE, PEER_PAIRING_OPEN, PEER_REVOKE, PEER_SHARES, PEER_STATUS, PEER_UNAVAILABLE,
-    PeerDeviceRecord, PeerKey, PeerNearbyRecord, PeerPair, PeerPairingOpen, PeerPendingRecord,
-    PeerShareList, PeerShareRecord, PeerStatus, Request, RpcError,
+    PeerAnswer, PeerDeviceRecord, PeerKey, PeerNearbyRecord, PeerPair, PeerPairingOpen,
+    PeerPendingRecord, PeerShareList, PeerShareRecord, PeerStatus, Request, RpcError,
 };
 use foldover_proto::peer::{OfferedShare, PeerCall, PeerReply};
 use foldover_types::DeviceId;
@@ -232,13 +232,13 @@ pub(crate) async fn handle(
             return encode(record(&pending));
         }
         PEER_CONFIRM | PEER_CANCEL => {
-            let params: PeerKey = parameters(request)?;
+            let params: PeerAnswer = parameters(request)?;
             let decision = if request.method() == PEER_CONFIRM {
                 Decision::Confirm
             } else {
                 Decision::Cancel
             };
-            link.decide(device(&params.device)?, decision)
+            link.decide_code(device(&params.device)?, decision, params.code)
                 .map_err(|error| RpcError::new(INVALID_PARAMS, error.to_string()))?;
         }
         PEER_SHARES => {

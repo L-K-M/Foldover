@@ -73,6 +73,22 @@ fn review_and_sync() {
     });
     ui.win.set_default_size(380, 580);
     wait(|| (1..=420).contains(&ui.win.width()).then_some(()));
+    gio::prelude::ActionGroupExt::activate_action(&ui.win, "devices", None);
+    let devices = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(devices.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Start discovery") && b.is_mapped()
+        })
+    });
+    assert!(
+        runtime
+            .block_on(agent::peer_status(&SOCKET))
+            .unwrap()
+            .device
+            .is_none()
+    );
+    devices.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "new", None);
     let form = wait(|| ui.win.visible_dialog());
     let mode = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Mode"));

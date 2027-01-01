@@ -131,7 +131,17 @@ async fn both_confirmations_pin_both_macs_and_one_pins_nothing() {
     let other = pending_on(&b, a.device()).await;
     assert_eq!((other.code, other.name.as_str()), (shown.code, "Laptop"));
 
-    a.decide(b.device(), Decision::Confirm).unwrap();
+    // A refreshed pairing for the same device must reject an older dialog.
+    assert!(matches!(
+        a.decide_code(
+            b.device(),
+            Decision::Confirm,
+            Some((shown.code + 1) % 1_000_000)
+        ),
+        Err(LinkError::NoSuchPairing)
+    ));
+    a.decide_code(b.device(), Decision::Confirm, Some(shown.code))
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!a.is_paired(b.device()) && !b.is_paired(a.device()));
 

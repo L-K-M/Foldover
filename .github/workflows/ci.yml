@@ -66,15 +66,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libadwaita-1-dev libgtk-4-dev desktop-file-utils \
+            libsecret-1-dev gnome-keyring appstream appstream-compose flatpak \
             dpkg-dev dbus-x11 xvfb xauth librsvg2-common adwaita-icon-theme
       - name: Check the GTK client
         run: |
-          cargo clippy --locked -p foldover-gtk --features desktop --all-targets -- -D warnings
+          cargo clippy --locked -p foldover-gtk -p foldoverd --features foldover-gtk/desktop,foldoverd/linux-keyring --all-targets -- -D warnings
           cargo test --locked -p foldover-gtk --features desktop
       - name: Build, package and test the desktop app
         run: |
           scripts/build.sh app
           desktop-file-validate linux/ch.lkmc.foldover.desktop
+          appstreamcli validate --no-net linux/ch.lkmc.foldover.metainfo.xml
           version="$(dist/foldoverd --version | cut -d' ' -f2)"
           bash linux/package.sh "$version"
           sudo apt-get install -y ./dist/foldover_*.deb
@@ -83,11 +85,50 @@ jobs:
           cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
           systemd-analyze verify --man=no /usr/lib/systemd/user/foldoverd.service
           bash linux/smoke.sh
-      - name: Upload the Debian package
+          python3 linux/peer-smoke.py
+          bash linux/package-flatpak.sh
+      - name: Upload the Debian package and Flatpak
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Foldover-Linux-amd64
-          path: dist/foldover_*.deb
+          path: |
+            dist/foldover_*.deb
+            dist/Foldover-*.flatpak
+          if-no-files-found: error
+
+  linux-fedora:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and install the RPM on Fedora 45
+        run: |
+          # Use the workspace's pinned compiler, linking against Fedora libraries.
+          rustup show
+          docker run --rm -i -v "$PWD:/src" -w /src \
+            -v "$(rustc --print sysroot):/opt/rust:ro" -e CARGO_BUILD_JOBS=2 \
+            quay.io/fedora/fedora:45 bash -eu -o pipefail <<'FEDORA'
+          export PATH=/opt/rust/bin:$PATH
+          dnf -y install gcc gcc-c++ make findutils python3 pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel libsecret-devel rpm-build systemd-rpm-macros \
+            desktop-file-utils appstream
+          scripts/build.sh app
+          desktop-file-validate linux/ch.lkmc.foldover.desktop
+          appstreamcli validate --no-net linux/ch.lkmc.foldover.metainfo.xml
+          bash linux/package-rpm.sh "$(dist/foldoverd --version | cut -d' ' -f2)"
+          dnf -y install ./dist/*.rpm
+          rpm -V foldover
+          cmp dist/foldover-gtk /usr/bin/foldover-gtk
+          cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
+          foldoverd --version
+          FEDORA
+      - name: Upload the Fedora package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Foldover-Fedora-x86_64
+          path: dist/foldover-*.rpm
           if-no-files-found: error
 
   deny:
@@ -135,7 +176,7 @@ jobs:
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       - name: shellcheck scripts/*.sh
-        run: shellcheck scripts/*.sh linux/*.sh
+        run: shellcheck scripts/*.sh linux/*.sh linux/flatpak-launch
 
       - name: build.sh --install against a fake macOS toolchain
         run: bash scripts/test-build-install.sh
@@ -290,7 +331,7 @@ jobs:
   # Report a result even when a prerequisite failed or was skipped.
   ci:
     if: always()
-    needs: [rust, linux-desktop, deny, shellcheck, docs, macos]
+    needs: [rust, linux-desktop, linux-fedora, deny, shellcheck, docs, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -2,9 +2,10 @@
 Type=Application
 Name=Foldover
 Comment=Folder sync with a preview of every change
-Exec=/usr/bin/foldover-gtk
+Exec=foldover-gtk
 Icon=ch.lkmc.foldover
 Terminal=false
 Categories=Utility;FileTools;
 Keywords=folder;sync;synchronize;backup;SFTP;NAS;
 StartupNotify=true
+DBusActivatable=false

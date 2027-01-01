@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+linux-keyring = ["foldover-engine/linux-keyring"]
+
 [dependencies]
 foldover-engine = { path = "../foldover-engine" }
 foldover-proto = { path = "../foldover-proto" }

@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+linux-keyring = ["foldover-endpoint/linux-keyring"]
+
 [dependencies]
 blake3 = "1.8.2"
 foldover-types = { path = "../foldover-types" }

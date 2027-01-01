@@ -10,8 +10,17 @@ All notable changes to this project are documented here. The format follows
 
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
-  files. The Debian package includes the CLI and an optional systemd user
-  service for background syncs.
+  files. The GNOME window shows which way each file will travel and keeps
+  the sync controls visible in long previews.
+- Fedora 45, Debian 13 and Ubuntu 24.04 packages include the desktop app,
+  CLI and an optional systemd user service. GNOME Software can show
+  Foldover’s icon and description.
+- Pair Linux computers and Macs on the local network, compare the code on
+  both screens and choose which folders to share. Native Linux builds keep
+  their device identity in the login keyring.
+- A Flatpak preview syncs folders you choose while the app is open.
+  Distributors can prepare signed DNF, APT and Flatpak repositories for
+  updates through the desktop software manager.
 
 ### Fixed
 

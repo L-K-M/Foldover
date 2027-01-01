@@ -3,6 +3,18 @@
   "spdx_dir": "spdx",
   "crates": [
     {
+      "name": "libsecret",
+      "version": "0.9.0",
+      "files": ["rust/libsecret-LICENSE.txt"],
+      "reason": "No license file in the crate. Verbatim MIT text from gitlab.gnome.org/World/Rust/libsecret-rs at source commit 7e6720f87b61cbc832b4ca998211d7c499df32a0, LICENSE"
+    },
+    {
+      "name": "libsecret-sys",
+      "version": "0.9.0",
+      "files": ["rust/libsecret-LICENSE.txt"],
+      "reason": "The sys crate in the same repository at the same source commit also omits its common MIT license file"
+    },
+    {
       "name": "objc2",
       "version": "0.6.5",
       "files": ["rust/objc2-LICENSE-MIT.txt"],

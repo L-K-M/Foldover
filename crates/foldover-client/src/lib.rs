@@ -37,7 +37,7 @@ use foldover_proto::local::{
 };
 use foldover_proto::local::{
     PEER_CANCEL, PEER_CONFIRM, PEER_PAIR, PEER_PAIRING_CLOSE, PEER_PAIRING_OPEN, PEER_REVOKE,
-    PEER_START, PEER_STATUS, PeerKey, PeerPair, PeerPairingOpen,
+    PEER_START, PEER_STATUS, PeerAnswer, PeerKey, PeerPair, PeerPairingOpen,
 };
 use foldover_proto::local::{PEER_SHARES, SHARE_ADD, SHARE_LIST, SHARE_REMOVE, ShareAdd, ShareKey};
 pub use foldover_proto::local::{
@@ -596,6 +596,21 @@ pub async fn confirm_pairing(
     device: DeviceId,
 ) -> Result<PeerStatus, Error> {
     peer_call(location, PEER_CONFIRM, device).await
+}
+
+/// Confirm only the pending request whose code the user reviewed.
+pub async fn confirm_pairing_code(
+    location: &SocketLocation,
+    device: DeviceId,
+    code: u32,
+) -> Result<PeerStatus, Error> {
+    let params = serde_json::to_value(PeerAnswer {
+        device: device.to_string(),
+        code: Some(code),
+    })?;
+    Ok(serde_json::from_value(
+        call(location, PEER_CONFIRM, Some(params)).await?,
+    )?)
 }
 
 pub async fn cancel_pairing(

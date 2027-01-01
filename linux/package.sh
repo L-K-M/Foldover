@@ -12,14 +12,10 @@ arch="$(dpkg --print-architecture)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
-mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/doc/foldover" "$pkg/usr/share/foldover" "$work/debian"
-install -m 0755 dist/foldover{,d,-gtk} "$pkg/usr/bin/"
-install -m 0644 dist/Third-Party-Notices.txt dist/Rust-Licenses.html "$pkg/usr/share/foldover/"
+mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/doc/foldover" "$work/debian"
+bash linux/stage.sh "$pkg/usr"
 install -m 0644 LICENSE "$pkg/usr/share/doc/foldover/copyright"
 printf '\nBundled component licenses are in /usr/share/foldover/.\n' >> "$pkg/usr/share/doc/foldover/copyright"
-install -Dm 0644 linux/ch.lkmc.foldover.desktop "$pkg/usr/share/applications/ch.lkmc.foldover.desktop"
-install -Dm 0644 apple/Foldover/Assets.xcassets/AppIcon.appiconset/icon-256.png \
-  "$pkg/usr/share/icons/hicolor/256x256/apps/ch.lkmc.foldover.png"
 install -Dm 0644 linux/foldoverd.service "$pkg/usr/lib/systemd/user/foldoverd.service"
 
 # Resolve the actual ABI requirements of this build, including GTK and
@@ -44,6 +40,7 @@ Section: utils
 Priority: optional
 Homepage: https://github.com/L-K-M/Foldover
 Depends: $libs, openssh-client, adwaita-icon-theme, librsvg2-common
+Recommends: gnome-keyring
 Description: Folder sync with a preview of every change
  Sync folders on local disks, mounted shares and SFTP servers.
  Includes the GTK desktop app, command line and background agent.

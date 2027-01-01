@@ -1,5 +1,6 @@
 //! Native desktop client. Only the agent touches the catalog or synced files.
 
+mod devices;
 mod editor;
 mod history;
 mod preview;
@@ -12,6 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use widgets::*;
+
+fn sandboxed() -> bool {
+    std::env::var("FLATPAK_ID").as_deref() == Ok("ch.lkmc.foldover")
+}
 
 const SOCKET: SocketLocation = SocketLocation::Default;
 
@@ -34,6 +39,7 @@ fn main() -> glib::ExitCode {
         }
     });
     app.set_accels_for_action("win.new", &["<Control>n"]);
+    app.set_accels_for_action("win.devices", &["<Control>d"]);
     app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
     app.set_accels_for_action("window.close", &["<Control>w", "<Control>q"]);
     app.run()
@@ -100,6 +106,7 @@ struct Window {
     title: adw::WindowTitle,
     tools: gtk::Box,
     banner: adw::Banner,
+    actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
     epoch: Cell<u64>,
@@ -131,11 +138,22 @@ impl Window {
         let new = icon("list-add-symbolic", "New pair (Ctrl+N)");
         new.set_action_name(Some("win.new"));
         bar.pack_start(&new);
-        let refresh = icon("view-refresh-symbolic", "Refresh (Ctrl+R)");
-        refresh.set_action_name(Some("win.refresh"));
-        bar.pack_end(&refresh);
+        let menu = gio::Menu::new();
+        if !sandboxed() {
+            menu.append(Some("Devices"), Some("win.devices"));
+        }
+        menu.append(Some("Refresh"), Some("win.refresh"));
+        menu.append(Some("About Foldover"), Some("win.about"));
+        bar.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Main menu")
+                .primary(true)
+                .menu_model(&menu)
+                .build(),
+        );
         sidebar.add_top_bar(&bar);
-        split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Folder pairs")));
+        split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Foldover")));
 
         let detail = adw::ToolbarView::new();
         let bar = adw::HeaderBar::new();
@@ -147,6 +165,17 @@ impl Window {
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
         detail.add_top_bar(&banner);
+        let actions = horizontal();
+        actions.set_margin_start(18);
+        actions.set_margin_end(18);
+        actions.set_margin_top(10);
+        actions.set_margin_bottom(10);
+        detail.add_bottom_bar(
+            &adw::Clamp::builder()
+                .maximum_size(900)
+                .child(&actions)
+                .build(),
+        );
         split.set_content(Some(&adw::NavigationPage::new(&detail, "Foldover")));
 
         let ui = Rc::new(Self {
@@ -157,6 +186,7 @@ impl Window {
             title,
             tools,
             banner,
+            actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
             epoch: Cell::new(0),
@@ -168,6 +198,21 @@ impl Window {
             }
         });
         ui.action("refresh", |ui| ui.refresh(None));
+        if !sandboxed() {
+            ui.action("devices", devices::show);
+        }
+        ui.action("about", |ui| {
+            adw::AboutDialog::builder()
+                .application_name("Foldover")
+                .application_icon("ch.lkmc.foldover")
+                .version(agent::version())
+                .developer_name("Foldover contributors")
+                .website("https://github.com/L-K-M/Foldover")
+                .issue_url("https://github.com/L-K-M/Foldover/issues")
+                .license("Released into the public domain under the Unlicense.")
+                .build()
+                .present(Some(&ui.win));
+        });
         ui.win.present();
         // Keep the controller alive only for the visible window. Background
         // refreshes never replace an open dialog or outrun a user's command.
@@ -323,22 +368,29 @@ impl Window {
         actions.set_halign(gtk::Align::Center);
         actions.append(&button("Try again", self, |ui| ui.refresh(None)));
         #[cfg(target_os = "linux")]
-        actions.append(&primary(button("Start agent", self, |ui| {
-            ui.perform(async {
-                tokio::task::spawn_blocking(foldover_host::start_user_agent)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                // Type=simple can return before the agent has bound its socket.
-                for _ in 0..30 {
-                    if call(agent::agent_status(&SOCKET)).await.is_ok() {
-                        break;
+        if !sandboxed() {
+            actions.append(&primary(button("Start agent", self, |ui| {
+                ui.perform(async {
+                    tokio::task::spawn_blocking(foldover_host::start_user_agent)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                    // Type=simple can return before the agent has bound its socket.
+                    for _ in 0..30 {
+                        if call(agent::agent_status(&SOCKET)).await.is_ok() {
+                            break;
+                        }
+                        glib::timeout_future(Duration::from_millis(100)).await;
                     }
-                    glib::timeout_future(Duration::from_millis(100)).await;
-                }
-                Ok(())
-            });
-        })));
+                    Ok(())
+                });
+            })));
+        }
+        if sandboxed() {
+            page.set_description(Some(
+                "Close Foldover and open it again to restart the agent.",
+            ));
+        }
         page.set_child(Some(&actions));
         view.set_content(Some(&page));
         self.win.set_content(Some(&view));
@@ -358,6 +410,16 @@ impl Window {
                 mode(draft.mode())
             };
             let row = row(draft.name(), subtitle);
+            let glyph = if pair.automation == Automation::Paused {
+                "media-playback-pause-symbolic"
+            } else {
+                match draft.mode() {
+                    agent::SyncMode::Sync => "view-refresh-symbolic",
+                    agent::SyncMode::Backup { .. } => "drive-harddisk-symbolic",
+                    agent::SyncMode::Mirror { .. } => "view-mirror-symbolic",
+                }
+            };
+            row.add_prefix(&gtk::Image::from_icon_name(glyph));
             row.set_activatable(true);
             row.set_title_lines(1);
             row.set_tooltip_text(Some(draft.name()));
@@ -407,6 +469,16 @@ impl Window {
                     .map(|_| ())
                 });
             });
+            toggle.set_child(Some(
+                &adw::ButtonContent::builder()
+                    .icon_name(if paused {
+                        "media-playback-start-symbolic"
+                    } else {
+                        "media-playback-pause-symbolic"
+                    })
+                    .label(label)
+                    .build(),
+            ));
             toggle.add_css_class("flat");
             toggle.set_margin_bottom(6);
             pane.append(&toggle);
