@@ -17,6 +17,13 @@ Linux consolidation 2 January 2027: session 08 reviewed the native GTK port at
 implementation evidence, not merged delivery. Their CI was still queued when
 this section was prepared; update that status from the PRs before release.
 
+A later pass (session 06) added the LIN-08-18–LIN-08-27 entries and marked the
+partial deliveries from open PRs 342, 367 and 368 in the relevant LIN
+entries. Findings already covered elsewhere are not repeated: the menu and
+shortcut help is covered by LIN-08-06, the archive run counts/bytes are covered
+by LIN-08-10, and the novel ideas are retained in their existing
+SOL/F-STEP/MIMO entries.
+
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
 files and interrupted large transfers. Linux source and CI evidence, simulations
 and microbenchmarks do not qualify physical NAS behavior, native frame time,
@@ -177,6 +184,11 @@ first 1,000 runs is reachable without loading every run.
 
 usability and visual design — nice-to-have
 
+Status: partially delivered in open PR 368. The offline status now replaces only
+the detail content, so the split view, sidebar and window chrome remain. The
+remaining fix items (retain the last known sidebar, distinguish stopped,
+starting, unavailable and safe mode) stay open.
+
 Evidence: `Window::offline` replaces the whole split view with a status page,
 discarding the selected pair and sidebar. Native recovery offers Start agent;
 Flatpak asks the user to close and reopen.
@@ -192,6 +204,9 @@ status is presented as current.
 ### LIN-08-10: Make Linux history and archives scannable
 
 visual issues and usability — nice-to-have
+
+Status: partial delivery in open PR 342. The empty archive and history states
+now add explanatory lines.
 
 Evidence: each history row carries seven counters and an optional message in a
 long subtitle. Archive rows show a date while the run name is tooltip-only.
@@ -312,6 +327,10 @@ instead of inferring speed from code.
 
 novel, delightful, or quirky ideas worth trying — nice-to-have
 
+Status: partial delivery in open PR 367. The no-pair detail now shows a
+first-run guide with steps for turning on the agent, creating a pair and
+previewing then syncing.
+
 Evidence: the empty state and completion already have clear actions and a
 result summary. There is no durable visual identity beyond the app icon and
 standard libadwaita styling.
@@ -327,6 +346,145 @@ entries.
 Acceptance: every flourish communicates identity, direction or a real recovery
 path; reduced motion removes animation without losing content; no decorative
 telemetry or second success surface competes with the result.
+
+### LIN-08-18: Name-clash conflict rows give no actionable guidance
+
+bugs and usability — nice-to-have
+
+Evidence: for `SyncAction::Conflict` with `SyncConflict::NameClash`, the choice
+list is empty so the row shows no menu, and the description only says
+"Name conflict · Rename one of these files" (`linux/src/preview.rs`).
+
+Fix: keep the row without a choice menu: the service rejects any choice for a
+name clash. Add a hint in the detail, for example "Name clashes need a
+rename in one folder; preview again after renaming."
+
+Acceptance: a preview containing a name clash shows the hint; the row still
+offers no Keep/Skip options.
+
+### LIN-08-19: The editor does not detect identical or nested folders before Save
+
+general issues — medium
+
+Evidence: the folder rows are plain entry rows, and `Fields::draft` only parses
+the roots with `PairRoot::from_bytes`; the identical/overlap checks run later
+in the engine's pair validation, so an invalid pair is discovered only after
+Save and then through a warning dialog (`linux/src/editor.rs`).
+
+Fix: compare the two roots locally for equality and containment (reuse the
+engine's pair validation where it is exposed) and show a live warning next to
+the folder rows, in the same style as the existing SFTP trust notice.
+
+Acceptance: picking the same folder twice (or a nested one) shows a warning
+before Save; the engine warning remains as a backstop.
+
+### LIN-08-20: The editor validates the schedule time only on Save
+
+general issues — nice-to-have
+
+Evidence: the schedule row parses its time only in `Fields::draft` at save time,
+so an invalid value in the "Local time (HH:MM)" row surfaces only after
+clicking Save, in the bottom problem label (`linux/src/editor.rs`).
+
+Fix: validate the time row when its text changes to a complete-but-invalid
+value or when the row loses focus, and show an inline error; keep the
+save-time check.
+
+Acceptance: typing an invalid time in that row shows an inline error
+without saving; the existing parse_time tests still pass.
+
+### LIN-08-21: An idle window reloads the whole catalog about every five seconds
+
+performance — medium
+
+Evidence: the poll loop sleeps in 350 ms steps and breaks only when a job is
+working or the window hides; `poll` calls `load` when nothing is working, and
+`load` fetches agent status, automation status, every pair (paged) and the
+selected pair's sync status (`linux/src/main.rs`).
+
+Fix: adaptive cadence (short while a job works, much longer when idle) or
+event-driven refresh. At minimum do not refetch all pairs when only the
+selected pair's status changed.
+
+Acceptance: with nothing running, the idle cadence is at least an order of
+magnitude longer than while a job works; no UI churn from equal snapshots.
+
+### LIN-08-22: The "Only conflicts" toggle is hidden when every listed item is a conflict, and the filtered scope is not stated
+
+visual/layout and aesthetics — low
+
+Evidence: the checkbox is added only when
+`counts.conflicts > 0 && counts.conflicts < total` (`linux/src/preview.rs`).
+
+Fix: show the toggle whenever `counts.conflicts > 0`; make its label state the
+result, for example "Only conflicts (3 of 7)".
+
+Acceptance: a plan with only conflicts shows the toggle; enabling it shows
+only the conflict rows and the count says so.
+
+### LIN-08-23: Sidebar rows show only the mode or "Paused"
+
+visual/layout and aesthetics — low
+
+Evidence: `show_sidebar` sets the row subtitle to the mode or "Paused"
+(`linux/src/main.rs`).
+
+Fix: derive a short status word from the pair's automation and the selected
+pair's status (working / preview pending / needs review) and show it in the
+subtitle or as a status glyph.
+
+Acceptance: a working pair's row shows a working state without breaking the
+existing mode text.
+
+### LIN-08-24: No search or filter for the pair list
+
+missing features — medium
+
+Evidence: `show_sidebar` appends one row per pair with no filter control
+(`linux/src/main.rs`).
+
+Fix: add a search entry at the top of the sidebar list and filter rows by
+name (case-insensitive substring); show "No pairs match" with a clear
+action.
+
+Acceptance: typing a name filters the list; clearing restores all.
+
+### LIN-08-25: No drag and drop of folders onto the window to create a pair
+
+missing features — medium
+
+Evidence: the macOS main window accepts dropping two folders
+(`apple/Foldover/Views/MainView.swift`); the Linux window has no drag-drop
+handlers.
+
+Fix: add GTK drag-drop handlers on the window accepting folder URIs, then
+open the pair editor with the picked roots.
+
+Acceptance: dropping two folders onto an empty detail creates a pair.
+
+### LIN-08-26: No "Sync all" command
+
+missing features — medium
+
+Evidence: the macOS app has a Sync All command; the Linux UI has no aggregate
+command.
+
+Fix: add a "Sync all" action (sidebar menu or header) that starts the runnable
+pairs, with aggregate progress.
+
+Acceptance: Sync all starts every runnable pair and shows aggregate progress.
+
+### LIN-08-27: Exclusion patterns have no tester
+
+missing features — medium
+
+Evidence: the "Exclude files" control is a free-text TextView with a one-line
+description (`linux/src/editor.rs`).
+
+Fix: add a "Try a path" control that matches a sample path with the engine
+matcher and reports the result.
+
+Acceptance: a sample path shows whether the pattern excludes it.
 
 ### SOL-04: Searching a preview searches only downloaded rows
 
