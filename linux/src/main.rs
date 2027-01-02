@@ -4,6 +4,7 @@ mod devices;
 mod editor;
 mod history;
 mod preview;
+mod server;
 mod widgets;
 
 use adw::prelude::*;
