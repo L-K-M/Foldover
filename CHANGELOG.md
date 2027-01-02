@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, Enter saves the New/Edit pair dialog from its text fields,
+  validation errors keep their field focus and are tied to that field for
+  screen readers, and the error text no longer touches the window edges.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
