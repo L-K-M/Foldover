@@ -1,6 +1,29 @@
 use std::fmt;
 use std::str::FromStr;
 
+/// Longest name a computer may announce, in bytes.
+pub const MAX_DEVICE_NAME_BYTES: usize = 256;
+
+/// What to call a computer that reports no usable name. Macs pair with
+/// Macs; on any other system the computer at either end can be anything.
+pub const UNNAMED_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "Mac"
+} else {
+    "Computer"
+};
+
+/// The name to show for a computer that announced `name`: without control
+/// characters, and `UNNAMED_COMPUTER` when nothing is left or the name is
+/// longer than `MAX_DEVICE_NAME_BYTES`.
+pub fn device_name(announced: &str) -> String {
+    let name: String = announced.chars().filter(|c| !c.is_control()).collect();
+    if name.trim().is_empty() || name.len() > MAX_DEVICE_NAME_BYTES {
+        UNNAMED_COMPUTER.to_owned()
+    } else {
+        name
+    }
+}
+
 /// Another Mac running Foldover, named by its certificate fingerprint
 /// (PLAN.md §4.11): pairing pins it, and every later connection must
 /// present the same certificate.
@@ -71,6 +94,33 @@ mod tests {
         assert_eq!(id.to_string().parse(), Ok(id));
         for text in ["", "a5", &"A".repeat(64), &"g".repeat(64), &"0".repeat(65)] {
             assert_eq!(text.parse::<DeviceId>(), Err(InvalidDeviceId));
+        }
+    }
+
+    #[test]
+    fn a_computer_without_a_usable_name_keeps_a_name_to_show() {
+        assert_eq!(device_name("Studio iMac"), "Studio iMac");
+        // A name is compared and shown, so control characters never reach it.
+        assert_eq!(device_name("Studio\n\u{7f}iMac"), "StudioiMac");
+        for empty in ["", "  \t", "\u{85}"] {
+            assert_eq!(device_name(empty), UNNAMED_COMPUTER, "{empty:?}");
+        }
+        let longest = "a".repeat(MAX_DEVICE_NAME_BYTES);
+        assert_eq!(device_name(&longest), longest);
+        assert_eq!(device_name(&format!("{longest}a")), UNNAMED_COMPUTER);
+        // Bytes are counted, not characters.
+        assert_eq!(
+            device_name(&"ä".repeat(MAX_DEVICE_NAME_BYTES / 2)),
+            "ä".repeat(128)
+        );
+        assert_eq!(
+            device_name(&"ä".repeat(MAX_DEVICE_NAME_BYTES / 2 + 1)),
+            UNNAMED_COMPUTER
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(UNNAMED_COMPUTER, "Mac");
+        } else {
+            assert_eq!(UNNAMED_COMPUTER, "Computer");
         }
     }
 }

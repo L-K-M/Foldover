@@ -1,6 +1,8 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+use foldover_types::UNNAMED_COMPUTER;
+
 use super::*;
 
 const DEVICE: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
@@ -40,7 +42,7 @@ fn adverts_name_the_device_and_where_it_listens_network_addresses_first() {
     // Closed pairing, and a missing name.
     let seen = sighting(&[lan], 50123, advert(&[("v", "1"), ("id", DEVICE)])).unwrap();
     assert!(seen.pairing.is_empty());
-    assert_eq!(seen.name, "Mac");
+    assert_eq!(seen.name, UNNAMED_COMPUTER);
 }
 
 #[test]

@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
+- A computer that reports no name is called **Computer** on Linux instead
+  of **Mac**, in device pairing and when a sync waits for another computer.
 
 ## [0.3.1] - 2027-01-01
 

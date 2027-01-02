@@ -17,6 +17,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use foldover_types::device_name;
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 
 use crate::peer::DeviceId;
@@ -33,9 +34,6 @@ const PAIRING_KEY: &str = "pairing";
 /// Hex digits of the device ID in instance and host names; the full ID
 /// travels in the TXT record.
 const SHORT_ID: usize = 16;
-/// Longest announced name kept, in bytes; longer ones become "Mac".
-const MAX_NAME_BYTES: usize = 256;
-const UNNAMED: &str = "Mac";
 
 #[derive(Debug, thiserror::Error)]
 #[error("Finding devices on the local network failed: {0}")]
@@ -254,16 +252,7 @@ fn sighting<'a>(
         return None;
     }
     let device = DeviceId::from_hex(property(DEVICE_KEY)?)?;
-    let name: String = property(NAME_KEY)
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
-    let name = if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
-        UNNAMED.to_owned()
-    } else {
-        name
-    };
+    let name = device_name(property(NAME_KEY).unwrap_or_default());
     // Nothing listens on port 0: an advert naming it is malformed.
     let pairing: Option<u16> = match property(PAIRING_KEY) {
         None => None,
