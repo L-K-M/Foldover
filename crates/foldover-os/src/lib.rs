@@ -48,21 +48,91 @@ pub fn local_time(at: SystemTime) -> Option<LocalDateTime> {
     clock::local_time(at)
 }
 
+/// systemd's program, and the installed unit of the user's agent.
+#[cfg(target_os = "linux")]
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+#[cfg(target_os = "linux")]
+const USER_AGENT: &str = "foldoverd.service";
+
 /// Start the installed service for this login only. Never enable it at
 /// login or run a second, unsupervised agent when systemd is unavailable.
-#[cfg(target_os = "linux")]
 pub fn start_user_agent() -> io::Result<()> {
-    let result = std::process::Command::new("/usr/bin/systemctl")
-        .args(["--user", "--no-ask-password", "start", "foldoverd.service"])
-        .output()?;
-    if result.status.success() {
-        return Ok(());
+    user_agent_service("start", "start")
+}
+
+/// Restart the installed service for this login, as after an update
+/// replaced its program while it kept running. A service systemd is not
+/// running stays as it is.
+pub fn restart_user_agent() -> io::Result<()> {
+    user_agent_service("try-restart", "restart")
+}
+
+/// Ask systemd's user manager for `request`, systemctl's own word for
+/// what `action` names for the person. Where no user service runs the
+/// agent, nothing can.
+fn user_agent_service(request: &str, action: &str) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // The complaints are told apart by their English words, whatever
+        // language the login uses.
+        let result = std::process::Command::new(SYSTEMCTL)
+            .env("LC_ALL", "C")
+            .args(["--user", "--no-ask-password", request, USER_AGENT])
+            .output()
+            .map_err(|error| service_missing(action, error))?;
+        if result.status.success() {
+            return Ok(());
+        }
+        Err(io::Error::other(service_failure(
+            action,
+            &String::from_utf8_lossy(&result.stderr),
+        )))
     }
-    Err(io::Error::other(format!(
-        "Could not start foldoverd.service ({}). {}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr).trim()
-    )))
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (request, action);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "No user service runs the agent on this system",
+        ))
+    }
+}
+
+/// What it means when systemctl cannot run at all: a system without
+/// systemd has no program to ask. Any other failure is passed on.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn service_missing(action: &str, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        return io::Error::other(format!(
+            "systemd is not installed, so Foldover could not {action} its background agent. \
+             Start foldoverd from a terminal, then try again."
+        ));
+    }
+    error
+}
+
+/// What systemd's complaint means for the person.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn service_failure(action: &str, reported: &str) -> String {
+    let reported = reported.trim();
+    // A login without a user manager, as over plain SSH or after `su`,
+    // has no bus to reach systemd on.
+    if reported.contains("Failed to connect to bus") {
+        return format!(
+            "systemd is not available for this login, so Foldover could not {action} its \
+             background agent. Start foldoverd from a terminal, then try again."
+        );
+    }
+    if reported.contains("not found") {
+        return format!(
+            "The Foldover background service is not installed, so Foldover could not {action} \
+             its background agent. Reinstall Foldover, or start foldoverd from a terminal."
+        );
+    }
+    if reported.is_empty() {
+        return format!("systemd did not say why it could not {action} the background agent.");
+    }
+    format!("systemd could not {action} the background agent. {reported}")
 }
 
 /// This computer's name for other Macs, e.g. "Studio-iMac" from
@@ -192,5 +262,54 @@ pub fn mount_share(url: &str) -> io::Result<Vec<PathBuf>> {
             io::ErrorKind::Unsupported,
             "Mounting shares is not supported on this system",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each complaint says what happened and what to do next.
+    #[test]
+    fn systemd_complaints_say_what_to_do() {
+        let no_manager = service_failure("start", "Failed to connect to bus: No medium found\n");
+        assert!(
+            no_manager.contains("not available for this login"),
+            "{no_manager}"
+        );
+        assert!(no_manager.contains("could not start"), "{no_manager}");
+        assert!(no_manager.contains("from a terminal"), "{no_manager}");
+
+        let uninstalled = service_failure(
+            "restart",
+            "Failed to restart foldoverd.service: Unit foldoverd.service not found.\n",
+        );
+        assert!(uninstalled.contains("not installed"), "{uninstalled}");
+        assert!(uninstalled.contains("could not restart"), "{uninstalled}");
+
+        let silent = service_failure("start", "  \n");
+        assert!(silent.contains("did not say why"), "{silent}");
+
+        let masked = service_failure(
+            "restart",
+            "Failed to restart foldoverd.service: Unit foldoverd.service is masked.\n",
+        );
+        assert!(
+            masked.contains("could not restart the background agent. Failed to restart"),
+            "{masked}"
+        );
+        assert!(masked.ends_with("is masked."), "{masked}");
+    }
+
+    /// Where systemd is not installed there is no systemctl to run.
+    #[test]
+    fn a_missing_systemctl_says_so() {
+        let missing = service_missing("restart", io::Error::from(io::ErrorKind::NotFound));
+        let message = missing.to_string();
+        assert!(message.contains("systemd is not installed"), "{message}");
+        assert!(message.contains("could not restart"), "{message}");
+        assert!(message.contains("from a terminal"), "{message}");
+        let other = service_missing("start", io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
     }
 }

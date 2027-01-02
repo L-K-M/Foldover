@@ -60,6 +60,33 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// What answers a handshake with an agent built from another version, as
+/// after a package update replaced the agent's files while it kept running.
+pub const VERSION_MISMATCH: &str = "Agent version mismatch; restart the background agent";
+
+/// Whether `error` says the agent runs another version than this client.
+pub fn is_version_mismatch(error: &Error) -> bool {
+    matches!(error, Error::Protocol(VERSION_MISMATCH))
+}
+
+/// The version the agent runs. Unlike every other call it needs no
+/// handshake, so it also answers for an agent of another version. Only the
+/// version is read: such an agent may answer the rest of the status in a
+/// shape this client does not know yet, or no longer knows.
+pub async fn agent_version(location: &SocketLocation) -> Result<String, Error> {
+    let mut connection = foldover_ipc::connect(location).await?;
+    let status: serde_json::Map<String, Value> = serde_json::from_value(
+        connection
+            .call(Request::call(1, DAEMON_STATUS, None))
+            .await?,
+    )?;
+    status
+        .get("core_version")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(Error::Protocol("The agent's status names no version"))
+}
+
 pub async fn agent_status(location: &SocketLocation) -> Result<DaemonStatus, Error> {
     Ok(serde_json::from_value(
         call(location, DAEMON_STATUS, None).await?,
@@ -749,9 +776,7 @@ async fn call(
             .await?,
     )?;
     if hello.protocol_version != PROTOCOL_VERSION || hello.core_version != version() {
-        return Err(Error::Protocol(
-            "Agent version mismatch; restart the background agent",
-        ));
+        return Err(Error::Protocol(VERSION_MISMATCH));
     }
     let request = Request::call(2, method, params);
     if SLOW_METHODS.contains(&method) {
@@ -862,5 +887,43 @@ mod tests {
     fn version_is_the_package_version() {
         assert_eq!(super::version(), env!("CARGO_PKG_VERSION"));
         assert!(!super::version().is_empty());
+    }
+
+    #[test]
+    fn only_the_handshake_refusal_names_a_version_mismatch() {
+        assert!(is_version_mismatch(&Error::Protocol(VERSION_MISMATCH)));
+        assert!(!is_version_mismatch(&Error::Timeout));
+        assert!(!is_version_mismatch(&Error::Protocol(
+            "Response ID does not match"
+        )));
+    }
+
+    /// A client meets an agent of another version, as after a package
+    /// update: every call that handshakes is refused in the same words, and
+    /// the agent's version can still be read.
+    #[tokio::test]
+    async fn an_agent_of_another_version_is_recognised_and_still_names_its_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let location = SocketLocation::Path(directory.path().join("runtime/s"));
+        let server = foldover_ipc::bind(&location).unwrap();
+        let serving = tokio::spawn(foldover_ipc::serve(server, |request: Request| async move {
+            Ok(match request.method() {
+                SESSION_HELLO => json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "core_version": "0.0.1",
+                }),
+                // A later agent's status, in a shape this client does not
+                // know: the version can still be read.
+                _ => json!({
+                    "core_version": "0.0.1",
+                    "a_later_field": [1, 2, 3],
+                }),
+            })
+        }));
+
+        let refused = agent_status(&location).await.unwrap_err();
+        assert!(is_version_mismatch(&refused), "{refused:?}");
+        assert_eq!(agent_version(&location).await.unwrap(), "0.0.1");
+        serving.abort();
     }
 }

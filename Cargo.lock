@@ -705,6 +705,8 @@ dependencies = [
  "foldover-proto",
  "foldover-types",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
