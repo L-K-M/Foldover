@@ -291,12 +291,13 @@ impl Session {
     }
 
     /// Add what ssh printed, e.g. "Permission denied (publickey)", to a
-    /// connection failure.
+    /// connection failure. A failure explained on its way up, as a closed
+    /// connection is by the read that saw it close, keeps that text.
     fn explain(&self, error: io::Error) -> io::Error {
         let errors = self.errors.lock().unwrap_or_else(PoisonError::into_inner);
         let printed = String::from_utf8_lossy(&errors);
         let printed = printed.trim();
-        if printed.is_empty() {
+        if printed.is_empty() || error.to_string().ends_with(printed) {
             return error;
         }
         io::Error::new(error.kind(), format!("{error}: {printed}"))

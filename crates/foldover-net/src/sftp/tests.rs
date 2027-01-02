@@ -825,6 +825,29 @@ fn a_stalled_partial_frame_times_out() {
     );
 }
 
+/// A server that hangs up during the handshake, with ssh's complaint
+/// collected: the message joins the failure once, not once for the read
+/// that saw the hang-up and again for the handshake that made it.
+#[test]
+fn a_closed_connection_quotes_ssh_once() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    thread::spawn(move || {
+        let mut buffer = [0; 1024];
+        let _ = server.read(&mut buffer);
+    });
+    let printed = "ssh: connect to host nas.local port 22: Connection refused\r\n";
+    let errors = Arc::new(Mutex::new(printed.as_bytes().to_vec()));
+    let input = client.try_clone().unwrap();
+    let error = Session::over(file(input), file(client), errors, quick(), None)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    assert_eq!(
+        error.to_string(),
+        "The SFTP connection closed: ssh: connect to host nas.local port 22: Connection refused"
+    );
+}
+
 /// A peer that accepts the socket but never speaks must fail the
 /// handshake within the connect deadline.
 #[test]
