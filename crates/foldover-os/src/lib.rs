@@ -72,9 +72,12 @@ pub fn computer_name() -> String {
     computer_name_from(&nodename.nodename().to_string_lossy())
 }
 
+/// The nodename the Linux kernel reports until a hostname is set.
+const UNSET_HOSTNAME: &str = "(none)";
+
 fn computer_name_from(nodename: &str) -> String {
     let name = nodename.strip_suffix(".local").unwrap_or(nodename).trim();
-    if name.is_empty() {
+    if name.is_empty() || name == UNSET_HOSTNAME {
         UNNAMED_COMPUTER.to_owned()
     } else {
         name.to_owned()
@@ -96,7 +99,7 @@ mod name_tests {
 
     #[test]
     fn a_computer_without_a_hostname_is_not_called_a_mac_elsewhere() {
-        for nodename in ["", "  ", ".local"] {
+        for nodename in ["", "  ", ".local", "(none)", "(none).local"] {
             assert_eq!(computer_name_from(nodename), UNNAMED_COMPUTER);
         }
         assert_eq!(
