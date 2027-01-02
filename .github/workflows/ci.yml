@@ -78,7 +78,12 @@ jobs:
           desktop-file-validate linux/ch.lkmc.foldover.desktop
           appstreamcli validate --no-net linux/ch.lkmc.foldover.metainfo.xml
           version="$(dist/foldoverd --version | cut -d' ' -f2)"
+          # An older package of the same binaries, to install before this one.
+          bash linux/package.sh 0.0.1
+          mv dist/foldover_0.0.1_*.deb "$RUNNER_TEMP/"
           bash linux/package.sh "$version"
+          # Installing over the older package is the upgrade between releases.
+          sudo apt-get install -y "$RUNNER_TEMP"/foldover_0.0.1_*.deb
           sudo apt-get install -y ./dist/foldover_*.deb
           test -z "$(dpkg --verify foldover)"
           cmp dist/foldover-gtk /usr/bin/foldover-gtk
@@ -87,6 +92,19 @@ jobs:
           bash linux/smoke.sh
           python3 linux/peer-smoke.py
           bash linux/package-flatpak.sh
+
+      # Removing Foldover takes the package's files and leaves the person's
+      # data (linux/README.md, "Start the native app").
+      - name: Remove the Debian package and install it again
+        run: |
+          mkdir -p ~/.local/share/foldover
+          touch ~/.local/share/foldover/pairs
+          sudo apt-get remove -y foldover
+          test ! -e /usr/bin/foldover-gtk
+          test ! -e /usr/lib/systemd/user/foldoverd.service
+          test -f ~/.local/share/foldover/pairs
+          sudo apt-get install -y ./dist/foldover_*.deb
+          test -z "$(dpkg --verify foldover)"
       - name: Upload the Debian package and Flatpak
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -117,12 +135,24 @@ jobs:
           scripts/build.sh app
           desktop-file-validate linux/ch.lkmc.foldover.desktop
           appstreamcli validate --no-net linux/ch.lkmc.foldover.metainfo.xml
+          # An older package of the same binaries, to install before this one.
+          bash linux/package-rpm.sh 0.0.1
+          mv dist/foldover-0.0.1-*.rpm /tmp/older.rpm
           bash linux/package-rpm.sh "$(dist/foldoverd --version | cut -d' ' -f2)"
+          # Installing over the older package is the upgrade between releases.
+          dnf -y install /tmp/older.rpm
           dnf -y install ./dist/*.rpm
           rpm -V foldover
           cmp dist/foldover-gtk /usr/bin/foldover-gtk
           cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
           foldoverd --version
+          # Package files leave, the person's data stays.
+          mkdir -p "$HOME/.local/share/foldover" && touch "$HOME/.local/share/foldover/pairs"
+          dnf -y remove foldover
+          test ! -e /usr/bin/foldover-gtk && test ! -e /usr/lib/systemd/user/foldoverd.service
+          test -f "$HOME/.local/share/foldover/pairs"
+          dnf -y install ./dist/*.rpm
+          rpm -V foldover
           FEDORA
       - name: Upload the Fedora package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
