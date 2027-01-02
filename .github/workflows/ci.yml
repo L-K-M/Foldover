@@ -83,8 +83,8 @@ jobs:
           mv dist/foldover_0.0.1_*.deb "$RUNNER_TEMP/"
           bash linux/package.sh "$version"
           # Installing over the older package is the upgrade between releases.
-          # apt refuses a downgrade, so this fails unless the current package is
-          # newer, and the installed version must then be the current one.
+          # The current package must be newer, and the installed version must
+          # then be the current one.
           older="$(dpkg-deb -f "$RUNNER_TEMP"/foldover_0.0.1_*.deb Version)"
           current="$(dpkg-deb -f dist/foldover_*.deb Version)"
           dpkg --compare-versions "$current" gt "$older"
@@ -147,15 +147,16 @@ jobs:
           mv dist/foldover-0.0.1-*.rpm /tmp/older.rpm
           bash linux/package-rpm.sh "$(dist/foldoverd --version | cut -d' ' -f2)"
           # Installing over the older package is the upgrade between releases.
-          # dnf refuses a downgrade, so this fails unless the current package is
-          # newer, and the installed version must then be the current one.
-          older="$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' /tmp/older.rpm)"
-          current="$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' dist/foldover-*.rpm)"
-          test "$older" != "$current"
+          # The current package must be newer, by rpm's own comparison, and the
+          # installed version must then be the current one. `dnf install` of a
+          # file also downgrades to it, so its outcome alone proves nothing.
+          older="$(rpm -qp --queryformat '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' /tmp/older.rpm)"
+          current="$(rpm -qp --queryformat '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' dist/foldover-*.rpm)"
+          test "$(rpm --eval "%{lua: print(rpm.vercmp('$current', '$older'))}")" -gt 0
           dnf -y install /tmp/older.rpm
           dnf -y install ./dist/foldover-*.rpm
           rpm -V foldover
-          test "$(rpm -q --queryformat '%{VERSION}-%{RELEASE}' foldover)" = "$current"
+          test "$(rpm -q --queryformat '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' foldover)" = "$current"
           cmp dist/foldover-gtk /usr/bin/foldover-gtk
           cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
           foldoverd --version
