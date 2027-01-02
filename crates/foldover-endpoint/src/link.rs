@@ -350,34 +350,12 @@ impl PeerLink {
     ) -> Result<PendingPairing, LinkError> {
         let address = match address {
             Some(address) => address,
-            None => {
-                let candidates = self.pairing_candidates(device);
-                if candidates.is_empty() {
-                    return Err(LinkError::NotNearby);
-                }
-                // Dialing an unpaired device needs a node in pairing mode.
-                self.open_pairing(CONFIRM_TIMEOUT)?;
-                let node = self
-                    .state()
-                    .window
-                    .as_ref()
-                    .map(|window| Arc::clone(&window.node))
-                    .ok_or(LinkError::NoSuchPairing)?;
-                let mut connected = None;
-                for candidate in candidates {
-                    if let Ok(Ok(connection)) = tokio::time::timeout(
-                        ADDRESS_TIMEOUT,
-                        node.dial(candidate, net_device(device)),
-                    )
-                    .await
-                    {
-                        connected = Some(connection);
-                        break;
-                    }
-                }
-                let connection = connected.ok_or(LinkError::NotNearby)?;
-                return self.handshake(connection, Role::Dialer).await;
-            }
+            None => self
+                .nearby()?
+                .into_iter()
+                .find(|nearby| nearby.device == device)
+                .and_then(|nearby| nearby.pairing)
+                .ok_or(LinkError::NotNearby)?,
         };
         // Dialing an unpaired device needs a node in pairing mode.
         self.open_pairing(CONFIRM_TIMEOUT)?;
@@ -658,18 +636,6 @@ impl PeerLink {
         let advertised = self.advertised_addresses(device);
         let remembered = self.state().addresses.get(&device).copied();
         address_candidates(advertised, remembered)
-    }
-
-    fn pairing_candidates(&self, device: DeviceId) -> Vec<SocketAddr> {
-        let Neighbourhood::Browsing(discovery) = &self.neighbourhood else {
-            return Vec::new();
-        };
-        let candidates = discovery
-            .seen()
-            .into_iter()
-            .filter(|seen| DeviceId::from_bytes(*seen.device.as_bytes()) == device)
-            .flat_map(|seen| seen.pairing);
-        address_candidates(candidates, None)
     }
 
     /// Derive the code, exchange names, then wait for both decisions.
