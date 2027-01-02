@@ -140,8 +140,12 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                         Ok(None) => (),
                         Err(failure) => {
                             match failure.focus {
-                                Some(PairSide::Left) => left_row.grab_focus(),
-                                Some(PairSide::Right) => right_row.grab_focus(),
+                                Some(PairSide::Left) => {
+                                    left_row.grab_focus();
+                                }
+                                Some(PairSide::Right) => {
+                                    right_row.grab_focus();
+                                }
                                 None => (),
                             }
                             problem.set_text(&failure.message);
