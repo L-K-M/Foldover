@@ -213,6 +213,23 @@ impl Window {
                 .build()
                 .present(Some(&ui.win));
         });
+        // Ctrl+W and the title-bar close button must dismiss an open dialog
+        // first. AdwDialogs live inside this window, so without this guard
+        // closing the window discards an unsaved pair form or confirmation.
+        let close_weak = Rc::downgrade(&ui);
+        ui.win.connect_close_request(move |_| {
+            let Some(this) = close_weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if let Some(dialog) = this.win.visible_dialog() {
+                if dialog.can_close() {
+                    dialog.close();
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
         ui.win.present();
         // Keep the controller alive only for the visible window. Background
         // refreshes never replace an open dialog or outrun a user's command.
