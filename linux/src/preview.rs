@@ -335,6 +335,7 @@ impl Window {
             .icon_name("view-more-symbolic")
             .tooltip_text("Pair options")
             .build();
+        menu.update_property(&[gtk::accessible::Property::Label("Pair options")]);
         let popover = gtk::Popover::new();
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let add = |b: gtk::Button| {
