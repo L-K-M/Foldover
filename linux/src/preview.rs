@@ -78,7 +78,7 @@ impl Progress {
         }
     }
 
-    fn update(&self, status: &SyncStatus) {
+    pub(super) fn update(&self, status: &SyncStatus) {
         let SyncStatus::Working {
             cancelling,
             progress,
@@ -110,6 +110,15 @@ impl Progress {
         } else {
             self.bar.set_visible(false);
         }
+    }
+
+    pub(super) fn is_for(&self, job: SyncJob, pair: &SyncPairContext) -> bool {
+        self.job == job && self.pair == *pair
+    }
+
+    #[cfg(test)]
+    pub(super) fn detail_label(&self) -> gtk::Label {
+        self.detail.clone()
     }
 }
 
@@ -216,10 +225,7 @@ impl Window {
                 "Preview to compare the folders without changing files.",
             )),
             SyncStatus::Working {
-                job,
-                cancelling,
-                progress,
-                pair: context,
+                job, pair: context, ..
             } => {
                 actions.append(&gtk::Spinner::builder().spinning(true).build());
                 let progress = Progress::new(self, id, *job, context);
@@ -699,15 +705,16 @@ fn progress_text(progress: &SyncProgress) -> String {
     let mut text = if progress.changes > 0 {
         format!(
             "{} of {} changes applied · {} of {} copied",
-            progress.applied,
-            progress.changes,
+            count(progress.applied),
+            count(progress.changes),
             size(progress.copied),
             size(progress.bytes)
         )
     } else {
         format!(
             "{} items found · {} checked",
-            progress.listed, progress.checked
+            count(progress.listed),
+            count(progress.checked)
         )
     };
     if progress.changes > 0 && progress.rate > 0 {
@@ -724,7 +731,7 @@ fn seconds_left(progress: &SyncProgress) -> Option<u64> {
         return None;
     }
     let remaining = progress.bytes - progress.copied;
-    Some(remaining / progress.rate + u64::from(remaining % progress.rate != 0))
+    Some(remaining / progress.rate + u64::from(!remaining.is_multiple_of(progress.rate)))
 }
 
 fn duration(seconds: u64) -> String {
@@ -737,6 +744,31 @@ fn duration(seconds: u64) -> String {
     } else {
         format!("{} hrs", seconds / 3600)
     }
+}
+
+// The English-only UI uses fixed comma grouping, matching the Mac app's
+// formatted counts (10,000 rather than 10000).
+fn count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
+    if failures.is_empty() {
+        return;
+    }
+    let rows = list();
+    for failure in failures {
+        rows.append(&row(&path(&failure.path), &failure.message));
+    }
+    body.append(&rows);
 }
 
 #[cfg(test)]
@@ -804,15 +836,4 @@ mod tests {
         };
         assert_eq!(progress_text(&progress), "Waiting for Studio to finish.");
     }
-}
-
-pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
-    if failures.is_empty() {
-        return;
-    }
-    let rows = list();
-    for failure in failures {
-        rows.append(&row(&path(&failure.path), &failure.message));
-    }
-    body.append(&rows);
 }

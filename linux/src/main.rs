@@ -389,7 +389,7 @@ impl Window {
             self.progress
                 .borrow()
                 .as_ref()
-                .is_some_and(|progress| progress.job == *job && &progress.pair == pair)
+                .is_some_and(|progress| progress.is_for(*job, pair))
         };
         if same_job {
             self.update_progress();

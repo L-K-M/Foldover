@@ -1,4 +1,5 @@
 use super::*;
+use foldover_client::SyncJob;
 use std::time::Instant;
 
 #[track_caller]
@@ -235,7 +236,7 @@ fn review_and_sync() {
                     checked: applied,
                     ..Default::default()
                 },
-                pair: snapshot.pairs[0].config.clone().into(),
+                pair: (&snapshot.pairs[0].config).into(),
             },
             paused: snapshot.paused,
             safe_mode: snapshot.safe_mode,
@@ -249,16 +250,21 @@ fn review_and_sync() {
         ui.progress
             .borrow()
             .as_ref()
-            .map(|progress| progress.detail.clone())
+            .map(|progress| progress.detail_label())
     });
-    let scroll = find(ui.detail.as_ref(), &|s: &gtk::ScrolledWindow| s.is_mapped()).unwrap();
+    let scroll = wait(|| find(ui.detail.as_ref(), &|s: &gtk::ScrolledWindow| s.is_mapped()));
     let adjustment = scroll.vadjustment();
     ui.display(Ok(working(20)));
     assert_eq!(
-        ui.progress.borrow().as_ref().unwrap().detail.as_ptr(),
+        ui.progress
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .detail_label()
+            .as_ptr(),
         detail.as_ptr()
     );
-    assert!(
+    assert_eq!(
         find(ui.detail.as_ref(), &|s: &gtk::ScrolledWindow| s.is_mapped())
             .unwrap()
             .vadjustment()
