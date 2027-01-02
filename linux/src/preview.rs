@@ -439,12 +439,12 @@ impl Window {
         dropdown.set_hexpand(true);
         dropdown.set_tooltip_text(Some("Show only one kind of change"));
         dropdown.update_property(&[gtk::accessible::Property::Label("Filter changes by kind")]);
-        let clear = gtk::Button::with_label("Clear filter");
-        clear.add_css_class("flat");
-        clear.set_visible(false);
+        let clear_filter = gtk::Button::with_label("Clear filter");
+        clear_filter.add_css_class("flat");
+        clear_filter.set_visible(false);
         let filter_bar = horizontal();
         filter_bar.append(&dropdown);
-        filter_bar.append(&clear);
+        filter_bar.append(&clear_filter);
         body.append(&filter_bar);
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&pane);
@@ -497,17 +497,17 @@ impl Window {
             }
         );
         show(None);
-        clear.connect_clicked(glib::clone!(
+        clear_filter.connect_clicked(glib::clone!(
             #[weak]
             dropdown,
             move |_| dropdown.set_selected(0)
         ));
         dropdown.connect_selected_notify(glib::clone!(
             #[weak]
-            clear,
+            clear_filter,
             move |dropdown| {
                 let selected = dropdown.selected() as usize;
-                clear.set_visible(selected > 0);
+                clear_filter.set_visible(selected > 0);
                 show(filters[selected].1);
             }
         ));
