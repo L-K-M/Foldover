@@ -24,11 +24,16 @@ shortcut help is covered by LIN-08-06, the archive run counts/bytes are covered
 by LIN-08-10, and the novel ideas are retained in their existing
 SOL/F-STEP/MIMO entries.
 
-A further pass (session 09) added the last section: engine-level Linux
-findings on mounted shares and inotify that no earlier pass covered, and what
-running and rendering the real window showed. Its twelve open PRs are listed
-there as implementation evidence, not merged delivery; the entries they
-advance say so.
+A further pass (session 09) added an engine-level Linux section: findings on
+mounted shares and inotify that no earlier pass covered, and what running and
+rendering the real window showed. Its twelve open PRs are listed there as
+implementation evidence, not merged delivery; the entries they advance say so.
+
+Session 10 (r270102-10) added the final section below. Its eight PRs (336, 357,
+358 and 360–364) were open and unmerged at consolidation. Every final revision
+had aggregate CI success and zero actionable findings on its latest automated
+review. These are implementation alternatives, not merged delivery; several
+overlap earlier PRs, so the reconciliation notes are part of the backlog.
 
 
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
@@ -85,6 +90,15 @@ Generation unit tests cover navigation and pager destruction. The reviewer found
 a real cache-hit defect: the current page was not cleared before appending the
 cached page. Commit `1cbee9d` fixes it and strengthens the regression. Linux CI
 and rendered verification remain required.
+
+Session 10 alternative: open PR 357, final `83bc2d4`, adds a text Retry control,
+preserves the failed cursor, disables Next after an error and rejects stale
+responses with a generation counter. Its corrected test-only revision first
+reproduced the missing Retry dead end; the final revision passed aggregate CI
+and had zero actionable review findings. It does not implement PR 335's bounded
+page cache or PR 372's below-row navigation. Reconcile all three. A delayed
+older response arriving after Retry, and closing the owner during a request,
+remain explicit acceptance cases.
 
 ### LIN-08-03: Scope busy state instead of disabling the window
 
@@ -268,6 +282,13 @@ adding confirmation to reversible navigation.
 
 Acceptance: a screen reader announces more than Options; confirmation repeats
 the selected action and folder; cancellation preserves the preview.
+
+Session 10: open PR 358, final `71c157e`, adds actual roots and Source/Destination
+roles to Sync and Undo confirmations, and the item plus roots to Keep both. The
+context is selectable inside a bounded scrolling details area. Aggregate CI
+passed and the latest review had zero actionable findings. Accessible row names
+and maximum-length/non-UTF-8 layout at 200% text remain unverified. Reconcile
+with PRs 346 and 347 and with LIN-09-15's conditional archive wording.
 
 ### LIN-08-12: Qualify Linux accessibility and native appearance
 
@@ -470,6 +491,13 @@ only the conflict rows and the count says so.
 
 Session 11: open PR 352 replaces the toggle with a filter that shows a count for
 each kind. It stays hidden when a plan has only one kind.
+
+Session 10 alternative: open PR 362, final `4c130f5`, uses a counted DropDown
+with All changes, a Clear filter action and an explicit empty-result row.
+Aggregate CI passed and the latest review had zero actionable findings. It keeps
+the filter visible with All changes even when only one kind exists. Reconcile
+with PR 352. Every kind across page boundaries, zero results and the 380px
+interaction still need explicit acceptance coverage.
 
 ### LIN-08-23: Sidebar rows show only the mode or "Paused"
 
@@ -790,6 +818,12 @@ Related optional ideas (MUSE-06c, MIMO-25a): a menu-bar progress ring or a filli
 Linux evidence 2027-01-02: open PR 334 shows the existing measured rate and a
 rounded estimate in the GTK client and updates progress widgets in place. It
 does not add in-flight per-file bytes; the main finding above remains open.
+
+Session 10 alternative: open PR 361, final `02f47a4`, shows aggregate rate and
+an estimate using saturating remaining-byte arithmetic, with zero-rate and
+completed-byte guards and formatter tests. Aggregate CI passed and the latest
+review had zero actionable findings. It leaves whole-view rebuilds and in-flight
+per-file bytes unchanged. Reconcile with PRs 334, 359, 373 and 348.
 
 ### SOL-06: Profile cached preview rendering at scale
 
@@ -1126,6 +1160,14 @@ at most one preview per batch and shows progress while it runs.
 Linux evidence, session 11: open PR 345 remembers the choices of the current
 review, shows them on the rows and scans once for all of them. The Mac app still
 scans after each choice and could use the same flow.
+
+Session 10 alternative: open PR 336, final `32058d5`, takes the simpler path of
+starting a fresh preview after each Keep, Keep both or Skip once. The corrected
+test-only revision failed at the fresh-token/count wait before the fix; the
+final revision passed aggregate CI and had zero actionable review findings.
+Reconcile it with PR 345's batched choices rather than merging both blindly.
+Inject a refresh failure after a saved choice: the UI must distinguish the saved
+choice from the failed refresh, and the old token must not approve the old plan.
 
 ### MIMO-11: Status is polled; the agent's events are unused
 
@@ -1715,7 +1757,9 @@ Suggested fix: name the pair and actual endpoint folders in approval and whole-r
 
 Linux evidence 2027-01-02: confirmations name their actions, but preview rows
 use A/B without a persistent destination name. LIN-08-05 and LIN-08-11 cover
-the direction and accessible-label work.
+the direction and accessible-label work. Session 10's open PR 358 (`71c157e`)
+implements the folder/item context part with aggregate CI success; the remaining
+accessible and long-path acceptance stays in LIN-08-11.
 
 ### SOL2-34: A remote-folder error can follow selection to another Mac
 
@@ -2279,6 +2323,13 @@ Implemented in open PRs, not merged at consolidation:
   paired-device errors say device and the off-state hint points to
   Devices on Linux.
 
+Session 10 alternative: open PR 360, final `88b503b`, independently classifies
+Overlap and Unverified as inline blocking errors, preserves all warning text and
+focuses the first named folder. Its test-only revision failed both blocking
+assertions while the advisory test passed; the final revision passed aggregate
+CI and had zero actionable review findings. Reconcile it with PR 337 and with
+the error margins/focus work in PRs 369 and 393.
+
 PRs 340 and 341 passed their Linux CI and smoke checks locally on GitHub
 at consolidation. PRs 337, 338 and 339 were pushed with compile and
 clippy fixes and PR 386 was newly opened; their CI was still pending.
@@ -2535,6 +2586,10 @@ Acceptance: a screen reader announces a validation failure when it appears;
 the metadata warning is readable before saving; visual and assistive states
 agree.
 
+Session 10's PR 360 adds focus and margins but no accessible error relation or
+polite live announcement. Those parts, a full UI assertion that blocking saves
+issue no create/update RPC, and the metadata reset explanation remain open.
+
 ### LIN-02-14: Linux app identity and metainfo need final packaging polish
 
 visual and release readiness — low
@@ -2553,6 +2608,13 @@ add hosted screenshot URLs to metainfo when available.
 Acceptance: installed packages show the Foldover icon in the dock, switcher
 and About; metainfo validates with its screenshots; Flatpak and native
 packages agree on identity.
+
+Session 10: open PR 363, final `d09f2e5`, stages the existing 16, 32, 64, 128,
+256 and 512 px icons in matching hicolor directories and updates the RPM
+manifest. A disposable GNU staging test compared all six files byte-for-byte;
+aggregate CI passed and the latest review had zero actionable findings. Small-
+size artwork legibility and the rendered dock/switcher/About checks above remain
+open; staging more sizes does not prove them.
 
 ### LIN-02-15: Remaining Linux interaction and performance work
 
@@ -2981,6 +3043,10 @@ tick, one cancellation, accurate outcome) when reconciling with PR 334.
 Session 11: open PR 348 covers the same ground as 334 and 359. It also keeps an
 open review in place when other pairs change.
 
+Session 10: open PR 361 (`02f47a4`) is a smaller rate/ETA-only alternative with
+aggregate CI success. It does not retain the Working widgets or solve focus and
+scroll stability; those acceptance items remain here and in LIN-08-01/LIN-02-15.
+
 ### LIN-05-09: Paused banner offers no Resume, especially in narrow windows
 
 keyboard/UX — medium — delivered in open PR 366; implements LIN-02-12 banner acceptance
@@ -3249,6 +3315,12 @@ PR 370 and open PR 368 both change how the window shows an unavailable agent
 (PR 368 replaces the detail only; PR 370 keeps the detail under a banner).
 PR 370 and PR 391 both extract `Window::open`'s menu into `main_menu()` with
 the same text. Reconcile each pair before merging both.
+
+Session 10: open PR 364, final `e3b681a`, is another documentation alternative.
+It updates AGENTS.md, PLAN.md, README.md and ADR 0004, and its review caught and
+fixed an unqualified Flatpak background-sync claim. Doc checks and aggregate CI
+passed; the latest review had zero actionable findings. Reconcile its hunks with
+PR 374 rather than merging both documents independently.
 
 ### LIN-09-01: Linux change watches die at unmount and are never re-armed
 
@@ -3539,7 +3611,9 @@ usability and performance — low
   archive", for a plan of 102 copies that replaces and removes nothing, and
   never says which way the copies go (`linux/src/preview.rs`, the `message`
   built for **Sync now**). Say it only when the plan archives or removes,
-  and name the direction when all copies go one way.
+  and name the direction when all copies go one way. Session 10's PR 358 adds
+  roots and roles but does not make this sentence conditional or add per-side
+  counts, so this item remains open.
 - A run started by a schedule reads "Syncing" with no word about what
   started it. A pair saved with a daily schedule began a 16,040-file copy
   the moment it was saved; the editor warns beforehand, the page does not.
@@ -3585,3 +3659,87 @@ repeated here: the whole window made insensitive by `Window::perform`
 (LIN-08-10), sidebar rows without a status (LIN-08-23), the waiting state
 without Cancel (LIN-05-16), window geometry not remembered (LIN-05-14), and
 per-pair status, search and Sync all (LIN-02-06, LIN-08-24, LIN-08-26).
+
+## Linux visual hierarchy and recovery pass, 2027-01-02 (r270102-10)
+
+Baseline: initial review at `eba03750`, with each implementation branch cut
+from a freshly fetched main, most recently `bee4a7fe`. The pass read the GTK
+client, Linux packaging, shared client/protocol/service contracts and UX guides.
+The direction was native libadwaita, quiet normal rows, actual paths, the next
+safe action and small-window parity, not macOS chrome. It used public source and
+synthetic data only. The review host had no Linux GTK display, so local visual,
+contrast, frame-time and assistive-technology claims were not made. The UX slop
+scanner read zero Rust files and was not evidence either way. Formatting,
+shellcheck and documentation checks passed locally. Final GitHub Linux desktop,
+Fedora, Rust, deny, shellcheck, documentation and aggregate CI jobs passed for
+every PR below; Xvfb is not a human visual or accessibility qualification.
+
+### Open PRs and reconciliation
+
+Every PR was left open and unmerged. Every local session-10 branch was deleted
+after its remote branch and PR were confirmed to contain the final revision.
+The latest automated review of every final revision reported zero actionable
+findings.
+
+| PR | Final | Implementation | Existing work to reconcile |
+| --- | --- | --- | --- |
+| 336 | `32058d5` | Fresh preview after each review choice, with an honest saved-choice/refresh-failure distinction and one-run Skip coverage | MIMO-10; PR 345 batches choices instead |
+| 357 | `83bc2d4` | Retry with the same cursor, Next disabled on error, and generation-checked responses | LIN-08-02 and LIN-05-05; PRs 335 and 372 touch the same pager |
+| 358 | `71c157e` | Actual roots/roles and item context in selectable, bounded confirmation details | LIN-08-11, MIMO-19 and LIN-09-15; PRs 346 and 347 touch preview choices |
+| 360 | `88b503b` | Overlap/Unverified errors inline, complete warning text, folder focus and error margins | Session 02's PR 337; PRs 369 and 393 touch the same error area |
+| 361 | `02f47a4` | Aggregate copy rate and guarded ETA with saturating arithmetic and formatter tests | SOL-05 and LIN-05-08; PRs 334, 359, 373 and 348 |
+| 362 | `4c130f5` | Counted kind DropDown, All changes, Clear filter and explicit empty results | LIN-08-22; PR 352 implements the same existing API |
+| 363 | `d09f2e5` | Six purpose-sized hicolor icons and the corresponding RPM manifest | LIN-02-14; rendered artwork qualification remains |
+| 364 | `e3b681a` | Current GTK/peer/Flatpak documentation, preview-versus-qualification wording and Flatpak lifecycle clarification | Session 09's PR 374 covers overlapping documentation |
+
+Do not merge these sets blindly. In particular, choose or reconcile the choice
+flow (336/345), pager (335/357/372), progress (334/348/359/361/373), readiness
+and editor errors (337/360/369/393), kind filter (352/362), and documentation
+(364/374). The confirmation changes also share `preview.rs` and smoke coverage
+with several session-11 PRs.
+
+### Acceptance still needed after the open implementations
+
+- **Choice refresh:** inject a failure after the choice commits but before the
+  new preview answers. Preserve the saved choice, show that only the refresh
+  failed, and prove the old review token cannot approve the old plan.
+- **Pager:** delay an older response until after Retry and verify that it cannot
+  replace the newer page or cursors. Close the owning dialog during a request.
+  PR 357's synthetic test covers failure/retry/cursor reuse, not every race.
+- **Confirmations:** render maximum-length and non-UTF-8 roots at 380px and 200%
+  text. Verify selection, scrolling, Cancel and the original revision/token.
+  Keep LIN-09-15's conditional archive sentence and per-direction counts open.
+- **Readiness:** exercise the complete editor flow and assert that blocking
+  warnings issue no create/update RPC and preserve input. Add the accessible
+  error relation and live announcement retained in LIN-02-13.
+- **Rate and filters:** exercise real progress and every filter across pages at
+  narrow width, including zero results and Clear filter. Keep the whole-plan
+  summary distinct from the filtered rows. Measure frame/focus behavior under
+  LIN-08-16 rather than inferring it from formatter tests.
+- **Icons and documents:** inspect small icons in the actual dock, switcher and
+  About dialog. Reconcile documentation hunks before merging, then rerun link,
+  anchor and lifecycle-wording checks.
+
+### Remaining ideas retained in their owner entries
+
+The following `tmp.md` findings are not lost and are not duplicated as new
+Linux-only wish-list items:
+
+| Idea | Owner entries and current boundary |
+| --- | --- |
+| L10-09 progress rebuilds, scroll and focus | LIN-08-01, LIN-02-15, LIN-05-08 and SOL-06. PR 361 adds text only; PRs 334/348/359 are the in-place alternatives. Measure with LIN-08-16. |
+| L10-10 adaptive polling, stale context and error taxonomy | LIN-08-21, LIN-08-09 and LIN-08-13. No implementation from this pass. PRs 351/368/370 are existing recovery alternatives; do not offer a no-op Start action for timeout or protocol errors. |
+| L10-11 catalog-wide attention | LIN-08-23 and LIN-02-06. PR 350 is the existing per-pair-status alternative. Evaluate its data cost before adding another API; never download every full preview for a badge. |
+| L10-12 Undo availability after Preview/restart | Session 02's open PR 340 already covers this ground. Keep one authoritative can-undo/why-not contract rather than a second status-derived menu. |
+| L10-13 complete path search | SOL-04 and LIN-08-06. PR 362 filters kind only and must not be described as path search. |
+| L10-14 older archive runs | SOL-08 and LIN-08-08. Item paging and Retry do not provide an archive-run cursor. |
+| L10-15 editor hierarchy and hidden nondefaults | LIN-08-04, LIN-02-01, LIN-09-06 and SOL-15. Preserve unexposed options and render long SFTP warnings at small sizes. |
+| L10-16 semantic status hierarchy | LIN-08-12, LIN-02-11 and SOL-14. PR 390 is an existing outcome-emphasis alternative; normal rows should stay quiet and every exception needs a noncolor cue. |
+| L10-17 small-window and keyboard qualification | LIN-08-12, LIN-08-16 and the LIN-05 keyboard entries. CI smoke does not replace rendered focus, contrast, large-text or screen-reader checks. |
+| L10-18 history and archive scanning | LIN-08-10, MUSE-05g, MUSE-25j, MIMO-23, SOL-18 and SOL26-11. Start/end/duration, counts, expiry, run details and cancellable restore remain separate work. |
+| L10-19 device hierarchy | LIN-08-14 and LIN-02-04; PR 341 groups paired devices. Preserve one confirmed code/target and explicit sharing scope during polling. |
+| L10-20 initial and non-page async states | LIN-08-09 and LIN-05-15; PR 370 is an existing loading/stale-state alternative. Avoid spinner flicker and layout jumps; every failed region needs local Retry without stale publication. |
+| L10-21 folder drag and drop | LIN-08-25; PR 356 is the open implementation. A real file-manager drag, identical/nested/non-UTF-8 roots, a third drop and Flatpak document-portal denial remain acceptance items. Do not broaden sandbox permissions without an owner decision. |
+| L10-22 rehearsal and receipts | SOL-17, SOL26-21 and LIN-08-17. Use disposable folders, never real roots; receipts come from agent facts, omit paths by default with explicit inclusion, and offer Undo only with authoritative availability. |
+| Shared performance, recovery and notifications | SOL-05, SOL-09, SOL-11, MIMO-08, MIMO-11 and SOL26-11 retain in-flight bytes, hardware measurement, durability measurement, events, native alerts and cancellable whole-run restore. |
+| Linux service and packaging qualification | F-06, LIN-08-13 and LIN-09-12 retain clean-install lifecycle, update/removal and restart checks. Packaging existence is not clean-host evidence, so F-06 was not removed. |
