@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
 
+### Changed
+
+- The Linux pair editor says it is checking the folders while it waits on the
+  agent, and keeps its Save button from being pressed again, instead of
+  going silent for up to a minute.
+
 ### Fixed
 
 - On Linux, the **When files change** schedule no longer starts repeated
