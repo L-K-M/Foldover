@@ -4,7 +4,7 @@ Status: Accepted
 
 ## Context
 
-[PLAN.md §4.11](../../PLAN.md#411-peer-protocol-mac-to-mac) plans
+[PLAN.md §4.11](../../PLAN.md#411-peer-protocol-computer-to-computer) plans
 Mac-to-Mac sync over QUIC (quinn + rustls). Each device holds an
 Ed25519 key in the Keychain; the device ID is its certificate
 fingerprint. Pairing shows a 6-digit code on both Macs, the user
@@ -13,6 +13,11 @@ afterwards. Risk S9 in [PLAN.md §8](../../PLAN.md#8-risks-and-spikes)
 asks whether that construction really delivers "no plaintext on the
 wire; unpaired peers get nothing; one-click revoke" before P5 builds
 on it. The fallback is TOFU with fingerprint confirmation.
+
+Implementation update (2027-01-02): the same pairing now supports Linux
+computers. Linux stores the Ed25519 identity in Secret Service and refuses
+pairing when that credential store is unavailable. The Keychain statements
+above describe the original macOS design.
 
 ## Question
 
