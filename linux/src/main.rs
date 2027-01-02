@@ -401,6 +401,18 @@ impl Window {
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Browse);
         list.add_css_class("navigation-sidebar");
+        let placeholder = gtk::Label::builder()
+            .label("No pairs yet.\nUse New pair to compare two folders.")
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .halign(gtk::Align::Center)
+            .margin_top(24)
+            .margin_bottom(24)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        placeholder.add_css_class("dim-label");
+        list.set_placeholder(Some(&placeholder));
         let mut ids = Vec::new();
         for pair in &state.pairs {
             let draft = pair.config.draft();
