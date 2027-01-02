@@ -59,6 +59,22 @@ async fn call<T: Send + 'static>(
     })
 }
 
+/// The main menu, on the header bar of every page.
+fn main_menu() -> gtk::MenuButton {
+    let items = gio::Menu::new();
+    if !sandboxed() {
+        items.append(Some("Devices"), Some("win.devices"));
+    }
+    items.append(Some("Refresh"), Some("win.refresh"));
+    items.append(Some("About Foldover"), Some("win.about"));
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Main menu")
+        .primary(true)
+        .menu_model(&items)
+        .build()
+}
+
 #[derive(PartialEq)]
 struct Snapshot {
     pairs: Vec<PairState>,
@@ -102,6 +118,8 @@ struct Window {
     win: adw::ApplicationWindow,
     split: adw::NavigationSplitView,
     sidebar: adw::ToolbarView,
+    /// The sidebar's page, attached while there is a pair to list.
+    sidebar_page: adw::NavigationPage,
     detail: adw::ToolbarView,
     title: adw::WindowTitle,
     tools: gtk::Box,
@@ -109,6 +127,8 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    /// The window is too narrow for the sidebar beside the content.
+    narrow: Cell<bool>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -131,29 +151,18 @@ impl Window {
         let narrow =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 740sp").unwrap());
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        win.add_breakpoint(narrow);
+        win.add_breakpoint(narrow.clone());
+        // One page at a time until there is a pair to list beside it.
+        split.set_collapsed(true);
 
         let sidebar = adw::ToolbarView::new();
         let bar = adw::HeaderBar::new();
         let new = icon("list-add-symbolic", "New pair (Ctrl+N)");
         new.set_action_name(Some("win.new"));
         bar.pack_start(&new);
-        let menu = gio::Menu::new();
-        if !sandboxed() {
-            menu.append(Some("Devices"), Some("win.devices"));
-        }
-        menu.append(Some("Refresh"), Some("win.refresh"));
-        menu.append(Some("About Foldover"), Some("win.about"));
-        bar.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
-                .tooltip_text("Main menu")
-                .primary(true)
-                .menu_model(&menu)
-                .build(),
-        );
+        bar.pack_end(&main_menu());
         sidebar.add_top_bar(&bar);
-        split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Foldover")));
+        let sidebar_page = adw::NavigationPage::new(&sidebar, "Foldover");
 
         let detail = adw::ToolbarView::new();
         let bar = adw::HeaderBar::new();
@@ -182,6 +191,7 @@ impl Window {
             win,
             split,
             sidebar,
+            sidebar_page,
             detail,
             title,
             tools,
@@ -189,8 +199,25 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            narrow: Cell::new(false),
             epoch: Cell::new(0),
             busy: Cell::new(false),
+        });
+        // A breakpoint sets and restores `collapsed` itself; each change is
+        // the moment to weigh it against the pairs.
+        let weak = Rc::downgrade(&ui);
+        narrow.connect_apply(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.narrow.set(true);
+                ui.one_page(ui.lists_pairs());
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        narrow.connect_unapply(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.narrow.set(false);
+                ui.one_page(ui.lists_pairs());
+            }
         });
         ui.action("new", |ui| {
             if ui.snapshot.borrow().is_some() {
@@ -236,6 +263,19 @@ impl Window {
             }
         ));
         ui
+    }
+
+    /// Show one page at a time while the window is narrow or there is no
+    /// pair to list: an empty sidebar would only take a quarter of the window.
+    fn one_page(&self, listed: bool) {
+        self.split.set_collapsed(self.narrow.get() || !listed);
+    }
+
+    fn lists_pairs(&self) -> bool {
+        self.snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| !state.pairs.is_empty())
     }
 
     fn action(self: &Rc<Self>, name: &str, run: impl Fn(&Rc<Self>) + 'static) {
@@ -397,6 +437,17 @@ impl Window {
     }
 
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {
+        // The sidebar lists pairs. With none to list, the start page takes
+        // the whole window and offers no way back to an empty list.
+        // Libadwaita refuses a page that is already attached, so each move
+        // happens only when the list appears or empties.
+        let listed = !state.pairs.is_empty();
+        if listed && self.split.sidebar().is_none() {
+            self.split.set_sidebar(Some(&self.sidebar_page));
+        } else if !listed && self.split.sidebar().is_some() {
+            self.split.set_sidebar(Option::<&adw::NavigationPage>::None);
+        }
+        self.one_page(listed);
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Browse);
@@ -447,42 +498,38 @@ impl Window {
         let scroll = scroll(&list);
         scroll.set_vexpand(true);
         pane.append(&scroll);
-        if state.pairs.is_empty() {
-            self.split.set_show_content(true);
+        let paused = state.paused;
+        let label = if paused {
+            "Resume automatic syncs"
         } else {
-            let paused = state.paused;
-            let label = if paused {
-                "Resume automatic syncs"
-            } else {
-                "Pause automatic syncs"
-            };
-            let toggle = button(label, self, move |ui| {
-                ui.perform(async move {
-                    call(async move {
-                        if paused {
-                            agent::resume_automation(&SOCKET).await
-                        } else {
-                            agent::pause_automation(&SOCKET, None).await
-                        }
-                    })
-                    .await
-                    .map(|_| ())
-                });
-            });
-            toggle.set_child(Some(
-                &adw::ButtonContent::builder()
-                    .icon_name(if paused {
-                        "media-playback-start-symbolic"
+            "Pause automatic syncs"
+        };
+        let toggle = button(label, self, move |ui| {
+            ui.perform(async move {
+                call(async move {
+                    if paused {
+                        agent::resume_automation(&SOCKET).await
                     } else {
-                        "media-playback-pause-symbolic"
-                    })
-                    .label(label)
-                    .build(),
-            ));
-            toggle.add_css_class("flat");
-            toggle.set_margin_bottom(6);
-            pane.append(&toggle);
-        }
+                        agent::pause_automation(&SOCKET, None).await
+                    }
+                })
+                .await
+                .map(|_| ())
+            });
+        });
+        toggle.set_child(Some(
+            &adw::ButtonContent::builder()
+                .icon_name(if paused {
+                    "media-playback-start-symbolic"
+                } else {
+                    "media-playback-pause-symbolic"
+                })
+                .label(label)
+                .build(),
+        ));
+        toggle.add_css_class("flat");
+        toggle.set_margin_bottom(6);
+        pane.append(&toggle);
         self.sidebar.set_content(Some(&pane));
     }
 }

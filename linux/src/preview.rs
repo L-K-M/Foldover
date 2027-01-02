@@ -1,4 +1,4 @@
-use super::{SOCKET, Snapshot, Window, call, editor, history, widgets::*};
+use super::{SOCKET, Snapshot, Window, call, editor, history, main_menu, widgets::*};
 use adw::{
     ResponseAppearance::{Destructive, Suggested},
     prelude::*,
@@ -54,6 +54,8 @@ impl Window {
         else {
             self.title.set_title("Foldover");
             self.title.set_subtitle("");
+            // With no sidebar on screen, its menu lives here.
+            self.tools.append(&main_menu());
             let page = adw::StatusPage::builder()
                 .title("Choose two folders")
                 .description("Set up a pair to see what will change before you sync.")
