@@ -57,18 +57,18 @@ pub enum Error {
     DurabilityUnsupported,
     #[error(transparent)]
     Filter(#[from] InvalidFilter),
-    #[error("That Mac is not paired with this one")]
+    #[error("That device is not paired with this one")]
     DeviceNotPaired,
-    #[error("Name the shared folder, as the other Mac will show it")]
+    #[error("Name the shared folder, as the other device will show it")]
     InvalidShareName,
     #[error("The filters leave out the canary file; change them, or name another canary")]
     CanaryExcluded,
-    #[error("That folder is inside, or holds, a folder already shared with that Mac")]
+    #[error("That folder is inside, or holds, a folder already shared with that device")]
     ShareOverlap,
     #[error("The folder's path on the server is too long for Foldover")]
     ServerPathTooLong,
     #[error(
-        "Only a Backup's target can go without Foldover's records, and not a folder on another Mac"
+        "Only a Backup's target can go without Foldover's records, and not a folder on another device"
     )]
     RecordsRequired,
 }
