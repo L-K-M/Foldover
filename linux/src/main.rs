@@ -20,6 +20,8 @@ fn sandboxed() -> bool {
 
 const SOCKET: SocketLocation = SocketLocation::Default;
 
+const UNLICENSE_TEXT: &str = include_str!("../../LICENSE");
+
 fn main() -> glib::ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -209,7 +211,8 @@ impl Window {
                 .developer_name("Foldover contributors")
                 .website("https://github.com/L-K-M/Foldover")
                 .issue_url("https://github.com/L-K-M/Foldover/issues")
-                .license("Released into the public domain under the Unlicense.")
+                .license_type(gtk::License::Custom)
+                .license(UNLICENSE_TEXT)
                 .build()
                 .present(Some(&ui.win));
         });
