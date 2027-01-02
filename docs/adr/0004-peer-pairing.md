@@ -4,7 +4,7 @@ Status: Accepted
 
 ## Context
 
-[PLAN.md §4.11](../../PLAN.md#411-peer-protocol-mac-to-mac) plans
+[PLAN.md §4.11](../../PLAN.md#411-peer-protocol-computer-to-computer) plans
 Mac-to-Mac sync over QUIC (quinn + rustls). Each device holds an
 Ed25519 key in the Keychain; the device ID is its certificate
 fingerprint. Pairing shows a 6-digit code on both Macs, the user

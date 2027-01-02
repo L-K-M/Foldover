@@ -17,9 +17,10 @@ The macOS app requires macOS 27 and Apple silicon.
 The [Linux desktop preview](linux/README.md) uses GTK 4.10+ and libadwaita 1.5+.
 
 > [!NOTE]
-> **Status: beta in preparation.** Folders on this Mac, SFTP servers and other
-> Macs running Foldover sync from the app and the command line. Do not trust it
-> with data you have not backed up. [`PLAN.md`](PLAN.md) is the
+> **Status: beta in preparation.** Folders on Mac and Linux computers, SFTP
+> servers and paired computers sync from the app and the command line. The
+> Linux desktop is a preview. Do not trust either app with data you have not
+> backed up. [`PLAN.md`](PLAN.md) is the
 > source of truth for scope and design; the research behind it lives in
 > [`docs/research`](docs/research/README.md).
 
@@ -52,9 +53,9 @@ the screenshot follows your light or dark appearance.
   scheduled ones included, waits for your approval.
 - **Nothing lost quietly.** Replaced and deleted files go to an archive;
   conflicts wait for you instead of being silently resolved.
-- **Mac to Mac, built in.** Other Macs appear on the network; pair with a
-  code, and sync encrypted over the LAN.
-- **Native and fast.** SwiftUI on macOS and GTK on Linux share a Rust
+- **Computer to computer, built in.** Pair Macs and Linux computers on the
+  local network with a code, and sync encrypted over the LAN.
+- **Native by platform.** SwiftUI on macOS and GTK on Linux share a Rust
   agent that keeps syncing with the window closed.
 
 ## Install

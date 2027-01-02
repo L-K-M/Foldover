@@ -194,7 +194,9 @@ menu, which are unreliable on recent macOS, so status never depends on them.
 ### 3.9 Not in 1.0
 
 - Cloud services (Dropbox, Proton Drive, Filen).
-- Windows and Linux release qualification. The layering leaves room for Windows drivers.
+- Windows support and Linux release qualification. A Linux desktop preview
+  is available, but is not yet qualified for 1.0. The layering leaves room for
+  Windows drivers.
 - More than two parties per folder without a hub; WAN peers.
 - An in-app SMB client.
 - Delta transfer of modified files.
@@ -614,26 +616,28 @@ FSEvents is a hint, never the truth.
   - iCloud-evicted (dataless) files are skipped by default rather than
     downloaded.
 
-### 4.11 Peer protocol (Mac to Mac)
+### 4.11 Peer protocol (computer to computer)
 
 | Part | Choice |
 |---|---|
 | Discovery | mDNS `_foldover._udp` (mdns-sd; QUIC is UDP), with the Local Network permission explained before the prompt |
 | Transport | QUIC (quinn + rustls), one control stream plus data streams; LAN only in 1.0; iroh evaluated for WAN later |
-| Identity | Ed25519 device key in Keychain; device ID = certificate fingerprint |
-| Pairing | Both Macs show a 6-digit code derived from the TLS session, both fingerprints and a commit-then-reveal nonce exchange ([ADR 0004](docs/adr/0004-peer-pairing.md)); the user confirms; keys pinned. Inbound policy: ask, allow paired, allow list. One-click revoke, which also closes open connections |
-| Scope | A paired Mac sees only the roots its owner shared with that device. Every request carries a pair ID and is refused outside those roots |
-| Ownership | One reconciler per pair: the Mac that created it. The other Mac serves its root and streams its changes, and shows the pair read-only. If the owner is offline, the pair waits. A second pair over the same roots is rejected |
+| Identity | Ed25519 device key in Keychain on macOS or Secret Service on Linux; device ID = certificate fingerprint |
+| Pairing | Both computers show a 6-digit code derived from the TLS session, both fingerprints and a commit-then-reveal nonce exchange ([ADR 0004](docs/adr/0004-peer-pairing.md)); the user confirms; keys pinned. Inbound policy: ask, allow paired, allow list. One-click revoke, which also closes open connections |
+| Scope | A paired computer sees only the roots its owner shared with that device. Every request carries a pair ID and is refused outside those roots |
+| Ownership | One reconciler per pair: the computer that created it. The other computer serves its root and streams its changes, and shows the pair read-only. If the owner is offline, the pair waits. A second pair over the same roots is rejected |
 | Wire | Versioned protobuf frames (`foldover-proto::peer`): hello, index offer (delta by index ID + sequence, as in Syncthing's BEP), block request/response, change stream, staged-write commit. Names in NFC. A reserved version-vector field leaves room for mesh sync |
 | Layering | The `peer` backend dials and listens. Incoming requests go to a handler trait that the engine implements: it checks scope in `state` and answers through the local endpoint |
 
 The transport driver provides pinned TLS connections, code exchange and
 live-channel revocation ([ADR 0004](docs/adr/0004-peer-pairing.md#driver-implementation)).
-The endpoint layer can restore its exact identity from the macOS Keychain;
-installed-agent authorization across updates remains an integration gate.
-Agents find each other on the local network, pair and keep paired devices
-([ADR 0031](docs/adr/0031-mac-to-mac.md)); shared folders, wire messages
-and the peer endpoint remain P5 work.
+The endpoint layer can restore its exact identity from the macOS Keychain or
+Linux Secret Service; installed-agent authorization across updates remains an
+integration gate. Native Linux builds refuse pairing when their credential
+store is unavailable. Agents find each other on the local network, pair and
+keep paired devices ([ADR 0031](docs/adr/0031-mac-to-mac.md)). Shared folders,
+wire messages and the peer endpoint are implemented; release qualification
+remains.
 
 ### 4.12 Linux readiness
 
@@ -643,8 +647,8 @@ and the peer endpoint remain P5 work.
 - **The [Linux desktop preview](linux/README.md)** links `foldover-client`
   directly. GTK owns the main thread and Tokio runs agent calls.
   `foldover-host` exposes the Linux driver for starting the user service.
-  The Debian package uses `dpkg-deb` and `dpkg-shlibdeps` with an opt-in
-  systemd user unit. Flatpak and portal integration remain future work.
+  Debian and RPM packages include an opt-in systemd user unit. Flatpak uses
+  document-portal folder grants and runs its agent only while the app is open.
 
 ## 5. Quality
 

@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Contributor and product documents now describe the shipped GTK desktop,
+  peer and Flatpak support, while keeping Linux release qualification open.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

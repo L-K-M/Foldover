@@ -1,15 +1,17 @@
 # AGENTS.md — working on Foldover
 
-Foldover syncs folders between a Mac's disks, NAS shares, SFTP servers and
-other Macs, previewing every change before it runs. A portable Rust engine
-runs in a background agent; each platform gets a native UI (SwiftUI now,
-GTK4 later). [`PLAN.md`](PLAN.md) is the source of truth for scope and
-design; [`docs/research`](docs/research/README.md) holds the evidence.
+Foldover syncs folders between local disks, NAS shares, SFTP servers and
+paired Macs and Linux computers, previewing every change before it runs. A
+portable Rust engine runs in a background agent; native UIs use SwiftUI on
+macOS and GTK4/libadwaita on Linux. [`PLAN.md`](PLAN.md) is the source of truth
+for scope and design; [`docs/research`](docs/research/README.md) holds the
+evidence.
 
 **Status:** P2–P5 implemented, P6 in progress. Local, SFTP and
-Mac-to-Mac pairs preview, sync, archive, resolve conflicts, undo and run
+paired-computer pairs preview, sync, archive, resolve conflicts, undo and run
 on schedules or changes, guarded by leases, canaries and gates; update
-checks read the GitHub release feed. Release qualification (device
+checks read the GitHub release feed. The Linux GTK desktop and its packages
+are a preview, not a qualified release. Release qualification (device
 matrix, 100k-seed nights, beta) remains.
 Measurements and limits live in `docs/adr/`.
 The roadmap is PLAN.md §7.
@@ -20,6 +22,8 @@ The roadmap is PLAN.md §7.
   clippy and the Apple-silicon target; rustup installs it on first use.
 - **macOS app:** macOS 27+, Apple silicon, Xcode 27+, XcodeGen 2.46.0
   (`brew install xcodegen`; CI pins the release by SHA-256).
+- **Linux app:** GTK 4.10+, libadwaita 1.5+ and libsecret; see
+  `linux/README.md` for Fedora and Debian development packages.
 - **Scripts:** shellcheck (CI pins 0.11.0).
 - **Releases:** `lkm-release` from
   [L-K-M/release-tool](https://github.com/L-K-M/release-tool)
@@ -31,7 +35,10 @@ The roadmap is PLAN.md §7.
 
 | Task | Command |
 |---|---|
-| Linux CI gate (fmt, clippy, tests, docs, layer check, FFI drift) | `cargo xtask ci` |
+| Workspace CI gate on Linux (fmt, clippy, tests, docs, layer check, FFI drift) | `cargo xtask ci` |
+| GTK unit tests (Linux) | `cargo test --locked -p foldover-gtk --features desktop` |
+| GTK and agent smoke with synthetic folders (Linux) | `scripts/build.sh app && bash linux/smoke.sh` |
+| Peer identity and pairing smoke (isolated Linux D-Bus and keyring) | `python3 linux/peer-smoke.py` |
 | Layer check only | `cargo xtask check-layers` |
 | Agent/CLI process lifecycle smoke | `cargo xtask agent-smoke` |
 | Simulation on disk images of each file system (macOS) | `scripts/device-matrix.sh [WORK_DIR]` |
@@ -51,9 +58,12 @@ The roadmap is PLAN.md §7.
 | Doc links, anchors, fences, tables | `python3 tools/doccheck/checkdocs.py .` |
 | Mermaid diagrams | `npm --prefix tools/doccheck install --no-save mermaid@11 jsdom@25` once, then `node tools/doccheck/mmdcheck.mjs .` |
 
-`cargo xtask ci`, `cargo deny check`, `shellcheck scripts/*.sh` and the
-two doc checks mirror the Linux CI jobs; the macOS job additionally runs the Apple-target
-tests, builds the XCFramework, and runs `xcodebuild build test`.
+`cargo xtask ci`, `cargo deny check`,
+`shellcheck scripts/*.sh linux/*.sh linux/flatpak-launch` and the two doc
+checks mirror the Linux CI jobs; the macOS job additionally runs the
+Apple-target tests, builds the XCFramework, and runs `xcodebuild build test`.
+The `linux-desktop` and `linux-fedora` jobs also build packages and run the
+GTK and peer smoke tests.
 
 ## Layout
 
@@ -62,6 +72,7 @@ tests, builds the XCFramework, and runs `xcodebuild build test`.
 | `crates/` | The Rust workspace, one crate per box in PLAN.md §4.4 |
 | `xtask/` | Task runner: `ci`, `check-layers`, `ffi`, `check-ffi` |
 | `layers.toml` | The allowed dependency graph `check-layers` enforces |
+| `linux/` | The GTK4/libadwaita desktop, native and Flatpak packaging, and Linux smoke tests |
 | `apple/project.yml` | XcodeGen spec for the app and its tests |
 | `apple/Foldover/` | The SwiftUI app: `App/`, `Intents/`, `Views/`, `ViewModels/`, `Stores/` |
 | `apple/FoldoverCore/` | Swift package over the Rust core (generated bindings) |
@@ -84,6 +95,9 @@ tests, builds the XCFramework, and runs `xcodebuild build test`.
   agent (PLAN.md §4.2). UIs and the CLI are clients.
 - **Swift app** (PLAN.md §4.5): Views → View models → Stores →
   FoldoverCore and FoldoverSystem. Only stores import those modules.
+- **Linux app** (PLAN.md §4.12): GTK owns widgets on the main context and
+  uses `foldover-client` for agent calls. Only the host boundary starts the
+  user agent. Keep slow work off the GTK main thread.
 - **API shape:** private by default; enums, never boolean parameters.
 - **Identifiers:** `ch.lkmc.foldover`, lowercase on every platform
   (owner decision; it overrides the fleet's CamelCase rule for macOS
