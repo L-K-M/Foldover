@@ -175,7 +175,10 @@ fn review_and_sync() {
         .unwrap();
     let options = wait(|| {
         find(ui.detail.as_ref(), &|b: &gtk::Button| {
-            b.tooltip_text().as_deref() == Some("Options for file-1") && b.is_mapped()
+            b.tooltip_text().as_deref() == Some("Options for file-1")
+                && b.is_sensitive()
+                && b.is_mapped()
+                && !ui.busy.get()
         })
     });
     options.emit_clicked();
@@ -190,6 +193,7 @@ fn review_and_sync() {
         })
     });
     assert_ne!(refreshed_token, original_token);
+    wait(|| (!ui.busy.get()).then_some(()));
     click(&ui.detail, "Sync now");
     let approval = wait(|| ui.win.visible_dialog());
     click(&approval, "Sync now");
@@ -206,6 +210,7 @@ fn review_and_sync() {
     assert!(std::path::Path::new(&format!("{dir}/B/file-2")).exists());
 
     // Skip once lasts one run, not until the folders happen to match.
+    wait(|| (!ui.busy.get()).then_some(()));
     click(&ui.detail, "Preview");
     assert_eq!(wait(ready), 1);
     click(&ui.detail, "Sync now");
@@ -227,6 +232,7 @@ fn review_and_sync() {
     let second = runtime
         .block_on(agent::create_pair(&SOCKET, &draft))
         .unwrap();
+    wait(|| (!ui.busy.get()).then_some(()));
     ui.refresh(None);
     let sidebar = wait(|| {
         find(ui.sidebar.as_ref(), &|list: &gtk::ListBox| {
