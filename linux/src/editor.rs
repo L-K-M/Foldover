@@ -553,7 +553,6 @@ fn refusal(warnings: &[PairWarning]) -> Option<SaveFailure> {
     for warning in warnings {
         match warning {
             PairWarning::Overlap { side: s, pair_name } => {
-                focus.get_or_insert(*s);
                 if !overlaps.contains(&(*s, pair_name.as_str())) {
                     overlaps.push((*s, pair_name));
                 }
@@ -567,7 +566,10 @@ fn refusal(warnings: &[PairWarning]) -> Option<SaveFailure> {
             _ => (),
         }
     }
-    let focus = focus?;
+    let focus = match overlaps.first() {
+        Some((side, _)) => *side,
+        None => focus?,
+    };
     let mut sentences = Vec::new();
     for (side_value, name) in &overlaps {
         sentences.push(format!(
@@ -676,6 +678,28 @@ mod tests {
         );
         assert!(advisory(warnings[1].clone()).is_none());
         assert!(advisory(warnings[2].clone()).is_none());
+    }
+
+    #[test]
+    fn unchecked_only_pairs_focus_the_first_unverified_side() {
+        let warnings = vec![
+            PairWarning::Unverified {
+                side: PairSide::Right,
+                pair_name: "Work".into(),
+            },
+            PairWarning::Unverified {
+                side: PairSide::Left,
+                pair_name: "Other".into(),
+            },
+        ];
+        let failure = refusal(&warnings).unwrap();
+        assert_eq!(failure.focus, Some(PairSide::Right));
+        assert_eq!(
+            failure.message,
+            "A folder of “Work” can't be read, so these folders can't be checked against it. \
+             A folder of “Other” can't be read, so these folders can't be checked against it. \
+             Connect it, or give Foldover access to it, to save."
+        );
     }
 
     #[test]
