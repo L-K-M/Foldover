@@ -4,6 +4,7 @@ mod devices;
 mod editor;
 mod history;
 mod preview;
+mod shortcuts;
 mod widgets;
 
 use adw::prelude::*;
@@ -41,6 +42,7 @@ fn main() -> glib::ExitCode {
     app.set_accels_for_action("win.new", &["<Control>n"]);
     app.set_accels_for_action("win.devices", &["<Control>d"]);
     app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
+    app.set_accels_for_action("win.shortcuts", &["F1"]);
     app.set_accels_for_action("window.close", &["<Control>w", "<Control>q"]);
     app.run()
 }
@@ -143,6 +145,7 @@ impl Window {
             menu.append(Some("Devices"), Some("win.devices"));
         }
         menu.append(Some("Refresh"), Some("win.refresh"));
+        menu.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
         menu.append(Some("About Foldover"), Some("win.about"));
         bar.pack_end(
             &gtk::MenuButton::builder()
@@ -213,6 +216,7 @@ impl Window {
                 .build()
                 .present(Some(&ui.win));
         });
+        ui.action("shortcuts", shortcuts::show);
         ui.win.present();
         // Keep the controller alive only for the visible window. Background
         // refreshes never replace an open dialog or outrun a user's command.
