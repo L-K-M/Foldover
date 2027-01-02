@@ -1,4 +1,4 @@
-use super::{SOCKET, Snapshot, Window, call, editor, history, widgets::*};
+use super::{SOCKET, Snapshot, Window, call, editor, history, pause, widgets::*};
 use adw::{
     ResponseAppearance::{Destructive, Suggested},
     prelude::*,
@@ -110,12 +110,13 @@ impl Window {
             body.append(&button("Leave safe mode", self, |ui| {
                 ui.perform(async { call(agent::leave_safe_mode(&SOCKET)).await.map(|_| ()) });
             }));
-        } else if state.paused || pair.automation == Automation::Paused {
-            self.banner.set_title(if state.paused {
-                "Automatic syncs paused for all pairs"
+        } else if state.automation.paused || pair.automation == Automation::Paused {
+            let title = if state.automation.paused {
+                pause::banner(&state.automation)
             } else {
-                "Automatic syncs paused for this pair"
-            });
+                "Automatic syncs paused for this pair".to_owned()
+            };
+            self.banner.set_title(&title);
             self.banner.set_revealed(true);
         }
         let actions = &self.actions;

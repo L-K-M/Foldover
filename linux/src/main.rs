@@ -3,6 +3,7 @@
 mod devices;
 mod editor;
 mod history;
+mod pause;
 mod preview;
 mod widgets;
 
@@ -64,13 +65,13 @@ struct Snapshot {
     pairs: Vec<PairState>,
     active: Option<PairId>,
     status: SyncStatus,
-    paused: bool,
+    automation: agent::AutomationStatus,
     safe_mode: Option<agent::SafeMode>,
 }
 
 async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
     let health = agent::agent_status(&SOCKET).await?;
-    let paused = agent::automation_status(&SOCKET).await?.paused;
+    let automation = agent::automation_status(&SOCKET).await?;
     let mut pairs = Vec::new();
     let mut after = None;
     loop {
@@ -93,7 +94,7 @@ async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
         pairs,
         active,
         status,
-        paused,
+        automation,
         safe_mode: health.safe_mode,
     })
 }
@@ -201,6 +202,7 @@ impl Window {
         if !sandboxed() {
             ui.action("devices", devices::show);
         }
+        ui.pause_action();
         ui.action("about", |ui| {
             adw::AboutDialog::builder()
                 .application_name("Foldover")
@@ -247,6 +249,30 @@ impl Window {
                 && ui.win.visible_dialog().is_none()
             {
                 run(&ui);
+            }
+        });
+        self.win.add_action(&action);
+    }
+
+    /// The sidebar's pause menu calls this with the chosen length. Any
+    /// other parameter pauses nothing, rather than everything.
+    fn pause_action(self: &Rc<Self>) {
+        let action = gio::SimpleAction::new("pause", Some(glib::VariantTy::INT32));
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |_, parameter| {
+            let (Some(ui), Some(pause)) = (
+                weak.upgrade(),
+                parameter.and_then(pause::Pause::from_parameter),
+            ) else {
+                return;
+            };
+            if !ui.busy.get() && ui.win.visible_dialog().is_none() {
+                let minutes = pause.minutes();
+                ui.perform(async move {
+                    call(async move { agent::pause_automation(&SOCKET, minutes).await })
+                        .await
+                        .map(|_| ())
+                });
             }
         });
         self.win.add_action(&action);
@@ -346,7 +372,7 @@ impl Window {
         let previous = self.snapshot.borrow();
         let changed = previous
             .as_ref()
-            .is_none_or(|s| s.pairs != state.pairs || s.paused != state.paused);
+            .is_none_or(|s| s.pairs != state.pairs || s.automation != state.automation);
         if changed {
             self.show_sidebar(&state);
         }
@@ -450,35 +476,43 @@ impl Window {
         if state.pairs.is_empty() {
             self.split.set_show_content(true);
         } else {
-            let paused = state.paused;
-            let label = if paused {
-                "Resume automatic syncs"
-            } else {
-                "Pause automatic syncs"
-            };
-            let toggle = button(label, self, move |ui| {
-                ui.perform(async move {
-                    call(async move {
-                        if paused {
-                            agent::resume_automation(&SOCKET).await
-                        } else {
-                            agent::pause_automation(&SOCKET, None).await
-                        }
-                    })
-                    .await
-                    .map(|_| ())
+            let content = adw::ButtonContent::builder()
+                .icon_name(if state.automation.paused {
+                    "media-playback-start-symbolic"
+                } else {
+                    "media-playback-pause-symbolic"
+                })
+                .label(if state.automation.paused {
+                    "Resume automatic syncs"
+                } else {
+                    "Pause automatic syncs"
+                })
+                .build();
+            let toggle: gtk::Widget = if state.automation.paused {
+                // Resuming takes one click: it only gives back what the
+                // pause took away.
+                let resume = button("Resume automatic syncs", self, |ui| {
+                    ui.perform(async move {
+                        call(async move { agent::resume_automation(&SOCKET).await })
+                            .await
+                            .map(|_| ())
+                    });
                 });
-            });
-            toggle.set_child(Some(
-                &adw::ButtonContent::builder()
-                    .icon_name(if paused {
-                        "media-playback-start-symbolic"
-                    } else {
-                        "media-playback-pause-symbolic"
-                    })
-                    .label(label)
-                    .build(),
-            ));
+                resume.set_child(Some(&content));
+                resume.upcast()
+            } else {
+                // Choosing a length from a menu keeps one stray click from
+                // silencing every scheduled sync until someone notices. A
+                // custom child shows no arrow of its own.
+                let menu = gtk::MenuButton::builder()
+                    .menu_model(&pause::menu())
+                    .build();
+                let with_arrow = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                with_arrow.append(&content);
+                with_arrow.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+                menu.set_child(Some(&with_arrow));
+                menu.upcast()
+            };
             toggle.add_css_class("flat");
             toggle.set_margin_bottom(6);
             pane.append(&toggle);
