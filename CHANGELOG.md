@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- Linux previews can show one kind of change at a time, such as everything
+  a sync would archive. The choice stays when you preview again.
 
 ### Fixed
 

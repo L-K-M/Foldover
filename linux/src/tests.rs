@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    filter_changes(&ui, &dir);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,70 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// A removal among copies must be easy to single out, and stay so after
+/// the next preview.
+fn filter_changes(ui: &Rc<Window>, dir: &str) {
+    std::fs::remove_file(format!("{dir}/A/file-1")).unwrap();
+    for name in ["new-1", "new-2"] {
+        std::fs::write(format!("{dir}/A/{name}"), "same content").unwrap();
+    }
+    let listed = |name: &str| {
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == name && r.is_mapped()
+        })
+        .is_some()
+    };
+    let filter = || wait(|| find(ui.detail.as_ref(), &|d: &gtk::DropDown| d.is_mapped()));
+    let name = |filter: &gtk::DropDown| {
+        filter
+            .selected_item()
+            .and_downcast::<gtk::StringObject>()
+            .unwrap()
+            .string()
+    };
+    click(&ui.detail, "Preview");
+    wait(|| (listed("new-1") && listed("file-1")).then_some(()));
+    let first = filter();
+    assert_eq!(name(&first), "All changes (3)");
+    first.set_selected(1);
+    assert_eq!(name(&first), "To archive (1)");
+    wait(|| (listed("file-1") && !listed("new-1")).then_some(()));
+
+    std::fs::write(format!("{dir}/A/new-3"), "more").unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| {
+        find(ui.detail.as_ref(), &|d: &gtk::DropDown| {
+            d.is_mapped() && *d != first
+        })
+    });
+    assert_eq!(name(&filter()), "To archive (1)");
+    wait(|| (listed("file-1") && !listed("new-1")).then_some(()));
+
+    // Once the kind is gone, the list shows everything and keeps to that.
+    std::fs::copy(format!("{dir}/B/file-1"), format!("{dir}/A/file-1")).unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| listed("new-1").then_some(()));
+    std::fs::remove_file(format!("{dir}/A/file-1")).unwrap();
+    click(&ui.detail, "Preview");
+    let again = wait(|| {
+        find(ui.detail.as_ref(), &|d: &gtk::DropDown| {
+            d.is_mapped()
+                && d.model()
+                    .and_downcast::<gtk::StringList>()
+                    .and_then(|names| names.string(1))
+                    .as_deref()
+                    == Some("To archive (1)")
+        })
+    });
+    assert_eq!(name(&again), "All changes (4)");
+    wait(|| (listed("file-1") && listed("new-1")).then_some(()));
+
+    for name in ["new-1", "new-2", "new-3"] {
+        std::fs::remove_file(format!("{dir}/A/{name}")).unwrap();
+    }
+    std::fs::copy(format!("{dir}/B/file-1"), format!("{dir}/A/file-1")).unwrap();
 }
 
 #[test]

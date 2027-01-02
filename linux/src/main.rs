@@ -109,6 +109,9 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    /// The kind of change the review lists. It outlasts a new preview, so
+    /// working through the conflicts doesn't start over each time.
+    filter: Cell<Option<(PairId, agent::SyncItemKind)>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -189,6 +192,7 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            filter: Cell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });

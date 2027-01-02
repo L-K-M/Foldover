@@ -5,8 +5,8 @@ use adw::{
 };
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    Side, SyncAction, SyncConflict, SyncCounts, SyncFailure, SyncItem, SyncItemKind, SyncJob,
+    SyncMode, SyncPreview, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -200,8 +200,8 @@ impl Window {
                         ));
                     }
                     let summary = summary(preview);
-                    let unchanged = preview.counts == agent::SyncCounts::default()
-                        && preview.failure_count == 0;
+                    let unchanged =
+                        preview.counts == SyncCounts::default() && preview.failure_count == 0;
                     if unchanged {
                         let done = adw::StatusPage::builder()
                             .icon_name("emblem-ok-symbolic")
@@ -432,16 +432,29 @@ impl Window {
     }
 
     fn changes(self: &Rc<Self>, body: &gtk::Box, review: Review, plan: &SyncPreview) {
-        let counts = plan.counts;
-        let total = counts.copies
-            + counts.updates
-            + counts.archives
-            + counts.conflicts
-            + counts.blocked
-            + counts.kept
-            + counts.moves;
-        let choices = gtk::CheckButton::with_label("Only conflicts");
-        if counts.conflicts > 0 && counts.conflicts < total {
+        let kinds = kinds(&plan.counts);
+        let total: u64 = kinds.iter().map(|(_, _, count)| count).sum();
+        let mut filters = vec![None];
+        let names = gtk::StringList::new(&[&format!("All changes ({total})")]);
+        for (kind, name, count) in kinds {
+            filters.push(Some(kind));
+            names.append(&format!("{name} ({count})"));
+        }
+        // A kind that the new plan no longer has falls back to everything.
+        let chosen = self
+            .filter
+            .get()
+            .filter(|(id, _)| *id == review.id)
+            .and_then(|(_, kind)| filters.iter().position(|f| *f == Some(kind)))
+            .unwrap_or(0);
+        let choices = gtk::DropDown::builder()
+            .model(&names)
+            .selected(chosen as u32)
+            .halign(gtk::Align::Start)
+            .build();
+        choices.update_property(&[gtk::accessible::Property::Label("Show changes")]);
+        // With one kind there is nothing to filter.
+        if filters.len() > 2 {
             body.append(&choices);
         }
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -483,9 +496,20 @@ impl Window {
                 }));
             }
         );
-        show(None);
-        choices
-            .connect_toggled(move |b| show(b.is_active().then_some(agent::SyncItemKind::Conflict)));
+        // Forget a kind that is gone, or it would hide changes when it returns.
+        self.filter
+            .set(filters[chosen].map(|kind| (review.id, kind)));
+        show(filters[chosen]);
+        let weak = Rc::downgrade(self);
+        choices.connect_selected_notify(move |choices| {
+            let Some(filter) = filters.get(choices.selected() as usize).copied() else {
+                return;
+            };
+            if let Some(ui) = weak.upgrade() {
+                ui.filter.set(filter.map(|kind| (review.id, kind)));
+            }
+            show(filter);
+        });
     }
 
     fn change(self: &Rc<Self>, rows: &gtk::ListBox, review: Review, item: &SyncItem) {
@@ -619,6 +643,26 @@ fn describe(item: &SyncItem) -> String {
         }
         .into(),
     }
+}
+
+/// The kinds of change a plan holds, those that need care first.
+fn kinds(counts: &SyncCounts) -> Vec<(SyncItemKind, &'static str, u64)> {
+    [
+        (SyncItemKind::Conflict, "Conflicts", counts.conflicts),
+        (
+            SyncItemKind::Blocked,
+            "Blocked by conflicts",
+            counts.blocked,
+        ),
+        (SyncItemKind::Archive, "To archive", counts.archives),
+        (SyncItemKind::Copy, "To copy", counts.copies),
+        (SyncItemKind::Move, "To move", counts.moves),
+        (SyncItemKind::Update, "To update", counts.updates),
+        (SyncItemKind::Keep, "Kept in backup", counts.kept),
+    ]
+    .into_iter()
+    .filter(|(_, _, count)| *count > 0)
+    .collect()
 }
 
 fn summary(plan: &SyncPreview) -> String {
