@@ -324,11 +324,12 @@ impl Window {
         let revision = pair.config.revision();
         let draft = pair.config.draft();
         let working = matches!(status, SyncStatus::Working { .. });
+        let config = pair.config.clone();
         let history = icon("document-open-recent-symbolic", "Sync history");
         history.connect_clicked(glib::clone!(
             #[weak(rename_to = ui)]
             self,
-            move |_| history::show(&ui, id)
+            move |_| history::show(&ui, &config)
         ));
         self.tools.append(&history);
         let menu = gtk::MenuButton::builder()

@@ -221,6 +221,33 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    // The history is named for its pair and says when each sync ran and
+    // how long it took.
+    wait(|| {
+        find(ui.tools.as_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Sync history")
+                && button.is_mapped()
+                && button.is_sensitive()
+        })
+    })
+    .emit_clicked();
+    let history = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(history.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Sync history: Second" && label.is_mapped()
+        })
+    });
+    wait(|| {
+        find(history.upcast_ref(), &|row: &adw::ActionRow| {
+            row.is_mapped()
+                && (row.title().starts_with("Today ") || row.title().starts_with("Yesterday "))
+                && row
+                    .subtitle()
+                    .is_some_and(|text| text.starts_with("Manual sync · Completed · "))
+        })
+    });
+    history.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     ui.win.close();
 }
 
