@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The Linux sync progress shows the current copy speed and an estimate of
+  the time remaining.
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
@@ -24,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the sync progress view updates in place instead of rebuilding
+  several times a second, so the Cancel button keeps keyboard focus and
+  the progress bar shows the percentage.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

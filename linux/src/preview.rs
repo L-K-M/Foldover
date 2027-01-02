@@ -1,4 +1,4 @@
-use super::{SOCKET, Snapshot, Window, call, editor, history, widgets::*};
+use super::{ProgressView, SOCKET, Snapshot, Window, call, editor, history, widgets::*};
 use adw::{
     ResponseAppearance::{Destructive, Suggested},
     prelude::*,
@@ -6,7 +6,7 @@ use adw::{
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
     Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    SyncProgress, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -45,6 +45,7 @@ impl Window {
     pub(super) fn show_pair(self: &Rc<Self>, state: &Snapshot) {
         clear(&self.tools);
         clear(&self.actions);
+        self.progress.replace(None);
         self.detail.set_reveal_bottom_bars(false);
         self.banner.set_revealed(false);
         let Some(pair) = state
@@ -145,17 +146,17 @@ impl Window {
             SyncStatus::Working {
                 job,
                 cancelling,
-                progress,
                 pair: context,
+                ..
             } => {
                 let action = match job {
                     SyncJob::Preview => "Comparing folders",
                     SyncJob::Run => "Syncing",
                     SyncJob::Undo => "Undoing sync",
                 };
-                let heading = if *cancelling { "Stopping…" } else { action };
+                let heading = label(if *cancelling { "Stopping…" } else { action });
                 actions.append(&gtk::Spinner::builder().spinning(true).build());
-                actions.append(&label(heading));
+                actions.append(&heading);
                 let cancel = button("Cancel", self, move |ui| {
                     ui.perform(async move {
                         call(async move { agent::cancel_sync(&SOCKET, id).await })
@@ -172,25 +173,20 @@ impl Window {
                         path(&context.right_root)
                     )));
                 }
-                if let Some(owner) = &progress.waiting_for {
-                    body.append(&label(&format!("Waiting for {owner} to finish.")));
-                } else if progress.changes > 0 {
-                    let bar = gtk::ProgressBar::new();
-                    bar.set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
-                    body.append(&bar);
-                    body.append(&label(&format!(
-                        "{} of {} changes applied · {} of {} copied",
-                        progress.applied,
-                        progress.changes,
-                        size(progress.copied),
-                        size(progress.bytes)
-                    )));
-                } else {
-                    body.append(&label(&format!(
-                        "{} items found · {} checked",
-                        progress.listed, progress.checked
-                    )));
-                }
+                let bar = gtk::ProgressBar::new();
+                bar.set_show_text(true);
+                bar.set_visible(false);
+                bar.update_property(&[gtk::accessible::Property::Label("Sync progress")]);
+                let detail = label("");
+                body.append(&bar);
+                body.append(&detail);
+                self.progress.replace(Some(ProgressView {
+                    heading,
+                    cancel,
+                    bar,
+                    detail,
+                }));
+                self.update_progress(&state.status);
             }
             SyncStatus::Previewed { preview } | SyncStatus::NeedsApproval { preview } => {
                 if let Some(review) = Review::new(&pair.config, preview) {
@@ -317,6 +313,53 @@ impl Window {
         self.detail.set_content(Some(&scroll(
             &adw::Clamp::builder().maximum_size(900).child(&body).build(),
         )));
+    }
+
+    // Refresh the retained Working widgets from a new status. Called on the
+    // fast poll path; the page itself is built once in `show_pair`.
+    pub(super) fn update_progress(&self, status: &SyncStatus) {
+        let views = self.progress.borrow();
+        let Some(widgets) = views.as_ref() else {
+            return;
+        };
+        let SyncStatus::Working {
+            job,
+            cancelling,
+            progress,
+            ..
+        } = status
+        else {
+            return;
+        };
+        let action = match job {
+            SyncJob::Preview => "Comparing folders",
+            SyncJob::Run => "Syncing",
+            SyncJob::Undo => "Undoing sync",
+        };
+        widgets
+            .heading
+            .set_text(if *cancelling { "Stopping…" } else { action });
+        widgets.cancel.set_sensitive(!cancelling);
+        if let Some(owner) = &progress.waiting_for {
+            widgets.bar.set_visible(false);
+            widgets
+                .detail
+                .set_text(&format!("Waiting for {owner} to finish."));
+        } else if progress.changes > 0 {
+            let fraction = (progress.applied as f64 / progress.changes as f64).min(1.);
+            widgets.bar.set_visible(true);
+            widgets.bar.set_fraction(fraction);
+            widgets
+                .bar
+                .set_text(Some(&format!("{}%", (fraction * 100.).round() as u64)));
+            widgets.detail.set_text(&progress_line(progress));
+        } else {
+            widgets.bar.set_visible(false);
+            widgets.detail.set_text(&format!(
+                "{} items found · {} checked",
+                progress.listed, progress.checked
+            ));
+        }
     }
 
     fn pair_menu(self: &Rc<Self>, pair: &PairState, status: &SyncStatus) {
@@ -656,4 +699,134 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+// One status line for a running job. The agent already measures copy
+// throughput; mirror the Mac client's unit promotion and ETA rules so the
+// two front ends report the same numbers.
+fn progress_line(progress: &SyncProgress) -> String {
+    let mut line = format!(
+        "{} of {} changes applied · {} of {} copied",
+        progress.applied,
+        progress.changes,
+        size(progress.copied),
+        size(progress.bytes)
+    );
+    if progress.rate > 0 && progress.waiting_for.is_none() {
+        line.push_str(" · ");
+        line.push_str(&throughput(progress.rate));
+        if let Some(seconds) = remaining_seconds(progress) {
+            line.push_str(" · about ");
+            line.push_str(&duration(seconds));
+            line.push_str(" left");
+        }
+    }
+    line
+}
+
+fn remaining_seconds(progress: &SyncProgress) -> Option<u64> {
+    if progress.rate == 0 || progress.bytes <= progress.copied {
+        return None;
+    }
+    let remaining = progress.bytes - progress.copied;
+    Some(remaining / progress.rate + u64::from(!remaining.is_multiple_of(progress.rate)))
+}
+
+fn throughput(bytes_per_second: u64) -> String {
+    const KILO: f64 = 1000.0;
+    let rate = bytes_per_second as f64;
+    let mega = KILO * KILO;
+    let giga = mega * KILO;
+    if rate >= giga * 0.9995 {
+        format!("{:.2} GB/s", rate / giga)
+    } else if rate >= mega * 0.9995 {
+        format!("{:.1} MB/s", rate / mega)
+    } else if rate >= KILO * 0.9995 {
+        format!("{:.0} kB/s", rate / KILO)
+    } else {
+        format!("{:.0} B/s", rate)
+    }
+}
+
+fn duration(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    if seconds >= HOUR {
+        let minutes = (seconds % HOUR) / MINUTE;
+        if minutes == 0 {
+            format!("{} h", seconds / HOUR)
+        } else {
+            format!("{} h {} min", seconds / HOUR, minutes)
+        }
+    } else if seconds >= 10 * MINUTE {
+        format!("{} min", seconds / MINUTE)
+    } else if seconds >= MINUTE {
+        let minutes = seconds / MINUTE;
+        let rest = seconds % MINUTE;
+        if rest == 0 {
+            format!("{minutes} min")
+        } else {
+            format!("{minutes} min {rest} s")
+        }
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    fn progress(copied: u64, bytes: u64, rate: u64) -> SyncProgress {
+        SyncProgress {
+            listed: 0,
+            checked: 0,
+            changes: 10,
+            applied: 5,
+            bytes,
+            copied,
+            rate,
+            waiting_for: None,
+        }
+    }
+
+    #[test]
+    fn throughput_promotes_units_at_boundaries() {
+        assert_eq!(throughput(0), "0 B/s");
+        assert_eq!(throughput(999), "999 B/s");
+        assert_eq!(throughput(1_000), "1 kB/s");
+        assert_eq!(throughput(1_000_000), "1.0 MB/s");
+        assert_eq!(throughput(10_000_000), "10.0 MB/s");
+        assert_eq!(throughput(1_000_000_000), "1.00 GB/s");
+    }
+
+    #[test]
+    fn eta_rounds_up_and_hides_when_nothing_remains() {
+        assert_eq!(remaining_seconds(&progress(0, 0, 100)), None);
+        assert_eq!(remaining_seconds(&progress(50, 100, 50)), Some(1));
+        assert_eq!(remaining_seconds(&progress(0, 100, 30)), Some(4));
+        assert_eq!(remaining_seconds(&progress(100, 100, 10)), None);
+    }
+
+    #[test]
+    fn duration_scales_without_false_precision() {
+        assert_eq!(duration(45), "45 s");
+        assert_eq!(duration(60), "1 min");
+        assert_eq!(duration(90), "1 min 30 s");
+        assert_eq!(duration(600), "10 min");
+        assert_eq!(duration(3600), "1 h");
+        assert_eq!(duration(3660), "1 h 1 min");
+    }
+
+    #[test]
+    fn status_line_shows_rate_and_eta_only_when_available() {
+        assert!(!progress_line(&progress(0, 1000, 0)).contains("/s"));
+        assert!(!progress_line(&progress(1000, 1000, 100)).contains("left"));
+        let line = progress_line(&progress(0, 1000, 100));
+        assert!(line.contains("100 B/s"), "{line}");
+        assert!(line.contains("about 10 s left"), "{line}");
+        let mut waiting = progress(0, 1000, 100);
+        waiting.waiting_for = Some("Studio".to_owned());
+        assert!(!progress_line(&waiting).contains("left"));
+    }
 }

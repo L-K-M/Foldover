@@ -68,6 +68,16 @@ struct Snapshot {
     safe_mode: Option<agent::SafeMode>,
 }
 
+// Widgets for the in-place Working view. Progress polls arrive several
+// times a second; updating these instead of rebuilding the page keeps the
+// Cancel button and its focus alive and avoids scroll/selection churn.
+struct ProgressView {
+    heading: gtk::Label,
+    cancel: gtk::Button,
+    bar: gtk::ProgressBar,
+    detail: gtk::Label,
+}
+
 async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
     let health = agent::agent_status(&SOCKET).await?;
     let paused = agent::automation_status(&SOCKET).await?.paused;
@@ -111,6 +121,7 @@ struct Window {
     snapshot: RefCell<Option<Snapshot>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
+    progress: RefCell<Option<ProgressView>>,
 }
 
 impl Window {
@@ -191,6 +202,7 @@ impl Window {
             snapshot: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
+            progress: RefCell::new(None),
         });
         ui.action("new", |ui| {
             if ui.snapshot.borrow().is_some() {
@@ -270,19 +282,33 @@ impl Window {
                 return;
             }
             if let Ok(status @ SyncStatus::Working { .. }) = result {
-                let mut state = self.snapshot.borrow_mut();
-                if let Some(state) = state.as_mut()
-                    && status != state.status
-                {
-                    state.status = status;
-                    self.show_pair(state);
-                }
+                self.apply_working(status);
                 return;
             }
         }
         let result = call(load(selected)).await;
         if epoch == self.epoch.get() {
             self.display(result);
+        }
+    }
+
+    // Apply a frequent Working status without rebuilding the whole page.
+    // The first Working status for a job arrives through `display` and
+    // builds the retained widgets; later ticks only update them.
+    fn apply_working(self: &Rc<Self>, status: SyncStatus) {
+        let mut snapshot = self.snapshot.borrow_mut();
+        let Some(state) = snapshot.as_mut() else {
+            return;
+        };
+        if status == state.status {
+            return;
+        }
+        state.status = status;
+        let has_progress = self.progress.borrow().is_some();
+        if has_progress {
+            self.update_progress(&state.status);
+        } else {
+            self.show_pair(state);
         }
     }
 
