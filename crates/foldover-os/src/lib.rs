@@ -52,17 +52,43 @@ pub fn local_time(at: SystemTime) -> Option<LocalDateTime> {
 /// login or run a second, unsupervised agent when systemd is unavailable.
 #[cfg(target_os = "linux")]
 pub fn start_user_agent() -> io::Result<()> {
-    let result = std::process::Command::new("/usr/bin/systemctl")
-        .args(["--user", "--no-ask-password", "start", "foldoverd.service"])
-        .output()?;
-    if result.status.success() {
+    start_user_agent_with(|arguments| {
+        let output = std::process::Command::new("/usr/bin/systemctl")
+            .args(arguments)
+            .output()?;
+        Ok(CommandOutcome {
+            success: output.status.success(),
+            status: output.status.to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    })
+}
+
+/// The user manager can outlive a package installation or upgrade. Reload
+/// its units first so a newly installed service can start in that manager;
+/// still try to start when the reload itself is unavailable, as an older
+/// manager may already know the unit.
+#[cfg(target_os = "linux")]
+fn start_user_agent_with(
+    mut run: impl FnMut(&[&str]) -> io::Result<CommandOutcome>,
+) -> io::Result<()> {
+    let _ = run(&["--user", "--no-ask-password", "daemon-reload"]);
+    let result = run(&["--user", "--no-ask-password", "start", "foldoverd.service"])?;
+    if result.success {
         return Ok(());
     }
     Err(io::Error::other(format!(
         "Could not start foldoverd.service ({}). {}",
         result.status,
-        String::from_utf8_lossy(&result.stderr).trim()
+        result.stderr.trim()
     )))
+}
+
+#[cfg(target_os = "linux")]
+struct CommandOutcome {
+    success: bool,
+    status: String,
+    stderr: String,
 }
 
 /// This computer's name for other Macs, e.g. "Studio-iMac" from
@@ -192,5 +218,74 @@ pub fn mount_share(url: &str) -> io::Result<Vec<PathBuf>> {
             io::ErrorKind::Unsupported,
             "Mounting shares is not supported on this system",
         ))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn starting_the_agent_reloads_user_units_first() {
+        let calls = RefCell::new(Vec::new());
+        start_user_agent_with(|arguments| {
+            calls.borrow_mut().push(
+                arguments
+                    .iter()
+                    .map(|arg| (*arg).to_owned())
+                    .collect::<Vec<_>>(),
+            );
+            Ok(CommandOutcome {
+                success: true,
+                status: String::new(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            calls.borrow().as_slice(),
+            [
+                vec!["--user", "--no-ask-password", "daemon-reload"],
+                vec!["--user", "--no-ask-password", "start", "foldoverd.service"],
+            ]
+        );
+    }
+
+    #[test]
+    fn start_is_attempted_when_reloading_units_fails() {
+        let mut calls = 0;
+        start_user_agent_with(|arguments| {
+            calls += 1;
+            if arguments.contains(&"daemon-reload") {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "systemctl unavailable",
+                ));
+            }
+            Ok(CommandOutcome {
+                success: true,
+                status: String::new(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_start_failure_reports_systemd_error() {
+        let error = start_user_agent_with(|arguments| {
+            Ok(CommandOutcome {
+                success: arguments.contains(&"daemon-reload"),
+                status: "exit status: 1".into(),
+                stderr: "Unit foldoverd.service not found.\n".into(),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Could not start foldoverd.service (exit status: 1). Unit foldoverd.service not found."
+        );
     }
 }
