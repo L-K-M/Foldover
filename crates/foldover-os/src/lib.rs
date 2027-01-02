@@ -73,7 +73,10 @@ pub fn restart_user_agent() -> io::Result<()> {
 fn user_agent_service(request: &str, action: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
+        // The complaints are told apart by their English words, whatever
+        // language the login uses.
         let result = std::process::Command::new(SYSTEMCTL)
+            .env("LC_ALL", "C")
             .args(["--user", "--no-ask-password", request, USER_AGENT])
             .output()
             .map_err(|error| service_missing(action, error))?;
