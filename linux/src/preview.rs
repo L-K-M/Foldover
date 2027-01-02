@@ -119,20 +119,13 @@ impl Window {
             self.banner.set_revealed(true);
         }
         let actions = &self.actions;
-        // A result that archived or recovered files links to them.
-        let archived = match &state.status {
-            SyncStatus::Finished { result }
-                if history::has_archived_files(result.archived, result.recovered) =>
-            {
-                Some(result.archive.clone())
-            }
-            SyncStatus::Undone { result } if result.removed > 0 => Some(result.archive.clone()),
-            _ => None,
-        };
-        if let Some(run) = archived {
+        // A result that left files in an archive links to them.
+        if let Some((run, folders)) =
+            history::archived_result(&state.status, pair.config.draft().unrecorded())
+        {
             let config = pair.config.clone();
             actions.append(&button("View archived files", self, move |ui| {
-                history::open_run(ui, &config, &run)
+                history::open_run(ui, &config, &run, &folders)
             }));
         }
         if !working && state.safe_mode.is_none() {

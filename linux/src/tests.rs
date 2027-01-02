@@ -36,6 +36,23 @@ fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool
     None
 }
 
+/// How many visible widgets of one type match.
+fn count<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool) -> usize {
+    let mut found = usize::from(
+        widget.is_visible()
+            && widget
+                .clone()
+                .downcast::<T>()
+                .is_ok_and(|widget| matches(&widget)),
+    );
+    let mut next = widget.first_child();
+    while let Some(child) = next {
+        found += count(&child, matches);
+        next = child.next_sibling();
+    }
+    found
+}
+
 #[track_caller]
 fn click(parent: &impl IsA<gtk::Widget>, name: &str) {
     let button = wait(|| {
@@ -230,6 +247,129 @@ fn review_and_sync() {
     let archived = wait(|| ui.win.visible_dialog().filter(|dialog| *dialog != history));
     file_in_the_archive(&archived);
     archived.close();
+    history.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    // A sync that only replaced a file archived its earlier version too.
+    // Its result links to that file although nothing was removed.
+    std::fs::write(format!("{dir}/A/file-1"), b"second version").unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => (preview.counts.copies == 1).then_some(()),
+            _ => None,
+        })
+    });
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!(
+                    (result.copied, result.archived, result.archived_in),
+                    (1, 0, agent::SideCounts { left: 0, right: 1 })
+                );
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    click(&ui.detail, "View archived files");
+    let archived = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(archived.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Archived files in folder B" && label.is_mapped()
+        })
+    });
+    wait(|| {
+        find(archived.upcast_ref(), &|row: &adw::ActionRow| {
+            row.title() == "file-1" && row.is_mapped()
+        })
+    });
+    archived.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    // Files replaced in both folders are archived in both, so the result
+    // offers either folder.
+    std::fs::write(format!("{dir}/A/file-2"), b"edited in A").unwrap();
+    std::fs::write(format!("{dir}/B/file-3"), b"edited in B").unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => (preview.counts.copies == 2).then_some(()),
+            _ => None,
+        })
+    });
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!(result.archived_in, agent::SideCounts { left: 1, right: 1 });
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    click(&ui.detail, "View archived files");
+    let chooser = wait(|| ui.win.visible_dialog());
+    let folder = |name: &str| {
+        wait(|| {
+            find(chooser.upcast_ref(), &|row: &adw::ActionRow| {
+                row.title() == name && row.is_mapped()
+            })
+        })
+    };
+    folder("Archived files in folder A");
+    click(&folder("Archived files in folder B"), "View files");
+    let files = wait(|| ui.win.visible_dialog().filter(|dialog| *dialog != chooser));
+    wait(|| {
+        find(files.upcast_ref(), &|row: &adw::ActionRow| {
+            row.title() == "file-2" && row.is_mapped()
+        })
+    });
+    files.close();
+    wait(|| {
+        ui.win
+            .visible_dialog()
+            .is_some_and(|dialog| dialog == chooser)
+            .then_some(())
+    });
+    chooser.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    // History links the three runs that left files in an archive, not the
+    // first sync, and counts the replaced version as archived.
+    wait(|| {
+        find(ui.tools.as_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Sync history")
+                && button.is_mapped()
+                && button.is_sensitive()
+        })
+    })
+    .emit_clicked();
+    let history = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(history.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Archived files") && button.is_mapped()
+        })
+    });
+    wait(|| {
+        let linked = count(history.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Archived files") && button.is_mapped()
+        });
+        let rows = count(history.upcast_ref(), &|row: &adw::ActionRow| {
+            row.is_mapped()
+        });
+        (linked == 3 && rows == 4).then_some(())
+    });
+    assert!(
+        find(history.upcast_ref(), &|row: &adw::ActionRow| {
+            row.subtitle()
+                .is_some_and(|text| text.contains("1 archived · 0 recovered"))
+        })
+        .is_some(),
+        "count the replaced version as archived"
+    );
     history.close();
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
     let root =

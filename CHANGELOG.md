@@ -19,7 +19,9 @@ All notable changes to this project are documented here. The format follows
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
 - The Linux pair page and sync history open the files a sync archived
-  straight from its result or history row, and say which folder holds them.
+  straight from its result or history row, also when it only replaced
+  files. They say which folder holds them, and history counts the replaced
+  versions as archived.
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.

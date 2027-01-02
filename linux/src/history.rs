@@ -2,7 +2,7 @@ use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
     self as agent, HistoryOutcome, HistoryRecord, HistoryTrigger, PairConfig, PairId, PairSide,
-    Side,
+    Side, SideCounts, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -29,22 +29,66 @@ fn dialog(ui: &Window, title: &str) -> (adw::Dialog, gtk::Box) {
     (dialog, body)
 }
 
-/// Whether a sync left files in an archive: the ones it removed or
-/// recovered. Files it replaced are archived too, but nothing counts them.
-pub(super) fn has_archived_files(archived: u64, recovered: u64) -> bool {
-    archived > 0 || recovered > 0
+/// The folders whose archive holds files of a run, left then right: none
+/// when it archived nothing. A folder that keeps no archive is never one.
+pub(super) fn archived_folders(
+    unrecorded: Option<Side>,
+    counts: Option<SideCounts>,
+    moved_there: u64,
+) -> Vec<Side> {
+    let keeps_archive = |side: Side| unrecorded != Some(side);
+    match counts {
+        Some(counts) => [Side::Left, Side::Right]
+            .into_iter()
+            .filter(|side| keeps_archive(*side) && on(counts, *side) > 0)
+            .collect(),
+        // An older agent recorded no counts: its totals know only files
+        // a sync removed or recovered, or an undo archived.
+        None if moved_there > 0 => [Side::Left, Side::Right]
+            .into_iter()
+            .filter(|side| keeps_archive(*side))
+            .collect(),
+        None => Vec::new(),
+    }
 }
 
-/// Whether a history row should link to its run's archive. A sync's
-/// `archived` and `recovered` counts name files it moved there. An undo's
-/// `recovered` names files it took out, so only its `archived` count does.
-fn history_has_archived_files(run: &HistoryRecord) -> bool {
-    match run.trigger {
-        HistoryTrigger::Undo => run.archived > 0,
-        HistoryTrigger::Manual | HistoryTrigger::Scheduled => {
-            has_archived_files(run.archived, run.recovered)
-        }
+fn on(counts: SideCounts, side: Side) -> u64 {
+    match side {
+        Side::Left => counts.left,
+        Side::Right => counts.right,
     }
+}
+
+/// The run and folders behind a result's **View archived files**, when the
+/// run left files in an archive.
+pub(super) fn archived_result(
+    status: &SyncStatus,
+    unrecorded: Option<Side>,
+) -> Option<(String, Vec<Side>)> {
+    let (run, counts) = match status {
+        SyncStatus::Finished { result } => (&result.archive, result.archived_in),
+        SyncStatus::Undone { result } => (&result.archive, result.archived_in),
+        _ => return None,
+    };
+    let folders = archived_folders(unrecorded, Some(counts), 0);
+    (!folders.is_empty()).then(|| (run.clone(), folders))
+}
+
+/// Files a history row's totals say went to an archive. An undo's
+/// `recovered` names files it took out.
+fn moved_there(run: &HistoryRecord) -> u64 {
+    match run.trigger {
+        HistoryTrigger::Undo => run.archived,
+        HistoryTrigger::Manual | HistoryTrigger::Scheduled => run.archived + run.recovered,
+    }
+}
+
+/// Archived files a history row shows: what the agent counted, which
+/// includes earlier versions the run replaced, or what an older agent's
+/// totals know.
+fn archived_shown(run: &HistoryRecord) -> u64 {
+    run.archived_in
+        .map_or(run.archived, |counts| counts.left + counts.right)
 }
 
 pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
@@ -83,15 +127,17 @@ pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
                     run.copied,
                     run.moved,
                     run.updated,
-                    run.archived,
+                    archived_shown(&run),
                     run.recovered,
                     run.conflicts,
                     run.failures
                 );
-                let archived = run
-                    .archive
-                    .clone()
-                    .filter(|_| history_has_archived_files(&run));
+                let folders = archived_folders(
+                    pair.draft().unrecorded(),
+                    run.archived_in,
+                    moved_there(&run),
+                );
+                let archived = run.archive.clone().filter(|_| !folders.is_empty());
                 if let Some(message) = run.message {
                     details.push('\n');
                     details.push_str(&message);
@@ -99,7 +145,9 @@ pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
                 let entry = row(&date(run.started_ms), &details);
                 if let Some(name) = archived {
                     let pair = pair.clone();
-                    let view = button("Archived files", &ui, move |ui| open_run(ui, &pair, &name));
+                    let view = button("Archived files", &ui, move |ui| {
+                        open_run(ui, &pair, &name, &folders)
+                    });
                     entry.add_suffix(&view);
                     entry.set_activatable_widget(Some(&view));
                 }
@@ -110,19 +158,20 @@ pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
     ));
 }
 
-/// Open the files one run archived, from its result or its history row. A
-/// run archives in the folder that held what it replaced or removed, so
-/// look in each folder and ask only when both have some.
-pub(super) fn open_run(ui: &Rc<Window>, pair: &PairConfig, run: &str) {
+/// Open the files one run archived, from its result or its history row.
+/// `folders` are the ones that hold files of the run; ask only when both
+/// do.
+pub(super) fn open_run(ui: &Rc<Window>, pair: &PairConfig, run: &str, folders: &[Side]) {
     let (sheet, body) = dialog(ui, "Archived files");
     body.append(&gtk::Spinner::builder().spinning(true).build());
     let pair = pair.clone();
     let run = run.to_owned();
+    let folders = folders.to_vec();
     glib::spawn_future_local(glib::clone!(
         #[strong]
         ui,
         async move {
-            let found = call(locate(pair.clone(), run.clone())).await;
+            let found = call(locate(pair.clone(), run.clone(), folders)).await;
             clear(&body);
             let found = match found {
                 Err(message) => return body.append(&label(&message)),
@@ -149,9 +198,13 @@ fn archived_in(folder: Side) -> String {
 }
 
 /// The folders whose archive holds `run`.
-async fn locate(pair: PairConfig, run: String) -> Result<Vec<Archive>, agent::Error> {
+async fn locate(
+    pair: PairConfig,
+    run: String,
+    folders: Vec<Side>,
+) -> Result<Vec<Archive>, agent::Error> {
     let mut found = Vec::new();
-    for folder in [Side::Left, Side::Right] {
+    for folder in folders {
         if pair.draft().unrecorded() == Some(folder) {
             continue;
         }
@@ -378,19 +431,60 @@ impl Archive {
 
 #[cfg(test)]
 mod tests {
-    use super::{archived_in, has_archived_files, history_has_archived_files};
-    use foldover_client::Side;
-    use foldover_client::{HistoryOutcome, HistoryRecord, HistoryTrigger};
+    use super::{archived_folders, archived_in, archived_result, archived_shown, moved_there};
+    use foldover_client::SideCounts;
+    use foldover_client::{
+        HistoryOutcome, HistoryRecord, HistoryTrigger, Side, SyncResult, SyncStatus,
+    };
 
-    #[test]
-    fn only_runs_that_archived_or_recovered_link_to_their_files() {
-        assert!(has_archived_files(1, 0));
-        assert!(has_archived_files(0, 1));
-        assert!(!has_archived_files(0, 0));
+    fn result(left: u64, right: u64) -> SyncStatus {
+        SyncStatus::Finished {
+            result: SyncResult {
+                cancelled: false,
+                copied: 1,
+                moved: 0,
+                updated: 0,
+                archived: 0,
+                recovered: 0,
+                archived_in: SideCounts { left, right },
+                conflicts: 0,
+                failures: Vec::new(),
+                failure_count: 0,
+                archive: "run".into(),
+            },
+        }
     }
 
     #[test]
-    fn only_history_rows_whose_archive_hold_files_link_to_it() {
+    fn a_result_links_to_the_folders_that_hold_its_files() {
+        assert_eq!(
+            archived_result(&result(0, 1), None),
+            Some(("run".into(), vec![Side::Right]))
+        );
+        assert_eq!(archived_result(&result(0, 0), None), None);
+        assert_eq!(archived_result(&SyncStatus::Idle, None), None);
+    }
+
+    fn counts(left: u64, right: u64) -> Option<SideCounts> {
+        Some(SideCounts { left, right })
+    }
+
+    #[test]
+    fn the_counts_name_each_folder_that_holds_files_of_the_run() {
+        // Earlier versions a run replaced count, although none was removed.
+        assert_eq!(archived_folders(None, counts(0, 2), 0), [Side::Right]);
+        assert_eq!(archived_folders(None, counts(3, 0), 0), [Side::Left]);
+        assert_eq!(
+            archived_folders(None, counts(1, 1), 0),
+            [Side::Left, Side::Right]
+        );
+        assert!(archived_folders(None, counts(0, 0), 5).is_empty());
+        // A folder that keeps no archive holds nothing to show.
+        assert!(archived_folders(Some(Side::Right), counts(0, 2), 0).is_empty());
+    }
+
+    #[test]
+    fn a_run_an_older_agent_recorded_is_searched_by_its_totals() {
         let record = |trigger, archived, recovered| HistoryRecord {
             started_ms: 0,
             finished_ms: 0,
@@ -401,38 +495,59 @@ mod tests {
             updated: 0,
             archived,
             recovered,
+            archived_in: None,
             conflicts: 0,
             failures: 0,
             archive: Some("2027-01-02T10-58-35.551Z_x".into()),
             message: None,
         };
-        // A sync that removed or recovered files left them in its archive.
-        assert!(history_has_archived_files(&record(
-            HistoryTrigger::Manual,
-            1,
-            0
-        )));
-        assert!(history_has_archived_files(&record(
-            HistoryTrigger::Scheduled,
-            0,
-            1
-        )));
-        assert!(!history_has_archived_files(&record(
-            HistoryTrigger::Manual,
-            0,
-            0
-        )));
+        // Its totals know files a sync removed or recovered.
+        let both = [Side::Left, Side::Right];
+        let sync = record(HistoryTrigger::Manual, 1, 0);
+        assert_eq!(
+            archived_folders(None, sync.archived_in, moved_there(&sync)),
+            both
+        );
+        let recovered = record(HistoryTrigger::Scheduled, 0, 1);
+        assert_eq!(
+            archived_folders(None, recovered.archived_in, moved_there(&recovered)),
+            both
+        );
+        let nothing = record(HistoryTrigger::Manual, 0, 0);
+        assert_eq!(
+            archived_folders(None, nothing.archived_in, moved_there(&nothing)),
+            []
+        );
         // An undo's recovered files are back in the folder, not in its archive.
-        assert!(!history_has_archived_files(&record(
-            HistoryTrigger::Undo,
-            0,
-            3
-        )));
-        assert!(history_has_archived_files(&record(
-            HistoryTrigger::Undo,
-            2,
-            3
-        )));
+        let undone = record(HistoryTrigger::Undo, 0, 3);
+        assert_eq!(
+            archived_folders(None, undone.archived_in, moved_there(&undone)),
+            []
+        );
+        assert_eq!(archived_shown(&record(HistoryTrigger::Undo, 2, 3)), 2);
+    }
+
+    #[test]
+    fn a_row_shows_what_the_agent_counted() {
+        let mut run = HistoryRecord {
+            started_ms: 0,
+            finished_ms: 0,
+            trigger: HistoryTrigger::Manual,
+            outcome: HistoryOutcome::Completed,
+            copied: 2,
+            moved: 0,
+            updated: 0,
+            archived: 0,
+            recovered: 0,
+            archived_in: counts(1, 1),
+            conflicts: 0,
+            failures: 0,
+            archive: Some("2027-01-02T10-58-35.551Z_x".into()),
+            message: None,
+        };
+        assert_eq!(archived_shown(&run), 2);
+        run.archived_in = None;
+        assert_eq!(archived_shown(&run), 0);
     }
 
     #[test]
