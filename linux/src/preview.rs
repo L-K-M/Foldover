@@ -673,7 +673,7 @@ fn seconds_left(rate: u64, bytes: u64, copied: u64) -> Option<u64> {
     // A part second counts as one; adding to `remaining` first could
     // overflow.
     let remaining = bytes - copied;
-    Some(remaining / rate + u64::from(remaining % rate != 0))
+    Some(remaining / rate + u64::from(!remaining.is_multiple_of(rate)))
 }
 
 /// A speed with its unit promoted just under each rounded boundary, so it
@@ -761,9 +761,14 @@ mod tests {
                 "{rate} {bytes} {copied}"
             );
         }
-        // The largest transfer overflows nothing.
+        // The largest transfer overflows nothing. u64::MAX divides by 3, so
+        // the byte below it leaves the part second to round up.
         assert_eq!(seconds_left(1, u64::MAX, 0), Some(u64::MAX));
-        assert_eq!(seconds_left(3, u64::MAX, 0), Some(u64::MAX / 3 + 1));
+        assert_eq!(seconds_left(3, u64::MAX, 0), Some(u64::MAX / 3));
+        assert_eq!(
+            seconds_left(3, u64::MAX - 1, 0),
+            Some((u64::MAX - 1) / 3 + 1)
+        );
     }
 
     #[test]
@@ -793,7 +798,7 @@ mod tests {
             (599, "9 min 59 s"),
             (600, "10 min"),
             (659, "10 min"),
-            (3599, "59 min 59 s"),
+            (3599, "59 min"),
             (3600, "1 h"),
             (3660, "1 h 1 min"),
             (5400, "1 h 30 min"),
