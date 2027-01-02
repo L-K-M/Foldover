@@ -3557,6 +3557,26 @@ usability and performance — low
   cadence.
 - `foldover_os::computer_name()` falls back to "Mac" on Linux
   (`crates/foldover-os/src/lib.rs:81`).
+- No way to open a pair's folder, or a changed file's location, in the file
+  manager; the Mac has "Show in Finder". A `GtkFileLauncher` on the folder
+  rows is enough for local roots.
+- The change list offers only "Only conflicts" (`linux/src/preview.rs:443`);
+  the Mac also narrows by a search over the listed rows and by kind.
+- The pair page says when a pair syncs (PR 392) but not when it last did,
+  nor how long the last run took. The newest history record has both.
+- Endpoint health: the page does not say what kind of folder each side is
+  (disk, mounted share, SFTP, paired computer), and the waiting state names
+  the folder only as A or B (`preview.rs:308-310`), without its path or a
+  hint to mount the share.
+- A folder field takes only a path that starts with `/`: `~/Photos`, a
+  pasted `file:///home/…` address and a dropped folder are all refused
+  (PR 339 covers pasted paths; LIN-08-25 covers dropping).
+- The desktop file has no actions (such as "New pair") and the window takes
+  no argument to open on a pair, which a notification would need
+  (LIN-02-05).
+- Idea: one "Mount and continue" action on the waiting state through
+  `gio::Mount`, using the mount source PR 365 now records; the engine's
+  `reconnect` hook exists and is unused on Linux.
 
 Covered by earlier entries and confirmed by this pass's screenshots, so not
 repeated here: the whole window made insensitive by `Window::perform`
