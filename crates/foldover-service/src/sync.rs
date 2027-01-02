@@ -1575,11 +1575,14 @@ fn preview(preview: &Preview) -> SyncPreview {
 }
 
 fn wire_item(item: &PreviewItem) -> SyncItem {
+    let (left, right) = item.versions();
     SyncItem {
         path: item.path().as_bytes().to_vec(),
         action: action(item.action()),
         bytes: item.bytes(),
         moved_from: item.moved_from().map(|path| path.as_bytes().to_vec()),
+        left: left.map(|version| version.kind().into()),
+        right: right.map(|version| version.kind().into()),
     }
 }
 

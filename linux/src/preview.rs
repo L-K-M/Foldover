@@ -5,8 +5,8 @@ use adw::{
 };
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    Side, SyncAction, SyncConflict, SyncEntry, SyncFailure, SyncItem, SyncJob, SyncMode,
+    SyncPreview, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -507,7 +507,7 @@ impl Window {
         let image = gtk::Image::from_icon_name(glyph);
         image.add_css_class(style);
         entry.add_prefix(&image);
-        let actions = choices(item.action);
+        let actions = choices(item);
         if !actions.is_empty() {
             let tip = format!("Options for {title}");
             let choose = button("Options", self, {
@@ -556,16 +556,30 @@ impl Window {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Choice {
     Keep(Side),
     Both,
     Skip,
 }
 
-fn choices(action: SyncAction) -> Vec<(&'static str, Choice)> {
+/// The ways to settle a change, each named for what the next sync then
+/// does. A side that holds nothing has no version to keep: keeping it
+/// archives the other side's entry.
+fn choices(item: &SyncItem) -> Vec<(&'static str, Choice)> {
+    let keep = |keep: PairSide| {
+        let name = match (keep, held(item, keep), held(item, other(keep))) {
+            (PairSide::Left, None, _) => "Archive in B",
+            (PairSide::Right, None, _) => "Archive in A",
+            (PairSide::Left, _, None) => "Copy to B",
+            (PairSide::Right, _, None) => "Copy to A",
+            (PairSide::Left, ..) => "Keep A",
+            (PairSide::Right, ..) => "Keep B",
+        };
+        (name, Choice::Keep(keep.into()))
+    };
     let mut options = Vec::new();
-    match action {
+    match item.action {
         SyncAction::Conflict {
             conflict: SyncConflict::NameClash,
         }
@@ -574,31 +588,48 @@ fn choices(action: SyncAction) -> Vec<(&'static str, Choice)> {
         | SyncAction::Move { .. } => return options,
         SyncAction::Conflict { conflict } => {
             if conflict != SyncConflict::TypeMismatch {
-                options.push(("Keep A", Choice::Keep(Side::Left)));
-                options.push(("Keep B", Choice::Keep(Side::Right)));
+                options.push(keep(PairSide::Left));
+                options.push(keep(PairSide::Right));
             }
             if conflict == SyncConflict::BothChanged {
                 options.push(("Keep both", Choice::Both));
             }
         }
         SyncAction::Copy { to } | SyncAction::Update { to } | SyncAction::Archive { on: to } => {
-            options.push((
-                if to == PairSide::Left {
-                    "Keep A"
-                } else {
-                    "Keep B"
-                },
-                Choice::Keep(to.into()),
-            ));
+            options.push(keep(to));
         }
     }
     options.push(("Skip once", Choice::Skip));
     options
 }
 
+fn held(item: &SyncItem, side: PairSide) -> Option<SyncEntry> {
+    match side {
+        PairSide::Left => item.left,
+        PairSide::Right => item.right,
+    }
+}
+
+fn other(side: PairSide) -> PairSide {
+    match side {
+        PairSide::Left => PairSide::Right,
+        PairSide::Right => PairSide::Left,
+    }
+}
+
 fn describe(item: &SyncItem) -> String {
     match item.action {
-        SyncAction::Copy { to } => format!("Copy to {} · {}", side(to), size(item.bytes)),
+        SyncAction::Copy { to } => {
+            let verb = match held(item, to) {
+                Some(_) => format!("Replace in {}", side(to)),
+                None => format!("Copy to {}", side(to)),
+            };
+            match held(item, other(to)) {
+                Some(SyncEntry::Folder) => format!("Create folder in {}", side(to)),
+                Some(SyncEntry::Link) => format!("{verb} · Link"),
+                _ => format!("{verb} · {}", size(item.bytes)),
+            }
+        }
         SyncAction::Update { to } => format!("Update metadata in {}", side(to)),
         SyncAction::Archive { on } => format!("Archive in {}", side(on)),
         SyncAction::Move { on } => format!(
@@ -607,17 +638,30 @@ fn describe(item: &SyncItem) -> String {
             path(item.moved_from.as_deref().unwrap_or_default())
         ),
         SyncAction::Blocked => "Waiting for a conflict in a parent folder".into(),
-        SyncAction::Keep => "Keep in backup".into(),
+        // A backup's extra file, or a change skipped for the next sync.
+        SyncAction::Keep => "Leave unchanged".into(),
         SyncAction::Conflict { conflict } => match conflict {
-            SyncConflict::BothChanged => "Conflict · Changed in both folders",
-            SyncConflict::DeletedVersusEdited => {
-                "Conflict · Deleted in one folder and edited in the other"
+            SyncConflict::BothChanged => "Conflict · Changed in both folders".into(),
+            SyncConflict::DeletedVersusEdited => match (item.left, item.right) {
+                (None, _) => "Conflict · Deleted in A, edited in B".into(),
+                _ => "Conflict · Edited in A, deleted in B".into(),
+            },
+            SyncConflict::MetadataOnly => "Conflict · Metadata changed in both folders".into(),
+            SyncConflict::NameClash => "Name conflict · Rename one of these files".into(),
+            SyncConflict::TypeMismatch => {
+                let kind = |entry| match entry {
+                    Some(SyncEntry::File) => "file",
+                    Some(SyncEntry::Folder) => "folder",
+                    Some(SyncEntry::Link) => "link",
+                    None => "nothing",
+                };
+                format!(
+                    "Conflict · A has a {}, B has a {}. Rename one of them.",
+                    kind(item.left),
+                    kind(item.right)
+                )
             }
-            SyncConflict::MetadataOnly => "Conflict · Metadata changed in both folders",
-            SyncConflict::NameClash => "Name conflict · Rename one of these files",
-            SyncConflict::TypeMismatch => "Conflict · Different file types",
-        }
-        .into(),
+        },
     }
 }
 
@@ -633,7 +677,7 @@ fn summary(plan: &SyncPreview) -> String {
         (c.archives, "to archive"),
         (c.conflicts, "in conflict"),
         (c.blocked, "blocked"),
-        (c.kept, "kept in backup"),
+        (c.kept, "left unchanged"),
         (plan.failure_count, "could not be checked"),
     ] {
         if number > 0 {
@@ -656,4 +700,72 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(action: SyncAction, left: Option<SyncEntry>, right: Option<SyncEntry>) -> SyncItem {
+        SyncItem {
+            path: b"notes.md".to_vec(),
+            action,
+            bytes: 0,
+            moved_from: None,
+            left,
+            right,
+        }
+    }
+
+    fn names(item: &SyncItem) -> Vec<&'static str> {
+        choices(item).into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn choices_name_what_happens_when_a_side_holds_nothing() {
+        let file = Some(SyncEntry::File);
+        let new = SyncAction::Copy {
+            to: PairSide::Right,
+        };
+        assert_eq!(
+            names(&item(new, file, None)),
+            ["Archive in A", "Skip once"],
+            "keeping B's absence removes A's new file"
+        );
+        assert_eq!(names(&item(new, file, file)), ["Keep B", "Skip once"]);
+        let removal = SyncAction::Archive { on: PairSide::Left };
+        assert_eq!(
+            names(&item(removal, file, None)),
+            ["Copy to B", "Skip once"]
+        );
+
+        let deleted = SyncAction::Conflict {
+            conflict: SyncConflict::DeletedVersusEdited,
+        };
+        let conflict = item(deleted, None, file);
+        assert_eq!(describe(&conflict), "Conflict · Deleted in A, edited in B");
+        assert_eq!(
+            choices(&conflict)[..2],
+            [
+                ("Archive in B", Choice::Keep(Side::Left)),
+                ("Copy to A", Choice::Keep(Side::Right)),
+            ]
+        );
+        assert_eq!(
+            describe(&item(deleted, file, None)),
+            "Conflict · Edited in A, deleted in B"
+        );
+    }
+
+    #[test]
+    fn a_copy_says_whether_it_replaces_something() {
+        let copy = SyncAction::Copy { to: PairSide::Left };
+        let file = Some(SyncEntry::File);
+        assert!(describe(&item(copy, None, file)).starts_with("Copy to A"));
+        assert!(describe(&item(copy, file, file)).starts_with("Replace in A"));
+        assert_eq!(
+            describe(&item(copy, None, Some(SyncEntry::Folder))),
+            "Create folder in A"
+        );
+    }
 }

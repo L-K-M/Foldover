@@ -123,6 +123,31 @@ pub struct SyncItem {
     /// For a move, the path it comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<Vec<u8>>,
+    /// What each folder held at `path` when previewed; absent when it held
+    /// nothing. Tells a person which side of a conflict was deleted, and
+    /// whether a copy replaces something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<SyncEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<SyncEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncEntry {
+    File,
+    Folder,
+    Link,
+}
+
+impl From<foldover_types::EntryKind> for SyncEntry {
+    fn from(kind: foldover_types::EntryKind) -> Self {
+        match kind {
+            foldover_types::EntryKind::File => Self::File,
+            foldover_types::EntryKind::Directory => Self::Folder,
+            foldover_types::EntryKind::Symlink => Self::Link,
+        }
+    }
 }
 
 /// What an item does, for listing one kind at a time.
@@ -448,6 +473,8 @@ mod tests {
                     },
                     bytes: u64::MAX,
                     moved_from: Some(path.clone()),
+                    left: Some(SyncEntry::Folder),
+                    right: Some(SyncEntry::Folder),
                 };
                 SYNC_ITEM_LIMIT
             ],
