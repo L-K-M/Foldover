@@ -24,6 +24,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- While a job runs, the Linux window updates its progress in place. It
+  used to replace the whole page about three times a second, which could
+  swallow a click on **Cancel**, take keyboard focus away and close the
+  pair menu. Changes to another pair no longer reset the preview you are
+  reading. Progress now includes the copy speed and the time left.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

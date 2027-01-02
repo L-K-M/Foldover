@@ -5,8 +5,8 @@ use adw::{
 };
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPairContext,
+    SyncPreview, SyncProgress, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -41,17 +41,75 @@ impl Review {
     }
 }
 
+/// A working job's widgets. Replacing them several times a second would
+/// drop keyboard focus, half a click on Cancel and the scroll position.
+pub(super) struct JobView {
+    /// What the rest of the page shows; any change needs a new page.
+    pair: PairState,
+    job: SyncJob,
+    context: SyncPairContext,
+    paused: bool,
+    heading: gtk::Label,
+    cancel: gtk::Button,
+    bar: gtk::ProgressBar,
+    detail: gtk::Label,
+}
+
+impl JobView {
+    fn update(&self, cancelling: bool, progress: &SyncProgress) {
+        self.heading.set_text(if cancelling {
+            "Stopping…"
+        } else {
+            match self.job {
+                SyncJob::Preview => "Comparing folders",
+                SyncJob::Run => "Syncing",
+                SyncJob::Undo => "Undoing sync",
+            }
+        });
+        self.cancel.set_sensitive(!cancelling);
+        let applying = progress.waiting_for.is_none() && progress.changes > 0;
+        self.bar.set_visible(applying);
+        if applying {
+            self.bar
+                .set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
+        }
+        self.detail.set_text(&progress_text(progress));
+    }
+}
+
 impl Window {
+    /// Update the running job's page in place; false when it needs building.
+    pub(super) fn show_progress(&self, state: &Snapshot) -> bool {
+        let view = self.job.borrow();
+        let SyncStatus::Working {
+            job,
+            cancelling,
+            progress,
+            pair: context,
+        } = &state.status
+        else {
+            return false;
+        };
+        let Some(view) = view.as_ref().filter(|view| {
+            view.job == *job
+                && view.context == *context
+                && view.paused == state.paused
+                && state.safe_mode.is_none()
+                && state.pair() == Some(&view.pair)
+        }) else {
+            return false;
+        };
+        view.update(*cancelling, progress);
+        true
+    }
+
     pub(super) fn show_pair(self: &Rc<Self>, state: &Snapshot) {
+        self.job.replace(None);
         clear(&self.tools);
         clear(&self.actions);
         self.detail.set_reveal_bottom_bars(false);
         self.banner.set_revealed(false);
-        let Some(pair) = state
-            .pairs
-            .iter()
-            .find(|p| Some(p.config.id()) == state.active)
-        else {
+        let Some(pair) = state.pair() else {
             self.title.set_title("Foldover");
             self.title.set_subtitle("");
             let page = adw::StatusPage::builder()
@@ -148,14 +206,9 @@ impl Window {
                 progress,
                 pair: context,
             } => {
-                let action = match job {
-                    SyncJob::Preview => "Comparing folders",
-                    SyncJob::Run => "Syncing",
-                    SyncJob::Undo => "Undoing sync",
-                };
-                let heading = if *cancelling { "Stopping…" } else { action };
+                let heading = label("");
                 actions.append(&gtk::Spinner::builder().spinning(true).build());
-                actions.append(&label(heading));
+                actions.append(&heading);
                 let cancel = button("Cancel", self, move |ui| {
                     ui.perform(async move {
                         call(async move { agent::cancel_sync(&SOCKET, id).await })
@@ -163,7 +216,6 @@ impl Window {
                             .map(|_| ())
                     });
                 });
-                cancel.set_sensitive(!cancelling);
                 actions.append(&cancel);
                 if context.revision != pair.config.revision() {
                     body.append(&label(&format!(
@@ -172,25 +224,20 @@ impl Window {
                         path(&context.right_root)
                     )));
                 }
-                if let Some(owner) = &progress.waiting_for {
-                    body.append(&label(&format!("Waiting for {owner} to finish.")));
-                } else if progress.changes > 0 {
-                    let bar = gtk::ProgressBar::new();
-                    bar.set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
-                    body.append(&bar);
-                    body.append(&label(&format!(
-                        "{} of {} changes applied · {} of {} copied",
-                        progress.applied,
-                        progress.changes,
-                        size(progress.copied),
-                        size(progress.bytes)
-                    )));
-                } else {
-                    body.append(&label(&format!(
-                        "{} items found · {} checked",
-                        progress.listed, progress.checked
-                    )));
-                }
+                let view = JobView {
+                    pair: pair.clone(),
+                    job: *job,
+                    context: context.clone(),
+                    paused: state.paused,
+                    heading,
+                    cancel,
+                    bar: gtk::ProgressBar::new(),
+                    detail: label(""),
+                };
+                body.append(&view.bar);
+                body.append(&view.detail);
+                view.update(*cancelling, progress);
+                self.job.replace(Some(view));
             }
             SyncStatus::Previewed { preview } | SyncStatus::NeedsApproval { preview } => {
                 if let Some(review) = Review::new(&pair.config, preview) {
@@ -621,6 +668,36 @@ fn describe(item: &SyncItem) -> String {
     }
 }
 
+fn progress_text(progress: &SyncProgress) -> String {
+    if let Some(owner) = &progress.waiting_for {
+        return format!("Waiting for {owner} to finish.");
+    }
+    if progress.changes == 0 {
+        return format!(
+            "{} items found · {} checked",
+            progress.listed, progress.checked
+        );
+    }
+    let mut text = format!(
+        "{} of {} changes applied · {} of {} copied",
+        progress.applied,
+        progress.changes,
+        size(progress.copied),
+        size(progress.bytes)
+    );
+    // The agent reports no rate until it can give a steady one.
+    if progress.rate > 0 && progress.copied < progress.bytes {
+        let seconds = (progress.bytes - progress.copied).div_ceil(progress.rate);
+        let left = match seconds {
+            0..60 => "less than a minute".to_owned(),
+            60..3600 => format!("about {} min", seconds.div_ceil(60)),
+            _ => format!("about {} h {} min", seconds / 3600, seconds % 3600 / 60),
+        };
+        text.push_str(&format!("\n{}/s · {left} left", size(progress.rate)));
+    }
+    text
+}
+
 fn summary(plan: &SyncPreview) -> String {
     let c = plan.counts;
     let mut parts = Vec::new();
@@ -656,4 +733,28 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_left_waits_for_a_rate_and_ends_with_the_last_byte() {
+        let at = |copied, rate| {
+            progress_text(&SyncProgress {
+                changes: 4,
+                applied: 1,
+                bytes: 7_300_000,
+                copied,
+                rate,
+                ..SyncProgress::default()
+            })
+        };
+        assert!(!at(100_000, 0).contains("left"));
+        assert!(at(100_000, 1_000).ends_with("about 2 h 0 min left"));
+        assert!(at(7_200_000, 1_000).ends_with("about 2 min left"));
+        assert!(at(7_299_000, 1_000).ends_with("less than a minute left"));
+        assert!(!at(7_300_000, 1_000).contains("left"));
+    }
 }
