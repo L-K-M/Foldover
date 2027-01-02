@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Linux previews can filter the held plan by conflicts, archives, copies,
+  moves, metadata updates and other change kinds, with a clear-filter empty state.
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
