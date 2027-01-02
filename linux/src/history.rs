@@ -161,7 +161,7 @@ async fn locate(pair: PairConfig, run: String) -> Result<Vec<Archive>, agent::Er
                 None,
             )
             .await
-            .is_ok()
+            .is_ok_and(|page| !page.items.is_empty())
         {
             // Older than the first thousand runs listed.
             found.push(archive);
