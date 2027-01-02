@@ -12,11 +12,12 @@ pub const UNNAMED_COMPUTER: &str = if cfg!(target_os = "macos") {
     "Computer"
 };
 
-/// The name to show for a computer that announced `name`: without control
-/// characters, and `UNNAMED_COMPUTER` when nothing is left or the name is
-/// longer than `MAX_DEVICE_NAME_BYTES`.
+/// The name to show for a computer that announced `name`: without the
+/// characters that are invisible or reorder the text around them, and
+/// `UNNAMED_COMPUTER` when nothing is left or the name is longer than
+/// `MAX_DEVICE_NAME_BYTES`.
 pub fn device_name(announced: &str) -> String {
-    let name: String = announced.chars().filter(|c| !c.is_control()).collect();
+    let name: String = announced.chars().filter(|c| !invisible(*c)).collect();
     if name.trim().is_empty() || name.len() > MAX_DEVICE_NAME_BYTES {
         UNNAMED_COMPUTER.to_owned()
     } else {
@@ -84,6 +85,20 @@ impl fmt::Display for DeviceId {
     }
 }
 
+/// Control characters, bidirectional controls, line and paragraph
+/// separators, and zero-width characters that join nothing. A name comes
+/// from another computer, and these can make it look blank, split, or
+/// like another computer's name. U+200C and U+200D stay: they join
+/// letters in Persian and Indic scripts, and emoji sequences.
+fn invisible(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,8 +115,23 @@ mod tests {
     #[test]
     fn a_computer_without_a_usable_name_keeps_a_name_to_show() {
         assert_eq!(device_name("Studio iMac"), "Studio iMac");
-        // A name is compared and shown, so control characters never reach it.
+        // A name is compared and shown, so what cannot be seen, or
+        // reorders what can, never reaches it.
         assert_eq!(device_name("Studio\n\u{7f}iMac"), "StudioiMac");
+        assert_eq!(device_name("a\u{202e}cpm.exe"), "acpm.exe");
+        assert_eq!(device_name("a\u{2066}b\u{2069}c\u{200b}"), "abc");
+        assert_eq!(device_name("Studio\u{2028}iMac"), "StudioiMac");
+        assert_eq!(device_name("a\u{200e}b\u{200f}c\u{2060}d\u{feff}"), "abcd");
+        assert_eq!(device_name("\u{061c}"), UNNAMED_COMPUTER);
+        // Joining characters are part of the name.
+        assert_eq!(
+            device_name("family \u{1f468}\u{200d}\u{1f469}"),
+            "family \u{1f468}\u{200d}\u{1f469}"
+        );
+        assert_eq!(
+            device_name("\u{6a9}\u{200c}\u{645}\u{627}\u{646}"),
+            "\u{6a9}\u{200c}\u{645}\u{627}\u{646}"
+        );
         for empty in ["", "  \t", "\u{85}"] {
             assert_eq!(device_name(empty), UNNAMED_COMPUTER, "{empty:?}");
         }
