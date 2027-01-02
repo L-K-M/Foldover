@@ -151,7 +151,8 @@ keyrings and checks pairing, restart and revocation.
   on a desktop login. Other programs running as your user can use the API.
 - Folder identity, recovery and archives use the shared engine. See the
   [sync guide](../README.md#sync). Mount shares before using them and keep
-  the same mount point. Foldover does not mount them on Linux.
+  the same mount point. Foldover does not mount them on Linux. It checks a
+  mounted share every few minutes for changes made by other computers.
 - The Flatpak stores its catalog under `~/.var/app/ch.lkmc.foldover/data`.
 - Keychain integration, macOS power and metered-network policies, Finder
   actions and the menu bar are Mac features.
