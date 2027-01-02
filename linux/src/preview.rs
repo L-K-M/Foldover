@@ -74,13 +74,7 @@ impl Window {
         self.pair_menu(pair, &state.status);
         let body = column();
         let roots = list();
-        let names = match draft.mode() {
-            SyncMode::Sync => ["Folder A", "Folder B"],
-            SyncMode::Backup { source: Side::Left } | SyncMode::Mirror { source: Side::Left } => {
-                ["Source · A", "Destination · B"]
-            }
-            _ => ["Destination · A", "Source · B"],
-        };
+        let names = folder_roles(draft.mode());
         for (name, root) in names.into_iter().zip([draft.left(), draft.right()]) {
             let location = path(root.as_bytes());
             let item = row(name, &location);
@@ -216,9 +210,10 @@ impl Window {
                         total.set_margin_top(8);
                         body.append(&total);
                     }
+                    let context: Rc<str> = Rc::new(folder_context(&pair.config));
                     let counts = preview.counts;
                     if state.safe_mode.is_none() {
-                        let mut message = format!("{}\n\n{summary}", draft.name());
+                        let mut message = summary;
                         if review.left > 0 || review.right > 0 {
                             message.push_str(&format!(
                                 "\n\nRemove {} from folder A and {} from folder B.",
@@ -235,11 +230,13 @@ impl Window {
                         if counts.conflicts > 0 {
                             message.push_str(" Unresolved conflicts stay unchanged.");
                         }
+                        let confirmation_context = context.clone();
                         let run = primary(button("Sync now", self, move |ui| {
                             let message = message.clone();
+                            let context = confirmation_context.clone();
                             let win = ui.win.clone();
                             ui.perform(async move {
-                                if confirm(
+                                if confirm_with_details(
                                     &win,
                                     if unchanged {
                                         "Record this sync?"
@@ -247,6 +244,7 @@ impl Window {
                                         "Sync these changes?"
                                     },
                                     &message,
+                                    context.as_ref(),
                                     "Sync now",
                                     Suggested,
                                 )
@@ -262,7 +260,7 @@ impl Window {
                     }
                     failures(&body, &preview.failures);
                     if !preview.items.is_empty() {
-                        self.changes(&body, review, preview);
+                        self.changes(&body, review, preview, &context);
                     }
                 } else {
                     body.append(&label(
@@ -394,14 +392,21 @@ impl Window {
         if draft.unrecorded().is_none()
             && matches!(status, SyncStatus::Finished { result } if result.copied > 0 || result.archived > 0)
         {
-            let name = draft.name().to_owned();
+            let context = folder_context(&pair.config);
             let undo = button("Undo last sync", self, move |ui| {
-                let message = format!(
-                    "Undo the newest sync that changed files in {name}. Created files move to the archive. Replaced files are restored."
-                );
+                let context = context.clone();
                 let win = ui.win.clone();
                 ui.perform(async move {
-                    if confirm(&win, "Undo last sync?", &message, "Undo sync", Destructive).await {
+                    if confirm_with_details(
+                        &win,
+                        "Undo last sync?",
+                        "Undo the newest sync that changed files. Created files move to the archive. Replaced files are restored.",
+                        &context,
+                        "Undo last sync",
+                        Destructive,
+                    )
+                    .await
+                    {
                         call(async move { agent::undo_sync(&SOCKET, id).await }).await?;
                     }
                     Ok(())
@@ -431,7 +436,14 @@ impl Window {
         self.tools.append(&menu);
     }
 
-    fn changes(self: &Rc<Self>, body: &gtk::Box, review: Review, plan: &SyncPreview) {
+    fn changes(
+        self: &Rc<Self>,
+        body: &gtk::Box,
+        review: Review,
+        plan: &SyncPreview,
+        context: &Rc<str>,
+    ) {
+        let context = context.clone();
         let counts = plan.counts;
         let total = counts.copies
             + counts.updates
@@ -454,8 +466,10 @@ impl Window {
             move |filter| {
                 clear(&pane);
                 let weak = Rc::downgrade(&ui);
+                let context = context.clone();
                 pane.append(&pages(move |after| {
                     let weak = weak.clone();
+                    let context = context.clone();
                     async move {
                         let page = call(async move {
                             agent::sync_items(
@@ -471,7 +485,7 @@ impl Window {
                         let ui = weak.upgrade().ok_or("Window closed")?;
                         let rows = list();
                         for item in &page.items {
-                            ui.change(&rows, review, item);
+                            ui.change(&rows, review, item, &context);
                         }
                         let next = if page.more {
                             page.items.last().map(|i| i.path.clone())
@@ -488,7 +502,13 @@ impl Window {
             .connect_toggled(move |b| show(b.is_active().then_some(agent::SyncItemKind::Conflict)));
     }
 
-    fn change(self: &Rc<Self>, rows: &gtk::ListBox, review: Review, item: &SyncItem) {
+    fn change(
+        self: &Rc<Self>,
+        rows: &gtk::ListBox,
+        review: Review,
+        item: &SyncItem,
+        context: &Rc<str>,
+    ) {
         let title = path(&item.path);
         let entry = row(&title, &describe(item));
         entry.set_title_selectable(true);
@@ -512,6 +532,7 @@ impl Window {
             let tip = format!("Options for {title}");
             let choose = button("Options", self, {
                 let item = item.clone();
+                let context = context.clone();
                 move |ui| {
                     let dialog = adw::AlertDialog::new(Some(&title), Some(&describe(&item)));
                     dialog.add_response("cancel", "Cancel");
@@ -522,21 +543,50 @@ impl Window {
                     }
                     let choices = actions.clone();
                     let bytes = item.path.clone();
+                    let context = context.clone();
+                    let title = title.clone();
                     let win = ui.win.clone();
                     ui.perform(async move {
                         let response = dialog.choose_future(Some(&win)).await;
-                        let Ok(index) = response.parse::<usize>() else { return Ok(()) };
+                        let Ok(index) = response.parse::<usize>() else {
+                            return Ok(());
+                        };
                         let choice = choices[index].1;
-                        if choice == Choice::Both && !confirm(&win, "Keep both versions?",
-                            "Save a copy of folder B’s version beside the file now. The next sync will keep folder A’s version at the original path.",
-                            "Keep both", Suggested).await { return Ok(()); }
+                        if choice == Choice::Both
+                            && !confirm_with_details(
+                                &win,
+                                "Keep both versions?",
+                                "Save a copy of folder B’s version beside the file now. The next sync will keep folder A’s version at the original path.",
+                                &keep_both_details(context.as_ref(), &title),
+                                "Keep both",
+                                Suggested,
+                            )
+                            .await
+                        {
+                            return Ok(());
+                        }
                         call(async move {
                             match choice {
-                                Choice::Keep(side) => agent::resolve_conflict(&SOCKET, review.id, &bytes, side, review.token).await,
-                                Choice::Both => agent::keep_both(&SOCKET, review.id, &bytes, review.token).await,
-                                Choice::Skip => agent::skip_once(&SOCKET, review.id, &bytes, review.token).await,
+                                Choice::Keep(side) => {
+                                    agent::resolve_conflict(
+                                        &SOCKET,
+                                        review.id,
+                                        &bytes,
+                                        side,
+                                        review.token,
+                                    )
+                                    .await
+                                }
+                                Choice::Both => {
+                                    agent::keep_both(&SOCKET, review.id, &bytes, review.token).await
+                                }
+                                Choice::Skip => {
+                                    agent::skip_once(&SOCKET, review.id, &bytes, review.token).await
+                                }
                             }
-                        }).await.map(|_| ())
+                        })
+                        .await
+                        .map(|_| ())
                     });
                 }
             });
@@ -554,6 +604,33 @@ impl Window {
         }
         rows.append(&entry);
     }
+}
+
+fn folder_roles(mode: SyncMode) -> [&'static str; 2] {
+    match mode {
+        SyncMode::Sync => ["Folder A", "Folder B"],
+        SyncMode::Backup { source: Side::Left } | SyncMode::Mirror { source: Side::Left } => {
+            ["Source · A", "Destination · B"]
+        }
+        _ => ["Destination · A", "Source · B"],
+    }
+}
+
+fn folder_context(pair: &PairConfig) -> String {
+    let draft = pair.draft();
+    let roles = folder_roles(draft.mode());
+    format!(
+        "{}\n{}: {}\n{}: {}",
+        draft.name(),
+        roles[0],
+        path(draft.left().as_bytes()),
+        roles[1],
+        path(draft.right().as_bytes())
+    )
+}
+
+fn keep_both_details(context: &str, title: &str) -> String {
+    format!("{context}\n\n{title}")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -656,4 +733,36 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> PairConfig {
+        let draft = agent::PairDraft::new(
+            "Notes & drafts".into(),
+            agent::PairRoot::from_bytes(b"/tmp/A".to_vec()).unwrap(),
+            agent::PairRoot::from_bytes(b"/tmp/B".to_vec()).unwrap(),
+            SyncMode::Backup { source: Side::Left },
+        )
+        .unwrap();
+        PairConfig::from_stored(agent::PairId::from_bytes([1; 16]).unwrap(), 1, draft).unwrap()
+    }
+
+    #[test]
+    fn confirmation_context_names_the_roles_and_actual_roots() {
+        assert_eq!(
+            folder_context(&pair()),
+            "Notes & drafts\nSource · A: /tmp/A\nDestination · B: /tmp/B"
+        );
+    }
+
+    #[test]
+    fn keep_both_confirmation_names_the_context_and_item() {
+        assert_eq!(
+            keep_both_details(&folder_context(&pair()), "Notes <draft>.txt"),
+            "Notes & drafts\nSource · A: /tmp/A\nDestination · B: /tmp/B\n\nNotes <draft>.txt"
+        );
+    }
 }
