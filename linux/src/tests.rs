@@ -238,7 +238,7 @@ fn review_and_sync() {
                 match attempts.get() {
                     1 => Err("Synthetic first-page failure".into()),
                     2 => {
-                        rows.append(&row("First page", ""));
+                        rows.append(&super::widgets::row("First page", ""));
                         Ok(Page {
                             rows,
                             next: Some(b"next-cursor".to_vec()),
@@ -246,7 +246,7 @@ fn review_and_sync() {
                     }
                     3 => Err("Synthetic later-page failure".into()),
                     _ => {
-                        rows.append(&row("Second page", ""));
+                        rows.append(&super::widgets::row("Second page", ""));
                         Ok(Page { rows, next: None })
                     }
                 }
