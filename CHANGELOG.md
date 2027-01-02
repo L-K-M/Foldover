@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, mounted network shares such as SMB, NFS, GVFS and SSHFS are
+  checked every few minutes for changes made by other computers, as the
+  sync guide describes, and copy several files at once.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

@@ -18,6 +18,11 @@ use crate::{FilesystemFeatures, prevent_materialization};
 mod content;
 pub use content::{HashError, ObserveFileError};
 
+// Compiled everywhere so its parsing is tested on every platform; only
+// Linux asks it where a mount comes from.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod mountinfo;
+
 mod extended;
 pub use extended::{
     AccessControl, AttributeRole, CaptureRoles, ExtendedAttribute, ExtendedMetadata,
@@ -516,7 +521,14 @@ impl Root {
                 &field_text(&stat.f_mntfromname),
             ))
         }
-        #[cfg(not(target_os = "macos"))]
+        // A mounted share or another computer's folder on Linux. Reading
+        // procfs cannot touch the mounted filesystem, so a share whose
+        // server is gone cannot stall the question.
+        #[cfg(target_os = "linux")]
+        {
+            Ok(mountinfo::network_source(&self.directory))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Ok(None)
     }
 
@@ -536,9 +548,9 @@ impl Root {
         }
         #[cfg(target_os = "linux")]
         {
-            // A share's magic says network before any block device does:
-            // NFS and SMB mounts have no `/sys` queue to read a medium
-            // from.
+            // Where procfs does not answer, a share's magic says network
+            // before any block device does: NFS and SMB mounts have no
+            // `/sys` queue to read a medium from.
             const NETWORK_MAGICS: [u32; 3] = [
                 0x6969,      // NFS_SUPER_MAGIC
                 0xff53_4d42, // CIFS_MAGIC_NUMBER
