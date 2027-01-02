@@ -64,7 +64,9 @@ pub(super) fn show(ui: &Window, id: PairId) {
                 details.push('\n');
                 details.push_str(&message);
             }
-            rows.append(&row(&date(run.started_ms), &details));
+            let entry = row(&date(run.started_ms), &details);
+            entry.set_subtitle_selectable(true);
+            rows.append(&entry);
         }
         body.append(&rows);
     });
@@ -126,8 +128,8 @@ impl Archive {
                 }
                 let rows = list();
                 for run in archive.runs {
-                    let entry = row(&date(run.started_ms), "");
-                    entry.set_tooltip_text(Some(&run.name));
+                    let entry = row(&date(run.started_ms), &run.name);
+                    entry.set_subtitle_selectable(true);
                     let browse = button("View files", &ui, move |ui| self.items(ui, &run.name));
                     entry.add_suffix(&browse);
                     entry.set_activatable_widget(Some(&browse));

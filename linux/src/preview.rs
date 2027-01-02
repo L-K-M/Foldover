@@ -653,7 +653,9 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
     }
     let rows = list();
     for failure in failures {
-        rows.append(&row(&path(&failure.path), &failure.message));
+        let entry = row(&path(&failure.path), &failure.message);
+        entry.set_subtitle_selectable(true);
+        rows.append(&entry);
     }
     body.append(&rows);
 }
