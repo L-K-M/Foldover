@@ -164,13 +164,62 @@ fn review_and_sync() {
     click(&approval, "Cancel");
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
     assert_eq!(ready(), Some(102));
+    let original_token = ui
+        .snapshot
+        .borrow()
+        .as_ref()
+        .and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => Some(preview.review_token.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let options = wait(|| {
+        find(ui.detail.as_ref(), &|b: &gtk::Button| {
+            b.tooltip_text().as_deref() == Some("Options for file-1")
+                && b.is_sensitive()
+                && b.is_mapped()
+                && !ui.busy.get()
+        })
+    });
+    options.emit_clicked();
+    let choice = wait(|| ui.win.visible_dialog());
+    click(&choice, "Skip once");
+    let refreshed_token = wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } if preview.counts.copies == 101 => {
+                Some(preview.review_token.clone())
+            }
+            _ => None,
+        })
+    });
+    assert_ne!(refreshed_token, original_token);
+    wait(|| (!ui.busy.get()).then_some(()));
     click(&ui.detail, "Sync now");
     let approval = wait(|| ui.win.visible_dialog());
     click(&approval, "Sync now");
     wait(|| {
         ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
             SyncStatus::Finished { result } => {
-                assert_eq!((result.copied, result.failure_count), (102, 0));
+                assert_eq!((result.copied, result.failure_count), (101, 0));
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    assert!(!std::path::Path::new(&format!("{dir}/B/file-1")).exists());
+    assert!(std::path::Path::new(&format!("{dir}/B/file-2")).exists());
+
+    // Skip once lasts one run, not until the folders happen to match.
+    wait(|| (!ui.busy.get()).then_some(()));
+    click(&ui.detail, "Preview");
+    assert_eq!(wait(ready), 1);
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!((result.copied, result.failure_count), (1, 0));
                 Some(())
             }
             _ => None,
@@ -183,6 +232,7 @@ fn review_and_sync() {
     let second = runtime
         .block_on(agent::create_pair(&SOCKET, &draft))
         .unwrap();
+    wait(|| (!ui.busy.get()).then_some(()));
     ui.refresh(None);
     let sidebar = wait(|| {
         find(ui.sidebar.as_ref(), &|list: &gtk::ListBox| {
