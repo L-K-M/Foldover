@@ -67,7 +67,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libadwaita-1-dev libgtk-4-dev desktop-file-utils \
             libsecret-1-dev gnome-keyring appstream appstream-compose flatpak \
-            dpkg-dev dbus-x11 xvfb xauth librsvg2-common adwaita-icon-theme
+            dpkg-dev dbus-x11 xvfb xauth librsvg2-common adwaita-icon-theme \
+            openssh-server libnss-wrapper
       - name: Check the GTK client
         run: |
           cargo clippy --locked -p foldover-gtk -p foldoverd --features foldover-gtk/desktop,foldoverd/linux-keyring --all-targets -- -D warnings

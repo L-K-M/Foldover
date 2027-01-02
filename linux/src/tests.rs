@@ -184,7 +184,29 @@ fn review_and_sync() {
                 "sftp://server/~/Notes",
                 "browsing must not change the pair"
             );
-            browser.close();
+
+            // A server that answers (linux/smoke.sh starts one): a folder
+            // opens from its row, and the listed folder is used.
+            if let Ok(server) = std::env::var("FOLDOVER_SFTP_ADDRESS") {
+                address.set_text(&server);
+                click(&browser, "Connect");
+                let listed = wait(|| {
+                    find(browser.as_ref(), &|r: &adw::ActionRow| {
+                        r.title() == "A" && r.is_mapped() && r.width() > 0
+                    })
+                });
+                listed.emit_by_name::<()>("activated", &[]);
+                wait(|| {
+                    find(browser.as_ref(), &|l: &gtk::Label| {
+                        l.text() == "No folders inside this one." && l.is_mapped()
+                    })
+                });
+                assert!(use_folder.is_sensitive());
+                click(&browser, "Use this folder");
+                assert_eq!(entry.text(), format!("{server}/A"));
+            } else {
+                browser.close();
+            }
             wait(|| {
                 ui.win
                     .visible_dialog()
