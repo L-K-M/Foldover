@@ -285,8 +285,10 @@ fn request(handles: &Handles, root: Vec<u8>) {
     line.append(&label(&format!("Connecting to {}…", server(&root))));
     widgets.status.append(&line);
 
+    // The address shown when the request started. A listing may replace
+    // it; something typed since then may not be replaced.
+    let shown = widgets.address.text().trim().to_owned();
     let handles = handles.clone();
-    let requested = root.clone();
     glib::spawn_future_local(async move {
         let result = call(async move { agent::browse_server(&SOCKET, &root).await }).await;
         handles.pending.set(false);
@@ -296,7 +298,7 @@ fn request(handles: &Handles, root: Vec<u8>) {
         widgets.connect.set_sensitive(true);
         clear(&widgets.status);
         match result {
-            Ok(listing) => show(&widgets, &handles, &listing, &requested),
+            Ok(listing) => show(&widgets, &handles, &listing, &shown),
             Err(message) => failed(&widgets, &format!("Couldn’t list this folder. {message}")),
         }
     });
@@ -313,7 +315,7 @@ fn failed(widgets: &Widgets, reason: &str) {
 
 /// The listed folder, the folder above it and the folders inside it take
 /// more room than the address alone, so the dialog grows to fit them.
-fn show(widgets: &Widgets, handles: &Handles, listing: &ServerFolderList, requested: &[u8]) {
+fn show(widgets: &Widgets, handles: &Handles, listing: &ServerFolderList, shown: &str) {
     // Only UTF-8 folder names are listed and an address is typed, so this
     // is not reached; an address row cannot show anything else, though.
     let Ok(address) = String::from_utf8(listing.root.clone()) else {
@@ -325,7 +327,7 @@ fn show(widgets: &Widgets, handles: &Handles, listing: &ServerFolderList, reques
     };
     // The address follows the listing, unless another one was typed
     // while the server answered.
-    if root(&widgets.address.text()) == requested {
+    if widgets.address.text().trim() == shown {
         widgets.address.set_text(&address);
     }
     *handles.listed.borrow_mut() = Some(listing.root.clone());
