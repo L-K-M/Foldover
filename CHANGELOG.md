@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the pair editor no longer offers to save a pair whose folders
+  overlap another pair or cannot be checked against one. It explains the
+  conflict and moves focus to the folder to change. The form’s error
+  message also clears once you edit a field.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

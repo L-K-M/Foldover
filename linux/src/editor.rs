@@ -2,8 +2,8 @@ use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
     self as agent, DailySchedule, Filters, MetadataPolicy, PairConfig, PairDraft, PairOptions,
-    PairRoot, PairWarning, Propagation, ReviewPolicy, Schedule, ScheduleInterval, Side, SyncMode,
-    TimeOfDay, Weekday, Weekdays,
+    PairRoot, PairSide, PairWarning, Propagation, ReviewPolicy, Schedule, ScheduleInterval, Side,
+    SyncMode, TimeOfDay, Weekday, Weekdays,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -61,6 +61,48 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
         dialog.set_focus(Some(&fields.name));
     }
 
+    for row in [&fields.name, &fields.left, &fields.right, &fields.time] {
+        row.connect_changed(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::EntryRow| problem.set_visible(false)
+        ));
+    }
+    for row in [&fields.mode, &fields.schedule] {
+        row.connect_selected_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::ComboRow| problem.set_visible(false)
+        ));
+    }
+    fields.minutes.connect_value_notify(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &adw::SpinRow| problem.set_visible(false)
+    ));
+    for row in [
+        &fields.review,
+        &fields.times,
+        &fields.attributes,
+        &fields.permissions,
+    ]
+    .into_iter()
+    .chain(&fields.days)
+    {
+        row.connect_active_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::SwitchRow| problem.set_visible(false)
+        ));
+    }
+    fields.exclusions.connect_changed(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &gtk::TextBuffer| problem.set_visible(false)
+    ));
+
+    let left_row = fields.left.clone();
+    let right_row = fields.right.clone();
     save.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -81,6 +123,8 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
             view.set_sensitive(false);
             dialog.set_can_close(false);
             let current = editing.clone();
+            let left_row = left_row.clone();
+            let right_row = right_row.clone();
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 problem,
@@ -94,8 +138,17 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                             ui.refresh(Some(pair.config.id()));
                         }
                         Ok(None) => (),
-                        Err(message) => {
-                            problem.set_text(&message);
+                        Err(failure) => {
+                            match failure.focus {
+                                Some(PairSide::Left) => {
+                                    left_row.grab_focus();
+                                }
+                                Some(PairSide::Right) => {
+                                    right_row.grab_focus();
+                                }
+                                None => (),
+                            }
+                            problem.set_text(&failure.message);
                             problem.set_visible(true);
                         }
                     }
@@ -421,18 +474,32 @@ fn folder(title: &'static str, root: Option<&PairRoot>) -> adw::EntryRow {
     row
 }
 
+struct SaveFailure {
+    message: String,
+    focus: Option<PairSide>,
+}
+
+impl From<String> for SaveFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            focus: None,
+        }
+    }
+}
+
 async fn save_pair(
     dialog: &adw::Dialog,
     current: Option<PairConfig>,
     draft: PairDraft,
-) -> Result<Option<agent::PairState>, String> {
+) -> Result<Option<agent::PairState>, SaveFailure> {
     let id = current.as_ref().map(PairConfig::id);
     let check = draft.clone();
-    let mut warnings: Vec<_> = call(async move { agent::check_pair(&SOCKET, &check, id).await })
-        .await?
-        .into_iter()
-        .map(warning)
-        .collect();
+    let checked = call(async move { agent::check_pair(&SOCKET, &check, id).await }).await?;
+    if let Some(failure) = refusal(&checked) {
+        return Err(failure);
+    }
+    let mut warnings: Vec<_> = checked.into_iter().filter_map(advisory).collect();
     if let Some(config) = &current {
         let old = config.draft();
         if old.left() != draft.left()
@@ -476,10 +543,59 @@ async fn save_pair(
     })
     .await
     .map(Some)
+    .map_err(SaveFailure::from)
 }
 
-fn warning(warning: PairWarning) -> String {
-    match warning {
+fn refusal(warnings: &[PairWarning]) -> Option<SaveFailure> {
+    let mut focus = None;
+    let mut overlaps: Vec<(PairSide, &str)> = Vec::new();
+    let mut unchecked: Vec<&str> = Vec::new();
+    for warning in warnings {
+        match warning {
+            PairWarning::Overlap { side: s, pair_name } => {
+                if !overlaps.contains(&(*s, pair_name.as_str())) {
+                    overlaps.push((*s, pair_name));
+                }
+            }
+            PairWarning::Unverified { side: s, pair_name } => {
+                focus.get_or_insert(*s);
+                if !unchecked.contains(&pair_name.as_str()) {
+                    unchecked.push(pair_name);
+                }
+            }
+            _ => (),
+        }
+    }
+    let focus = match overlaps.first() {
+        Some((side, _)) => *side,
+        None => focus?,
+    };
+    let mut sentences = Vec::new();
+    for (side_value, name) in &overlaps {
+        sentences.push(format!(
+            "Folder {} overlaps a folder of “{name}”.",
+            side(*side_value)
+        ));
+    }
+    if !overlaps.is_empty() {
+        sentences.push("Pairs can share a folder only as the source of a Mirror or Backup.".into());
+    }
+    for name in &unchecked {
+        sentences.push(format!(
+            "A folder of “{name}” can't be read, so these folders can't be checked against it."
+        ));
+    }
+    if !unchecked.is_empty() {
+        sentences.push("Connect it, or give Foldover access to it, to save.".into());
+    }
+    Some(SaveFailure {
+        message: sentences.join(" "),
+        focus: Some(focus),
+    })
+}
+
+fn advisory(warning: PairWarning) -> Option<String> {
+    Some(match warning {
         PairWarning::CloudManaged { side: s, provider } => {
             format!("{provider} also manages folder {}.", side(s))
         }
@@ -492,15 +608,8 @@ fn warning(warning: PairWarning) -> String {
         PairWarning::RecordsUnsupported { side: s } => {
             format!("Folder {} cannot store Foldover records.", side(s))
         }
-        PairWarning::Overlap { side: s, pair_name } => format!(
-            "Folder {} overlaps with {pair_name}. Choose another folder.",
-            side(s)
-        ),
-        PairWarning::Unverified { side: s, pair_name } => format!(
-            "Cannot check folder {} against {pair_name}. Reconnect that pair first.",
-            side(s)
-        ),
-    }
+        PairWarning::Overlap { .. } | PairWarning::Unverified { .. } => return None,
+    })
 }
 
 fn parse_time(input: &str) -> Option<TimeOfDay> {
@@ -523,7 +632,8 @@ fn parse_time(input: &str) -> Option<TimeOfDay> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{advisory, parse_time, refusal};
+    use foldover_client::{PairSide, PairWarning};
 
     #[test]
     fn schedule_uses_local_clock_minutes_without_rolling_over() {
@@ -532,5 +642,85 @@ mod tests {
         for input in ["24:00", "8:60", "10", "12:3", "12:00:01", "+1:00"] {
             assert!(parse_time(input).is_none());
         }
+    }
+
+    #[test]
+    fn overlaps_and_unchecked_pairs_refuse_saving() {
+        let warnings = vec![
+            PairWarning::CloudManaged {
+                side: PairSide::Left,
+                provider: "iCloud Drive".into(),
+            },
+            PairWarning::Unverified {
+                side: PairSide::Right,
+                pair_name: "Work".into(),
+            },
+            PairWarning::Overlap {
+                side: PairSide::Left,
+                pair_name: "Photos".into(),
+            },
+            PairWarning::Unverified {
+                side: PairSide::Left,
+                pair_name: "Work".into(),
+            },
+        ];
+        let failure = refusal(&warnings).unwrap();
+        assert_eq!(failure.focus, Some(PairSide::Left));
+        assert_eq!(
+            failure.message,
+            "Folder A overlaps a folder of “Photos”. Pairs can share a folder only as the \
+             source of a Mirror or Backup. A folder of “Work” can't be read, so these folders \
+             can't be checked against it. Connect it, or give Foldover access to it, to save."
+        );
+        assert_eq!(
+            advisory(warnings[0].clone()).as_deref(),
+            Some("iCloud Drive also manages folder A.")
+        );
+        assert!(advisory(warnings[1].clone()).is_none());
+        assert!(advisory(warnings[2].clone()).is_none());
+    }
+
+    #[test]
+    fn unchecked_only_pairs_focus_the_first_unverified_side() {
+        let warnings = vec![
+            PairWarning::Unverified {
+                side: PairSide::Right,
+                pair_name: "Work".into(),
+            },
+            PairWarning::Unverified {
+                side: PairSide::Left,
+                pair_name: "Other".into(),
+            },
+        ];
+        let failure = refusal(&warnings).unwrap();
+        assert_eq!(failure.focus, Some(PairSide::Right));
+        assert_eq!(
+            failure.message,
+            "A folder of “Work” can't be read, so these folders can't be checked against it. \
+             A folder of “Other” can't be read, so these folders can't be checked against it. \
+             Connect it, or give Foldover access to it, to save."
+        );
+    }
+
+    #[test]
+    fn advisory_warnings_still_ask_before_saving() {
+        let warnings = vec![
+            PairWarning::CloudManaged {
+                side: PairSide::Right,
+                provider: "Nextcloud".into(),
+            },
+            PairWarning::NamesDiffer {
+                side: PairSide::Left,
+            },
+        ];
+        assert!(refusal(&warnings).is_none());
+        let text: Vec<_> = warnings.into_iter().filter_map(advisory).collect();
+        assert_eq!(
+            text,
+            [
+                "Nextcloud also manages folder B.",
+                "Folder A handles letter case differently.",
+            ]
+        );
     }
 }
