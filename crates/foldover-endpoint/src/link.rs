@@ -160,6 +160,8 @@ struct State {
     /// Bumped per window, so a late expiry never closes a newer one.
     windows: u64,
     pending: BTreeMap<DeviceId, Pending>,
+    /// Bumped per pairing attempt, so an older one cannot remove a newer one.
+    pending_tokens: u64,
     /// Nodes of closed windows, kept until the codes they showed settle.
     draining: Vec<Arc<Node>>,
     accept: Option<JoinHandle<()>>,
@@ -176,9 +178,18 @@ struct Window {
 }
 
 struct Pending {
+    token: u64,
     name: String,
     code: u32,
     decide: Option<oneshot::Sender<Decision>>,
+}
+
+/// Take `device`'s pending pairing only while it is still attempt `token`.
+fn take_pending(state: &mut State, device: DeviceId, token: u64) -> Option<Pending> {
+    if state.pending.get(&device).map(|pending| pending.token) != Some(token) {
+        return None;
+    }
+    state.pending.remove(&device)
 }
 
 impl PeerLink {
@@ -637,16 +648,25 @@ impl PeerLink {
 
         let device = DeviceId::from_bytes(*connection.device().as_bytes());
         let (decide, decision) = oneshot::channel();
-        self.state().pending.insert(
-            device,
-            Pending {
-                name: name.clone(),
-                code,
-                decide: Some(decide),
-            },
-        );
+        let token = {
+            let mut state = self.state();
+            state.pending_tokens += 1;
+            let token = state.pending_tokens;
+            state.pending.insert(
+                device,
+                Pending {
+                    token,
+                    name: name.clone(),
+                    code,
+                    decide: Some(decide),
+                },
+            );
+            token
+        };
         let link = Arc::downgrade(self);
-        tokio::spawn(settle(link, device, connection, send, recv, decision));
+        tokio::spawn(settle(
+            link, device, token, connection, send, recv, decision,
+        ));
         Ok(PendingPairing { device, name, code })
     }
 
@@ -740,6 +760,7 @@ enum Role {
 async fn settle(
     link: Weak<PeerLink>,
     device: DeviceId,
+    token: u64,
     connection: PeerConnection,
     mut send: PeerSendStream,
     mut recv: PeerRecvStream,
@@ -790,7 +811,7 @@ async fn settle(
         connection.close();
         return;
     };
-    let pending = link.state().pending.remove(&device);
+    let pending = take_pending(&mut link.state(), device, token);
     if confirmed
         && let Some(pending) = pending
         && link.host.paired(device, pending.name).is_ok()
