@@ -297,24 +297,30 @@ fn request(handles: &Handles, root: Vec<u8>) {
         clear(&widgets.status);
         match result {
             Ok(listing) => show(&widgets, &handles, &listing, &requested),
-            Err(message) => {
-                widgets
-                    .problem
-                    .set_text(&format!("Couldn’t list this folder. {message}"));
-                widgets.problem.set_visible(true);
-                widgets.dialog.set_content_height(ADDRESS_HEIGHT);
-                widgets.address.grab_focus();
-            }
+            Err(message) => failed(&widgets, &format!("Couldn’t list this folder. {message}")),
         }
     });
+}
+
+/// Says why nothing is listed, with the dialog back to the height of an
+/// address and the address ready to be corrected.
+fn failed(widgets: &Widgets, reason: &str) {
+    widgets.problem.set_text(reason);
+    widgets.problem.set_visible(true);
+    widgets.dialog.set_content_height(ADDRESS_HEIGHT);
+    widgets.address.grab_focus();
 }
 
 /// The listed folder, the folder above it and the folders inside it take
 /// more room than the address alone, so the dialog grows to fit them.
 fn show(widgets: &Widgets, handles: &Handles, listing: &ServerFolderList, requested: &[u8]) {
-    // Only UTF-8 folder names are listed, and an address is typed, so the
-    // root of a listed folder always fits the address row.
+    // Only UTF-8 folder names are listed and an address is typed, so this
+    // is not reached; an address row cannot show anything else, though.
     let Ok(address) = String::from_utf8(listing.root.clone()) else {
+        failed(
+            widgets,
+            "Couldn’t list this folder. The server named it with characters an address cannot hold.",
+        );
         return;
     };
     // The address follows the listing, unless another one was typed
