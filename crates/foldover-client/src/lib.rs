@@ -70,15 +70,21 @@ pub fn is_version_mismatch(error: &Error) -> bool {
 }
 
 /// The version the agent runs. Unlike every other call it needs no
-/// handshake, so it also answers for an agent of another version.
+/// handshake, so it also answers for an agent of another version. Only the
+/// version is read: such an agent may answer the rest of the status in a
+/// shape this client does not know yet, or no longer knows.
 pub async fn agent_version(location: &SocketLocation) -> Result<String, Error> {
     let mut connection = foldover_ipc::connect(location).await?;
-    let status: DaemonStatus = serde_json::from_value(
+    let status: serde_json::Map<String, Value> = serde_json::from_value(
         connection
             .call(Request::call(1, DAEMON_STATUS, None))
             .await?,
     )?;
-    Ok(status.core_version)
+    status
+        .get("core_version")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(Error::Protocol("The agent's status names no version"))
 }
 
 pub async fn agent_status(location: &SocketLocation) -> Result<DaemonStatus, Error> {
@@ -906,9 +912,11 @@ mod tests {
                     "protocol_version": PROTOCOL_VERSION,
                     "core_version": "0.0.1",
                 }),
+                // A later agent's status, in a shape this client does not
+                // know: the version can still be read.
                 _ => json!({
                     "core_version": "0.0.1",
-                    "capability": "sync",
+                    "a_later_field": [1, 2, 3],
                 }),
             })
         }));
