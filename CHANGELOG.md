@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the **Undo** and **Remove pair** confirmations say what stays
+  behind: files changed since a sync are left as they are and automatic syncs
+  then wait; removing a pair keeps each folder’s archives in its hidden
+  `.foldover` folder, which Foldover then no longer lists.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

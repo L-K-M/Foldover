@@ -142,7 +142,7 @@ fn review_and_sync() {
     assert_eq!(time.text(), "24:00");
     schedule.set_selected(0);
     click(&form, "Save");
-    wait(|| ui.selected.get());
+    let first = wait(|| ui.selected.get());
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
     click(&ui.detail, "Preview");
     let ready = || {
@@ -221,6 +221,50 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    // Back in the first pair, Undo and Remove pair say what they leave
+    // behind, and Cancel changes nothing.
+    ui.refresh(Some(first));
+    wait(|| (ui.title.title() == "Notes & drafts").then_some(()));
+    for (action, words) in [
+        (
+            "Undo last sync",
+            "Automatic syncs then wait until you sync yourself.",
+        ),
+        (
+            "Remove pair",
+            "The archives Foldover kept in them stay too, in the hidden .foldover folder",
+        ),
+    ] {
+        wait(|| {
+            find(ui.tools.as_ref(), &|b: &gtk::MenuButton| {
+                b.tooltip_text().as_deref() == Some("Pair options")
+                    && b.is_mapped()
+                    && b.is_sensitive()
+            })
+        })
+        .popup();
+        wait(|| {
+            find(ui.win.as_ref(), &|b: &gtk::Button| {
+                b.label().as_deref() == Some(action) && b.is_mapped() && b.is_sensitive()
+            })
+        })
+        .emit_clicked();
+        let confirmation = wait(|| ui.win.visible_dialog());
+        wait(|| {
+            find(confirmation.upcast_ref(), &|label: &gtk::Label| {
+                label.text().contains(words) && label.is_mapped()
+            })
+        });
+        click(&confirmation, "Cancel");
+        wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    }
+    assert!(
+        ui.snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| matches!(state.status, SyncStatus::Finished { .. })),
+        "Cancel keeps the pair and its last result"
+    );
     ui.win.close();
 }
 
