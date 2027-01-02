@@ -71,6 +71,9 @@ fn review_and_sync() {
             .as_ref()
             .map(|state| assert!(state.pairs.is_empty()))
     });
+    // With no pair to list, the start page takes the whole window.
+    assert!(ui.split.is_collapsed());
+    assert!(ui.split.sidebar().is_none());
     ui.win.set_default_size(380, 580);
     wait(|| (1..=420).contains(&ui.win.width()).then_some(()));
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "devices", None);
@@ -144,6 +147,9 @@ fn review_and_sync() {
     click(&form, "Save");
     wait(|| ui.selected.get());
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    // The first pair brings the sidebar back beside the page.
+    wait(|| ui.split.sidebar().is_some().then_some(()));
+    assert!(!ui.split.is_collapsed());
     click(&ui.detail, "Preview");
     let ready = || {
         ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {

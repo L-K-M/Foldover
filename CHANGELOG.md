@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
 
+### Changed
+
+- On Linux, the window opens on the start page alone. With no pair to list,
+  the sidebar no longer takes a quarter of the window and Foldover's name is
+  shown once.
+
 ### Fixed
 
 - On Linux, the **When files change** schedule no longer starts repeated
