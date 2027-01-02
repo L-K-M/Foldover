@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The Linux pair list shows a short hint when no pairs exist, so the sidebar
+  is no longer a blank panel on first launch.
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
