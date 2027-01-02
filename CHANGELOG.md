@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux pair page says when a pair syncs on its own: only when started,
+  when files change, every so often, or at a time on chosen days.
 
 ### Fixed
 
