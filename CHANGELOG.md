@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
 
+### Changed
+
+- On Linux, **Pause automatic syncs** offers **For 1 hour**, **For 4
+  hours** and **Until I resume** instead of pausing until resumed without
+  asking. The banner says when a timed pause ends.
+
 ### Fixed
 
 - On Linux, the **When files change** schedule no longer starts repeated

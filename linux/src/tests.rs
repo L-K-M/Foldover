@@ -221,7 +221,73 @@ fn review_and_sync() {
             _ => None,
         })
     });
+
+    // Pausing offers a length, and the banner says when the pause ends.
+    let paused = || {
+        ui.snapshot
+            .borrow()
+            .as_ref()
+            .map(|state| state.automation.paused)
+    };
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let hour = 60 * 60 * 1000;
+    gio::prelude::ActionGroupExt::activate_action(&ui.win, "pause", Some(&60i32.to_variant()));
+    let until = wait(|| {
+        let state = ui.snapshot.borrow();
+        let automation = state.as_ref()?.automation;
+        automation.paused.then_some(automation.until_ms)
+    })
+    .expect("the pause menu's item sets a timed pause");
+    assert!((before + hour - 60_000..=before + hour + 60_000).contains(&until));
+    assert!(ui.banner.is_revealed());
+    let title = ui.banner.title();
+    assert!(
+        title.starts_with("Automatic syncs paused for all pairs until "),
+        "{title}"
+    );
+    let resume = wait(|| content_button(&ui.sidebar, "Resume automatic syncs"))
+        .downcast::<gtk::Button>()
+        .expect("the resume button");
+    resume.emit_clicked();
+    wait(|| (!paused()?).then(|| assert!(!ui.banner.is_revealed())));
+    assert!(
+        !runtime
+            .block_on(agent::automation_status(&SOCKET))
+            .unwrap()
+            .paused
+    );
+    // Resuming offers the menu again, with no pause set behind it.
+    wait(|| content_button(&ui.sidebar, "Pause automatic syncs"));
+    let status = runtime.block_on(agent::automation_status(&SOCKET)).unwrap();
+    assert!(!status.paused && status.until_ms.is_none());
     ui.win.close();
+}
+
+/// A button that shows its text in an `adw::ButtonContent` rather than as
+/// its own label.
+fn content_button(parent: &impl IsA<gtk::Widget>, text: &str) -> Option<gtk::Widget> {
+    find(parent.as_ref(), &|widget: &gtk::Widget| {
+        (widget.is::<gtk::Button>() || widget.is::<gtk::MenuButton>())
+            && widget.width() > 0
+            && shows(widget, text)
+    })
+}
+
+fn shows(widget: &gtk::Widget, text: &str) -> bool {
+    if let Some(content) = widget.downcast_ref::<adw::ButtonContent>() {
+        return content.label() == text;
+    }
+    let mut child = widget.first_child();
+    while let Some(child_widget) = child {
+        if shows(&child_widget, text) {
+            return true;
+        }
+        child = child_widget.next_sibling();
+    }
+    false
 }
 
 #[test]
