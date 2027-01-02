@@ -2155,3 +2155,162 @@ Acceptance: every addition communicates direction, a safe next step or a
 real recovery path; reduced motion keeps all content; keyboard completes the
 first-pair flow; no decorative telemetry or second success surface competes
 with the result.
+
+## Linux pairing and reconnect follow-up, 2027-01-02 (r270102-03)
+
+Baseline: `eba03750`. This pass reviewed Linux device pairing, discovery and
+reconnect paths across the GTK app, client, service, endpoint and peer layers.
+Synthetic data only. GTK4 4.24.2 and libadwaita 1.10.0 were available through
+Homebrew on this macOS host, so `cargo check`, clippy and the GTK feature tests
+ran; no Linux display, input method or screen reader was available, so visual
+and assistive behavior remains unrendered evidence. Full endpoint library tests
+passed (391 passed, 2 ignored); targeted peer and pairing tests also passed.
+
+Implemented in open PRs, not merged at consolidation:
+
+- PR 380 (`linux/r270102-03-pairing-dial`): outbound pairing dials from the
+  existing paired listener with a pairing-mode client instead of opening and
+  announcing an unrequested pairing window.
+- PR 382 (`linux/r270102-03-pending-pairing`): each pairing attempt has a
+  token, and an older attempt settling cannot remove a newer request for the
+  same device.
+- PR 383 (`linux/r270102-03-address-fallback`): reconnect tries every
+  advertised address before a remembered address, with a bounded attempt per
+  address. It intentionally leaves discovery-based pairing to one address.
+- PR 385 (`linux/r270102-03-devices-states`): Devices shows progress while a
+  slow action runs and keeps paired devices visible when the local device is
+  off. Pairing code grouping and paired-device grouping also appear in open
+  PR 341; reconcile those overlapping edits before merging either PR.
+
+All four PRs were still queued in GitHub Actions with no review at
+consolidation; recheck them before treating their changes as verified.
+
+The first two findings below deepen LIN-02-04 rather than asking for a second
+pairing-by-address UI. LIN-08-14 remains the polling and dropped-action entry;
+LIN-02-15 retains GTK rebuild and progress-update work.
+
+### LIN-03-01: Keep an explicitly entered pairing address usable after restart
+
+connectivity and pairing: important
+
+Evidence: the README and limitations guide tell users to pair by address when
+multicast is blocked. `foldover peers open` returns the pairing listener's
+ephemeral port, `PeerLink::pair` uses the supplied address only for that
+pairing dial, and neither side stores or reaches it afterward. The normal peer
+listener binds another port, and reconnect uses discovery sightings or a
+remembered address, not the address entered for pairing. With discovery
+unlisted, the next connection after pairing or restart has no route even
+though `linux/peer-smoke.py` proves the identities and shares survive restart.
+The smoke script only pairs over loopback and never reconnects or syncs.
+
+Fix: exchange each peer's normal listening endpoint during authenticated
+pairing and persist usable candidates on both sides, or provide a supported
+stable listener or rendezvous. Do not assume the entered pairing port accepts
+normal sync connections. Reuse the bounded candidate attempts delivered in PR
+383 and let the device UI replace a stale address.
+
+Acceptance: with mDNS blocked, two agents pair by explicit address, restart,
+and complete a real folder sync without discovery; a stale saved address falls
+through to another reachable one; a user can replace or remove the saved
+address; discovery remains optional throughout.
+
+### LIN-03-02: Try every advertised pairing address
+
+connectivity and pairing: important
+
+Evidence: discovery collects all IPv4 addresses for a device, but
+`PeerLink::nearby` retains only `seen.addresses.first()` and
+`seen.pairing.first()`, and `PeerLink::pair(device, None)` dials only that one
+pairing address. A device with several interfaces can advertise its pairing
+window on several addresses while the first is unreachable from the dialer.
+PR 383 fixes the same ordering hazard for paired reconnect only.
+
+Fix: carry all pairing addresses through `NearbyMac` or an endpoint helper and
+try them with the same bounded sequential policy as PR 383. Keep the
+explicit-address path unchanged.
+
+Acceptance: a synthetic sighting with an unreachable first pairing address
+and a live second address pairs within the bounded timeout; duplicate
+addresses dial once; a device without a pairing window still reports that it
+is not open for pairing.
+
+### LIN-03-03: Make peer discovery reversible without stopping the agent
+
+privacy and lifecycle: important
+
+Evidence: `PeerLink::start` chooses `Presence::Unlisted` or `Announced` once,
+and `Neighbourhood` has no runtime switch. The Linux Devices action starts
+peers and discovery, after which the UI offers only Allow pairing or Close
+pairing. Closing the pairing window removes the pairing-port advert but the
+agent continues advertising and browsing on the local network. A user who
+chose to start discovery cannot stop it without stopping the agent.
+
+Fix: add idempotent start and stop presence operations that withdraw the
+mDNS advert, stop browsing and update status. Keep existing paired connections
+and configured shares working; make the choice explicit in Devices and
+readable through the client API.
+
+Acceptance: after Stop discovery, a second agent no longer sees this device as
+nearby and cannot use discovery to pair; already paired connections continue
+and a sync still runs; Start discovery announces again; repeated start or stop
+is harmless; the control is keyboard reachable.
+
+### LIN-03-04: Report reachable addresses for a wildcard-bound listener
+
+correctness and pairing: important
+
+Evidence: the agent binds `0.0.0.0:0`, but `Node::address` returns
+`Endpoint::local_addr`, so `PeerLink::address` and `pairing_address` report
+`0.0.0.0:port` in `PeerStatus`. The CLI prints those values and the GUI has no
+reachable local address that LIN-02-04 could show. `peer-smoke.py` binds
+loopback, so its assertions do not expose the wildcard result on real hosts.
+
+Fix: separate the bind address from advertised or displayed endpoints. Report
+usable interface IPv4 addresses and the listening port, or a clearly labelled
+primary reachable address, while keeping wildcard binds and loopback tests.
+Never present `0.0.0.0` as a connect target.
+
+Acceptance: a default-bound agent on a host with a LAN interface reports at
+least one routable IPv4 address in peer status, not `0.0.0.0`; the pairing
+window reports a reachable address and port; CLI and GUI present the same
+usable endpoint; a loopback-only test still gets `127.0.0.1`.
+
+### LIN-03-05: Keep a pair-code confirmation wait cancellable and time-bound
+
+usability and security communication: nice-to-have
+
+Evidence: after Codes match, `linux/src/devices.rs` replaces the pending
+request with only "Waiting for confirmation on the other device…" while the
+endpoint waits up to five minutes. No Cancel, expiry time or countdown is
+shown. Reopening the Devices dialog restores the code and Cancel because the
+pending record still exists, but the waiting user is not told that.
+
+Fix: keep the code and Cancel available during the confirmation wait, expose
+the pending expiry or a countdown without needless timer churn, and announce
+the waiting and expired states accessibly. Do not let a UI refresh cancel the
+agent-side pairing.
+
+Acceptance: a user can confirm and then cancel the waiting state by keyboard;
+the other device receives cancellation and the pending request disappears;
+the dialog distinguishes expiry from rejection and from the other device
+cancelling; reopening the dialog shows the same wait state while it is valid.
+
+### LIN-03-06: Qualify paired reconnect and pairing races in Linux peer smoke
+
+release readiness: important
+
+Evidence: `linux/peer-smoke.py` pairs two local agents by loopback address,
+restarts them and checks identities, devices and shares, but does not connect
+or sync, does not disable discovery, and covers neither stale addresses nor
+overlapping pairing attempts. The GTK `review_and_sync` smoke test is ignored,
+and the remaining GTK tests use synthetic agent responses.
+
+Fix: extend the peer smoke setup with deterministic synthetic folders and
+failure injection, or add a focused Linux integration test, once the explicit
+reconnect path exists. Exercise real agent-to-agent sync rather than a second
+unit test of candidate ordering.
+
+Acceptance: Linux CI pairs two isolated agents with discovery unlisted, syncs
+a file after restarting both using a saved reachable endpoint, falls back
+past a synthetic dead address, and keeps the newest of two overlapping pairing
+attempts; all agents and temporary archives are torn down on failure.
