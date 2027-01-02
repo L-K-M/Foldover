@@ -43,6 +43,7 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
     let bar = adw::HeaderBar::new();
     let save = primary(gtk::Button::with_label("Save"));
     bar.pack_end(&save);
+    dialog.set_default_widget(Some(&save));
     let view = adw::ToolbarView::new();
     view.add_top_bar(&bar);
     let body = column();
@@ -50,6 +51,10 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
     let problem = label("");
     problem.add_css_class("error");
     problem.set_visible(false);
+    problem.set_margin_start(18);
+    problem.set_margin_end(18);
+    problem.set_margin_top(6);
+    problem.set_margin_bottom(10);
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
     dialog.set_child(Some(&view));
@@ -74,6 +79,13 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                 Err(reason) => {
                     problem.set_text(&reason);
                     problem.set_visible(true);
+                    // The invalid field already took focus; tie the message
+                    // to it so assistive technology announces the reason.
+                    if let Some(focused) = dialog.focus() {
+                        focused.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[
+                            problem.upcast_ref(),
+                        ])]);
+                    }
                     return;
                 }
             };
