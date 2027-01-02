@@ -93,6 +93,20 @@ pub(super) fn error(parent: &impl IsA<gtk::Widget>, message: &str) {
     dialog.present(Some(parent));
 }
 
+fn confirmation(
+    title: &str,
+    message: &str,
+    action: &str,
+    appearance: adw::ResponseAppearance,
+) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(Some(title), Some(message));
+    dialog.add_responses(&[("cancel", "Cancel"), ("apply", action)]);
+    dialog.set_response_appearance("apply", appearance);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog
+}
+
 pub(super) async fn confirm(
     parent: &impl IsA<gtk::Widget>,
     title: &str,
@@ -100,11 +114,29 @@ pub(super) async fn confirm(
     action: &str,
     appearance: adw::ResponseAppearance,
 ) -> bool {
-    let dialog = adw::AlertDialog::new(Some(title), Some(message));
-    dialog.add_responses(&[("cancel", "Cancel"), ("apply", action)]);
-    dialog.set_response_appearance("apply", appearance);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
+    confirmation(title, message, action, appearance)
+        .choose_future(Some(parent))
+        .await
+        == "apply"
+}
+
+pub(super) async fn confirm_with_details(
+    parent: &impl IsA<gtk::Widget>,
+    title: &str,
+    message: &str,
+    details: &str,
+    action: &str,
+    appearance: adw::ResponseAppearance,
+) -> bool {
+    let dialog = confirmation(title, message, action, appearance);
+    let details = label(details);
+    details.set_selectable(true);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(224)
+        .child(&details)
+        .build();
+    dialog.set_extra_child(Some(&scroll));
     dialog.choose_future(Some(parent)).await == "apply"
 }
 

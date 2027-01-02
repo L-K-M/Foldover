@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Linux confirmation dialogs now name the actual folders and their roles.
+  **Keep both** also names the file, and **Undo last sync** uses the same action
+  name throughout confirmation.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
