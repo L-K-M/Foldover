@@ -1,7 +1,8 @@
 use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
-    self as agent, HistoryOutcome, HistoryTrigger, PairConfig, PairId, PairSide, Side,
+    self as agent, HistoryOutcome, HistoryRecord, HistoryTrigger, PairConfig, PairId, PairSide,
+    Side,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -28,10 +29,22 @@ fn dialog(ui: &Window, title: &str) -> (adw::Dialog, gtk::Box) {
     (dialog, body)
 }
 
-/// Whether a run left files in an archive: the ones it removed or
+/// Whether a sync left files in an archive: the ones it removed or
 /// recovered. Files it replaced are archived too, but nothing counts them.
 pub(super) fn has_archived_files(archived: u64, recovered: u64) -> bool {
     archived > 0 || recovered > 0
+}
+
+/// Whether a history row should link to its run's archive. A sync's
+/// `archived` and `recovered` counts name files it moved there. An undo's
+/// `recovered` names files it took out, so only its `archived` count does.
+fn history_has_archived_files(run: &HistoryRecord) -> bool {
+    match run.trigger {
+        HistoryTrigger::Undo => run.archived > 0,
+        HistoryTrigger::Manual | HistoryTrigger::Scheduled => {
+            has_archived_files(run.archived, run.recovered)
+        }
+    }
 }
 
 pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
@@ -75,15 +88,15 @@ pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
                     run.conflicts,
                     run.failures
                 );
+                let archived = run
+                    .archive
+                    .clone()
+                    .filter(|_| history_has_archived_files(&run));
                 if let Some(message) = run.message {
                     details.push('\n');
                     details.push_str(&message);
                 }
                 let entry = row(&date(run.started_ms), &details);
-                let archived = run
-                    .archive
-                    .clone()
-                    .filter(|_| has_archived_files(run.archived, run.recovered));
                 if let Some(name) = archived {
                     let pair = pair.clone();
                     let view = button("Archived files", &ui, move |ui| open_run(ui, &pair, &name));
@@ -365,14 +378,61 @@ impl Archive {
 
 #[cfg(test)]
 mod tests {
-    use super::{archived_in, has_archived_files};
+    use super::{archived_in, has_archived_files, history_has_archived_files};
     use foldover_client::Side;
+    use foldover_client::{HistoryOutcome, HistoryRecord, HistoryTrigger};
 
     #[test]
     fn only_runs_that_archived_or_recovered_link_to_their_files() {
         assert!(has_archived_files(1, 0));
         assert!(has_archived_files(0, 1));
         assert!(!has_archived_files(0, 0));
+    }
+
+    #[test]
+    fn only_history_rows_whose_archive_hold_files_link_to_it() {
+        let record = |trigger, archived, recovered| HistoryRecord {
+            started_ms: 0,
+            finished_ms: 0,
+            trigger,
+            outcome: HistoryOutcome::Completed,
+            copied: 0,
+            moved: 0,
+            updated: 0,
+            archived,
+            recovered,
+            conflicts: 0,
+            failures: 0,
+            archive: Some("2027-01-02T10-58-35.551Z_x".into()),
+            message: None,
+        };
+        // A sync that removed or recovered files left them in its archive.
+        assert!(history_has_archived_files(&record(
+            HistoryTrigger::Manual,
+            1,
+            0
+        )));
+        assert!(history_has_archived_files(&record(
+            HistoryTrigger::Scheduled,
+            0,
+            1
+        )));
+        assert!(!history_has_archived_files(&record(
+            HistoryTrigger::Manual,
+            0,
+            0
+        )));
+        // An undo's recovered files are back in the folder, not in its archive.
+        assert!(!history_has_archived_files(&record(
+            HistoryTrigger::Undo,
+            0,
+            3
+        )));
+        assert!(history_has_archived_files(&record(
+            HistoryTrigger::Undo,
+            2,
+            3
+        )));
     }
 
     #[test]
