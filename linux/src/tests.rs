@@ -176,6 +176,33 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    // The pair menu's last entry can be seen. A flat button carrying the
+    // destructive-action class keeps a label the color of the popover in the
+    // light style: the entry was there, took clicks, and could not be seen.
+    let options = wait(|| {
+        find(ui.tools.as_ref(), &|b: &gtk::MenuButton| {
+            b.tooltip_text().as_deref() == Some("Pair options")
+        })
+    });
+    options.popup();
+    let popover = wait(|| options.popover());
+    let remove = wait(|| {
+        find(popover.upcast_ref::<gtk::Widget>(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Remove pair") && b.is_mapped()
+        })
+    });
+    assert!(
+        !(remove.has_css_class("flat") && remove.has_css_class("destructive-action")),
+        "a flat destructive-action button cannot be seen in the light style"
+    );
+    options.popdown();
+    wait(|| {
+        options
+            .popover()
+            .is_none_or(|p| !p.is_visible())
+            .then_some(())
+    });
+
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)

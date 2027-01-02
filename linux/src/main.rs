@@ -20,6 +20,10 @@ fn sandboxed() -> bool {
 
 const SOCKET: SocketLocation = SocketLocation::Default;
 
+/// The class of the pair menu's entries. They are buttons, which read as
+/// bold; the window's style gives them the weight of the menus GNOME draws.
+const MENU_ENTRIES: &str = "menu-entries";
+
 fn main() -> glib::ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -178,6 +182,17 @@ impl Window {
         );
         split.set_content(Some(&adw::NavigationPage::new(&detail, "Foldover")));
 
+        // Buttons read as bold. The pair menu's entries are buttons, but they
+        // should read with the weight of the menus GNOME draws.
+        let style = gtk::CssProvider::new();
+        style.load_from_data(&format!(
+            ".{MENU_ENTRIES} > button {{ font-weight: normal; }}"
+        ));
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&win),
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         let ui = Rc::new(Self {
             win,
             split,
