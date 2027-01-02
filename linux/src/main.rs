@@ -111,6 +111,7 @@ struct Window {
     snapshot: RefCell<Option<Snapshot>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
+    restoring: Cell<bool>,
 }
 
 impl Window {
@@ -191,6 +192,7 @@ impl Window {
             snapshot: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
+            restoring: Cell::new(false),
         });
         ui.action("new", |ui| {
             if ui.snapshot.borrow().is_some() {
@@ -397,6 +399,9 @@ impl Window {
     }
 
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {
+        // Selection signals while the list is rebuilt restore state, not a
+        // person's choice.
+        self.restoring.set(true);
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Browse);
@@ -431,9 +436,20 @@ impl Window {
         }
         let weak = Rc::downgrade(self);
         list.connect_row_selected(move |_, row| {
-            if let (Some(ui), Some(row)) = (weak.upgrade(), row) {
-                row.grab_focus();
-                ui.refresh(Some(ids[row.index() as usize]));
+            let (Some(ui), Some(row)) = (weak.upgrade(), row) else {
+                return;
+            };
+            // Populating and restoring the selection emits this signal for
+            // the active row. That rebuild must not reload the pair or move
+            // focus out of the detail while a background refresh is showing
+            // the same state.
+            if ui.restoring.get() {
+                return;
+            }
+            let id = ids[row.index() as usize];
+            row.grab_focus();
+            if ui.selected.get() != Some(id) {
+                ui.refresh(Some(id));
             }
         });
         // After navigating back in a narrow window, clicking the current
@@ -484,6 +500,7 @@ impl Window {
             pane.append(&toggle);
         }
         self.sidebar.set_content(Some(&pane));
+        self.restoring.set(false);
     }
 }
 
