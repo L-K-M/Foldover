@@ -6,7 +6,7 @@ use adw::{
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
     Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    SyncProgress, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
