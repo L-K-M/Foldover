@@ -75,7 +75,8 @@ fn user_agent_service(request: &str, action: &str) -> io::Result<()> {
     {
         let result = std::process::Command::new(SYSTEMCTL)
             .args(["--user", "--no-ask-password", request, USER_AGENT])
-            .output()?;
+            .output()
+            .map_err(|error| service_missing(action, error))?;
         if result.status.success() {
             return Ok(());
         }
@@ -92,6 +93,19 @@ fn user_agent_service(request: &str, action: &str) -> io::Result<()> {
             "No user service runs the agent on this system",
         ))
     }
+}
+
+/// What it means when systemctl cannot run at all: a system without
+/// systemd has no program to ask. Any other failure is passed on.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn service_missing(action: &str, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        return io::Error::other(format!(
+            "systemd is not installed, so Foldover could not {action} its background agent. \
+             Start foldoverd from a terminal, then try again."
+        ));
+    }
+    error
 }
 
 /// What systemd's complaint means for the person.
@@ -250,7 +264,7 @@ pub fn mount_share(url: &str) -> io::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::service_failure;
+    use super::*;
 
     /// Each complaint says what happened and what to do next.
     #[test]
@@ -282,5 +296,17 @@ mod tests {
             "{masked}"
         );
         assert!(masked.ends_with("is masked."), "{masked}");
+    }
+
+    /// Where systemd is not installed there is no systemctl to run.
+    #[test]
+    fn a_missing_systemctl_says_so() {
+        let missing = service_missing("restart", io::Error::from(io::ErrorKind::NotFound));
+        let message = missing.to_string();
+        assert!(message.contains("systemd is not installed"), "{message}");
+        assert!(message.contains("could not restart"), "{message}");
+        assert!(message.contains("from a terminal"), "{message}");
+        let other = service_missing("start", io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
     }
 }
