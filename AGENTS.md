@@ -118,7 +118,8 @@ never breaks the build.
 
 Describe every user-visible change under `## [Unreleased]` in
 `CHANGELOG.md`. A release moves those entries under its version
-(`scripts/roll-changelog.py`), and the GitHub release publishes that
+(`scripts/roll-changelog.py`) and lists it in the Linux AppStream data
+(`scripts/release-metainfo.py`), and the GitHub release publishes that
 section; a release with nothing under Unreleased is refused.
 
 ## Footguns
