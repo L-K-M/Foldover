@@ -44,15 +44,16 @@ if [[ -n "$wrapper" && -n "$sshd" ]]; then
     -o "AuthorizedKeysFile=$ssh/authorized_keys" -o "Subsystem sftp internal-sftp" \
     -E "$ssh/log" &
   server=$!
-  # Only a server that this script started counts: keyscan could also
-  # answer from something else on the port.
+  # Only this server counts: its process must be alive, and the key the
+  # scan sees must be the one generated above, not another server's.
+  host_key="$(ssh-keygen -y -f "$ssh/host_key" | awk '{print $2}')"
   ready=false
   for _ in {1..100}; do
     if ! kill -0 "$server" 2>/dev/null; then
       break
     fi
     if ssh-keyscan -t ed25519 -p 2222 127.0.0.1 2>/dev/null | grep -v '^#' >"$ssh/known_hosts" &&
-      [[ -s "$ssh/known_hosts" ]]; then
+      [[ -s "$ssh/known_hosts" ]] && grep -Fq -- "$host_key" "$ssh/known_hosts"; then
       ready=true
       break
     fi

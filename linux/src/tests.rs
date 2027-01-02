@@ -203,7 +203,8 @@ fn review_and_sync() {
                 });
                 assert!(use_folder.is_sensitive());
                 click(&browser, "Use this folder");
-                assert_eq!(entry.text(), format!("{server}/A"));
+                let root = server.strip_suffix('/').unwrap_or(&server);
+                assert_eq!(entry.text(), format!("{root}/A"));
             } else {
                 browser.close();
             }
