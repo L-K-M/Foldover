@@ -24,7 +24,7 @@ use foldover_net::peer::{
     PeerSendStream, TrustStore, read_message, write_message,
 };
 use foldover_proto::peer::{PEER_PROTOCOL, PairingMessage, PeerCall, PeerReply, PeerRequest};
-use foldover_types::{DeviceId, ScanControl};
+use foldover_types::{DeviceId, ScanControl, device_name};
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -44,8 +44,6 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a final pairing message may take to reach the other Mac.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest name a peer may announce, in bytes.
-const MAX_NAME_BYTES: usize = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
@@ -628,12 +626,7 @@ impl PeerLink {
             connection.close();
             return Err(LinkError::Protocol);
         }
-        let name: String = name.chars().filter(|c| !c.is_control()).collect();
-        let name = if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
-            String::from("Mac")
-        } else {
-            name
-        };
+        let name = device_name(&name);
 
         let device = DeviceId::from_bytes(*connection.device().as_bytes());
         let (decide, decision) = oneshot::channel();

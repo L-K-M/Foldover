@@ -22,7 +22,7 @@ pub use pair::{
 };
 pub use prefix_index::PathPrefixIndex;
 
-pub use device::{DeviceId, InvalidDeviceId};
+pub use device::{DeviceId, InvalidDeviceId, MAX_DEVICE_NAME_BYTES, UNNAMED_COMPUTER, device_name};
 pub use endpoint_id::EndpointId;
 pub use metadata_policy::{MetadataPolicy, Propagation};
 pub use names::{CaseMatching, NameMatching, UnicodeMatching};

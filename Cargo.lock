@@ -827,6 +827,7 @@ name = "foldover-net"
 version = "0.3.1"
 dependencies = [
  "core-foundation",
+ "foldover-types",
  "mdns-sd",
  "nix",
  "quinn",

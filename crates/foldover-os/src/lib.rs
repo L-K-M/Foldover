@@ -40,7 +40,7 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use foldover_types::{Effort, LocalDateTime};
+use foldover_types::{Effort, LocalDateTime, UNNAMED_COMPUTER};
 
 /// `at` in the machine's local time zone, for calendar schedules
 /// (PLAN.md §3.5); `None` when the C library cannot answer.
@@ -66,21 +66,51 @@ pub fn start_user_agent() -> io::Result<()> {
 }
 
 /// This computer's name for other Macs, e.g. "Studio-iMac" from
-/// `Studio-iMac.local`; "Mac" when the system reports none.
+/// `Studio-iMac.local`; `UNNAMED_COMPUTER` when the system reports none.
 pub fn computer_name() -> String {
-    let name = rustix::system::uname()
-        .nodename()
-        .to_string_lossy()
-        .into_owned();
-    let name = name
-        .strip_suffix(".local")
-        .unwrap_or(&name)
-        .trim()
-        .to_owned();
-    if name.is_empty() {
-        return String::from("Mac");
+    let nodename = rustix::system::uname();
+    computer_name_from(&nodename.nodename().to_string_lossy())
+}
+
+/// The nodename the Linux kernel reports until a hostname is set.
+const UNSET_HOSTNAME: &str = "(none)";
+
+fn computer_name_from(nodename: &str) -> String {
+    let name = nodename.strip_suffix(".local").unwrap_or(nodename).trim();
+    if name.is_empty() || name == UNSET_HOSTNAME {
+        UNNAMED_COMPUTER.to_owned()
+    } else {
+        name.to_owned()
     }
-    name
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::computer_name_from;
+    use foldover_types::UNNAMED_COMPUTER;
+
+    #[test]
+    fn the_computer_is_named_by_its_hostname_without_the_local_suffix() {
+        assert_eq!(computer_name_from("Studio-iMac.local"), "Studio-iMac");
+        assert_eq!(computer_name_from(" studio "), "studio");
+        // Only a trailing suffix is removed: it is what the system appends.
+        assert_eq!(computer_name_from("a.local.b"), "a.local.b");
+    }
+
+    #[test]
+    fn a_computer_without_a_hostname_is_not_called_a_mac_elsewhere() {
+        for nodename in ["", "  ", ".local", "(none)", "(none).local"] {
+            assert_eq!(computer_name_from(nodename), UNNAMED_COMPUTER);
+        }
+        assert_eq!(
+            UNNAMED_COMPUTER,
+            if cfg!(target_os = "macos") {
+                "Mac"
+            } else {
+                "Computer"
+            }
+        );
+    }
 }
 
 /// Keeps the Mac from sleeping when idle until dropped. Sleep the person
