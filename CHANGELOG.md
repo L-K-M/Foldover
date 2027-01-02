@@ -26,9 +26,8 @@ All notable changes to this project are documented here. The format follows
 
 - In the Linux Devices dialog, slow pairing, sharing and browsing actions
   show a spinner and their progress text instead of looking frozen. Paired
-  devices remain listed when the peer link has not started yet, pairing
-  codes are grouped in threes, and paired rows no longer show a raw device
-  ID as their subtitle.
+  devices remain listed when the peer link has not started yet, and paired
+  rows no longer show a raw device ID as their subtitle.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
