@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The Linux pair editor shows overlapping or unverifiable folder warnings
+  inline instead of asking to confirm a save the agent will refuse. Advisory
+  warnings keep their confirmation.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

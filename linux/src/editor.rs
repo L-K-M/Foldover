@@ -49,6 +49,10 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
     let fields = Fields::build(&body, original);
     let problem = label("");
     problem.add_css_class("error");
+    problem.set_margin_start(18);
+    problem.set_margin_end(18);
+    problem.set_margin_top(10);
+    problem.set_margin_bottom(12);
     problem.set_visible(false);
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
@@ -81,6 +85,8 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
             view.set_sensitive(false);
             dialog.set_can_close(false);
             let current = editing.clone();
+            let left = fields.left.clone();
+            let right = fields.right.clone();
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 problem,
@@ -95,6 +101,11 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                         }
                         Ok(None) => (),
                         Err(message) => {
+                            if message.contains("Folder A") || message.contains("folder A") {
+                                left.grab_focus();
+                            } else if message.contains("Folder B") || message.contains("folder B") {
+                                right.grab_focus();
+                            }
                             problem.set_text(&message);
                             problem.set_visible(true);
                         }
@@ -428,11 +439,11 @@ async fn save_pair(
 ) -> Result<Option<agent::PairState>, String> {
     let id = current.as_ref().map(PairConfig::id);
     let check = draft.clone();
-    let mut warnings: Vec<_> = call(async move { agent::check_pair(&SOCKET, &check, id).await })
-        .await?
-        .into_iter()
-        .map(warning)
-        .collect();
+    let readiness = readiness_warnings(
+        call(async move { agent::check_pair(&SOCKET, &check, id).await }).await?,
+    );
+    let blocking = readiness.blocking;
+    let mut warnings = readiness.messages;
     if let Some(config) = &current {
         let old = config.draft();
         if old.left() != draft.left()
@@ -456,6 +467,9 @@ async fn save_pair(
                 .into(),
         );
     }
+    if blocking {
+        return Err(warnings.join("\n\n"));
+    }
     if !warnings.is_empty()
         && !confirm(
             dialog,
@@ -476,6 +490,24 @@ async fn save_pair(
     })
     .await
     .map(Some)
+}
+
+struct ReadinessWarnings {
+    messages: Vec<String>,
+    blocking: bool,
+}
+
+fn readiness_warnings(warnings: Vec<PairWarning>) -> ReadinessWarnings {
+    let blocking = warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            PairWarning::Overlap { .. } | PairWarning::Unverified { .. }
+        )
+    });
+    ReadinessWarnings {
+        messages: warnings.into_iter().map(warning).collect(),
+        blocking,
+    }
 }
 
 fn warning(warning: PairWarning) -> String {
@@ -523,7 +555,45 @@ fn parse_time(input: &str) -> Option<TimeOfDay> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{parse_time, readiness_warnings};
+    use foldover_client::{PairSide, PairWarning};
+
+    #[test]
+    fn overlapping_roots_are_blocking_and_keep_all_warning_text() {
+        let result = readiness_warnings(vec![
+            PairWarning::Overlap {
+                side: PairSide::Left,
+                pair_name: "Existing".into(),
+            },
+            PairWarning::CloudManaged {
+                side: PairSide::Right,
+                provider: "Example Drive".into(),
+            },
+        ]);
+        assert!(result.blocking);
+        assert_eq!(result.messages.len(), 2);
+        assert!(result.messages[0].contains("overlaps with Existing"));
+        assert!(result.messages[1].contains("Example Drive"));
+    }
+
+    #[test]
+    fn unverifiable_roots_are_blocking() {
+        let result = readiness_warnings(vec![PairWarning::Unverified {
+            side: PairSide::Right,
+            pair_name: "Existing".into(),
+        }]);
+        assert!(result.blocking);
+        assert!(result.messages[0].contains("Reconnect that pair first"));
+    }
+
+    #[test]
+    fn advisory_warnings_remain_confirmable() {
+        let result = readiness_warnings(vec![PairWarning::MetadataUnsupported {
+            side: PairSide::Left,
+        }]);
+        assert!(!result.blocking);
+        assert_eq!(result.messages.len(), 1);
+    }
 
     #[test]
     fn schedule_uses_local_clock_minutes_without_rolling_over() {
