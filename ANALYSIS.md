@@ -29,11 +29,17 @@ mounted shares and inotify that no earlier pass covered, and what running and
 rendering the real window showed. Its twelve open PRs are listed there as
 implementation evidence, not merged delivery; the entries they advance say so.
 
-Session 10 (r270102-10) added the final section below. Its eight PRs (336, 357,
+Session 10 (r270102-10) added its section below. Its eight PRs (336, 357,
 358 and 360–364) were open and unmerged at consolidation. Every final revision
 had aggregate CI success and zero actionable findings on its latest automated
 review. These are implementation alternatives, not merged delivery; several
 overlap earlier PRs, so the reconciliation notes are part of the backlog.
+
+Session 04 (r270102-04) reviewed Linux distribution, packaging and updates
+and added the last section below. Its four PRs (396, 397, 398 and 400) were
+open and unmerged at consolidation. #397 and #398 have no automated review,
+because the reviewer failed; read them as unreviewed. They are
+implementation evidence, not merged delivery.
 
 
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
@@ -1296,6 +1302,12 @@ that installation leaves automatic startup optional. Choose Start agent,
 verify `systemctl --user status foldoverd` and `foldover status` agree
 over the default socket, then test login with the service enabled and
 disabled.
+
+Session 04: open PR 400 makes both Linux CI jobs install an older package,
+upgrade to the current one, remove it and install it again, checking that the
+package's files leave and a file in the person's data directory stays. The
+service lifecycle above, with an enabled unit and a running agent, is still
+untested.
 
 ### Linux recovery and interaction checks
 
@@ -3743,3 +3755,320 @@ Linux-only wish-list items:
 | L10-22 rehearsal and receipts | SOL-17, SOL26-21 and LIN-08-17. Use disposable folders, never real roots; receipts come from agent facts, omit paths by default with explicit inclusion, and offer Undo only with authoritative availability. |
 | Shared performance, recovery and notifications | SOL-05, SOL-09, SOL-11, MIMO-08, MIMO-11 and SOL26-11 retain in-flight bytes, hardware measurement, durability measurement, events, native alerts and cancellable whole-run restore. |
 | Linux service and packaging qualification | F-06, LIN-08-13 and LIN-09-12 retain clean-install lifecycle, update/removal and restart checks. Packaging existence is not clean-host evidence, so F-06 was not removed. |
+
+## Linux distribution, packaging and updates, 2027-01-02 (r270102-04)
+
+Baseline: reviewed at `eba03750`; implementation branches were cut from
+`origin/main` at `b5e71d77`, so line numbers in the new entries below refer to
+that commit. Scope: how Foldover reaches a Linux computer and stays current —
+the release workflow, the Debian, Fedora and Flatpak packaging, the
+distributor runbook and its repository script, Linux CI, the release notes and
+the Linux guides. The GTK client was not re-reviewed; the earlier Linux
+sections own those findings, and the two observations of this pass that none
+of them names are kept at the end.
+
+Method: public source, synthetic packages and stand-in payloads only. apt,
+dpkg, dnf and rpm behavior was reproduced in disposable Debian 13 and Fedora
+45 containers with the repository's own packaging scripts, and apt's inclusion
+rule was read from its source (`ftparchive/writer.cc`, apt 3.0.4). No release
+was published, no tag pushed, no package installed outside a container. This
+host is macOS with no Flatpak, so nothing here rendered a window or built a
+Flatpak; the PRs' own CI runs did.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 396 | `linux/r270102-04-release-downloads` | `release.yml` attaches the Debian package, the Fedora RPM and the Flatpak its qualification run already built. `scripts/release-assets.py` lists the downloads of a version by exact name and refuses anything else before the Mac build. The release notes name the files that are attached. The Flatpak bundle's file name carries the version. The guides say the downloads are x86-64 | none; no Linux download was published before |
+| 397 | `linux/r270102-04-apt-release-metadata` | `linux/package-repo.sh` writes an APT `Release` that lists only `Packages` and `Packages.gz`, outside the indexed tree, and installs it with its signature. `scripts/test-package-repo.py` stages a repository twice and checks it through a disposable apt client | none; the defect was not recorded |
+| 398 | `linux/r270102-04-flatpak-edition` | The Flatpak's build-time edits of the desktop file and metainfo move to `linux/flatpak-edition.sh`. Each must find its text once or the build stops and the staged file stays as it was | none; the defect was not recorded |
+| 400 | `linux/r270102-04-package-lifecycle` | Both Linux CI jobs build an older package and require the current one to be newer (`dpkg --compare-versions`; rpm's own `rpm.vercmp`, because `dnf install` of a file also downgrades to it). They install the older one and the current one over it, require the installed version to be the current one, remove the package, check that its files are gone and a file with content in the person's data directory stays, and install it again | F-06 (package lifecycle in CI; the service lifecycle stays open) |
+
+CI on the latest commit of every PR was green at consolidation: `rust`,
+`linux-desktop`, `linux-fedora`, `deny`, `shellcheck`, documentation and the
+aggregate `ci` (`macos` is skipped on PRs by design). Automated review:
+
+- **#396** completed two rounds. Round one listed two comments labelled major.
+  One was confirmed and fixed in `67751013`: the wildcard after the version
+  accepted a pre-release-named Flatpak or RPM for a stable release. The other
+  showed that a test fixture named an RPM no script can build; the fixture
+  was removed. Round two had zero actionable findings and one minor
+  suggestion, declined with reasons on the PR.
+- **#397 and #398 have no automated review.** The reviewer failed with HTTP
+  429 from the review API on every attempt and was not retried. Read both
+  diffs as unreviewed.
+- **#400** completed three rounds. The first listed two comments and the
+  second one; all three were confirmed and fixed. The steps had not asserted
+  that an upgrade happened or that the installed version followed, the
+  person's file was empty and checked once, and the Fedora step relied on dnf
+  refusing a downgrade, which `dnf install` of a file does not do on Fedora
+  45 (reproduced). The third round had no findings.
+
+Read all of this again from the PRs before release.
+
+Overlap warning: all four PRs add to `.github/workflows/ci.yml`, in different
+places (the `shellcheck` job after "Release notes regressions", after "Signed
+agent launch labels" and at the end of that job; the two Linux jobs' install
+blocks). #396 also edits `README.md`, `AGENTS.md`, `linux/README.md` and
+`linux/distribution.md`, which open PRs 364 and 374 also touch, and
+`scripts/release-notes.py`, beside PR 376's release tooling. Its doc hunks are
+limited to the download sentences. Among the four themselves, no pair
+conflicts and all four merge cleanly together (`git merge-tree` on their
+heads); on the combined tree actionlint reports the same three findings as
+`main`, shellcheck passes and the hermetic release and Flatpak tests pass
+(14, 7 and 4 tests). Whether they merge cleanly after PRs 364, 374 and 376
+land was not tried.
+
+Findings of this pass's review that earlier entries already own are not
+repeated: recovery from an agent of another version and the restart after an
+update (LIN-08-13; PRs 370 and 351), Debian removal leaving the agent running
+(LIN-09-12), the Flatpak without network or background operation (LIN-09-13),
+clean-install service qualification (F-06), metainfo releases and identity
+(LIN-02-14; PR 376) and the Linux documentation (PRs 364 and 374).
+
+### LIN-04-01: A pre-release tag cannot be released
+
+release correctness — important — needs an owner decision
+
+Evidence: `release.yml` publishes a `vX.Y.Z-suffix` tag as a pre-release and
+`scripts/release.sh` accepts one. A release first runs `ci.yml`, whose Linux
+jobs hand the Cargo version to the packaging scripts:
+`bash linux/package.sh "$version"` (`.github/workflows/ci.yml:80-81`) and
+`package-rpm.sh` (`ci.yml:120`). Both accept only
+`^[0-9]+\.[0-9]+\.[0-9]+$` and exit 2: `bash linux/package.sh 1.0.0-beta.1`
+prints `usage: bash linux/package.sh X.Y.Z`. Since the Linux jobs were added
+in PR 331, a pre-release tag fails qualification and nothing is published, the
+Mac zip included. No pre-release has been cut (the tags are v0.2.0, v0.3.0 and
+v0.3.1), so this has not been met yet.
+
+Fix: decide how each package manager encodes a pre-release, then let both
+scripts accept the shape `scripts/version-shape.sh` defines. Debian and RPM
+both order `1.0.0~beta.1` before `1.0.0`, and both sort the raw
+`1.0.0-beta.1` *after* `1.0.0`, where the hyphen starts the revision
+(`dpkg --compare-versions` and `rpmdev-vercmp` on Debian 13 and Fedora 45).
+Update every place that derives a package name from the version:
+`scripts/build.sh`
+(`--install` on Linux), `scripts/release-assets.py` (after #396) and the
+guides.
+
+Acceptance: a `vX.Y.Z-beta.1` tag passes qualification and publishes the Mac
+zip and three Linux downloads. `apt list --upgradable` and `dnf check-update`
+offer `X.Y.Z` to a machine that has the beta and never the reverse. The Mac
+update check still keeps stable installs on stable releases (ADR 0045).
+
+### LIN-04-02: A retried repository staging fails without a word
+
+usability and diagnosability — low
+
+Evidence: `linux/package-repo.sh` copies the package into `packages/` before
+it writes the indices and signs. If a later step fails, for example because
+the signing key needs a passphrase, the package is already staged. The next
+run stops at `test ! -e "$deb"`, which prints nothing: a second run with the
+same package exits 1 with empty output (reproduced on Debian 13). The RPM
+branch has the same shape (`test ! -e "$rpm"`). Nothing in
+`linux/distribution.md` explains it.
+
+Fix: say which package is already staged and what to do, or copy the package
+last so that a failed run leaves `packages/` as it was.
+
+Acceptance: a run that fails after copying and is repeated either succeeds or
+names the staged file and the reason; a run with the next version needs no
+manual cleanup.
+
+### LIN-04-03: The RPM channel of the repository script has no test
+
+test gap — low
+
+Evidence: #397 adds `scripts/test-package-repo.py` for the Debian branch of
+`linux/package-repo.sh`. The Fedora branch (`rpmsign --addsign`,
+`createrepo_c --update --retain-old-md 2`, a detached signature over
+`repomd.xml`, `foldover.repo` with both checks enabled) never runs in CI, and
+this pass did not run it either: those commands were read, not exercised. The
+RPM *package* and its install lifecycle were exercised (PR 400), which is a
+different path.
+
+Fix: give the test a Fedora path that stages two RPMs with a throwaway key
+and checks them through `dnf` with a private installroot.
+
+Acceptance: CI runs it in the `linux-fedora` job; `repo_gpgcheck` passes for
+the staged repository; a modified `repomd.xml` or RPM is refused; both versions
+are offered.
+
+### LIN-04-04: No aarch64 Linux packages
+
+distribution — medium
+
+Evidence: both Linux jobs build on x86-64 hosts and name their artifacts
+`Foldover-Linux-amd64` and `Foldover-Fedora-x86_64` (`.github/workflows/ci.yml`).
+#396 makes the guides say x86-64 where they said "for your architecture".
+GitHub offers `ubuntu-24.04-arm` runners, the Fedora build runs in a container
+on any host, and the packaging scripts assume nothing about x86-64: this
+pass's container runs were arm64.
+
+Fix: build and qualify an arm64 Debian package and RPM in CI and publish them
+with each release. #396's exact-name check (`scripts/release-assets.py`) then
+needs a set of accepted names per format instead of one, and the release notes
+must say which file is for which architecture.
+
+Acceptance: a release carries amd64 and arm64 files for each native package;
+an x86-64 computer is never offered the arm64 file by the notes or by `apt`
+and `dnf`; `scripts/build.sh app --install` works on an arm64 Linux computer.
+
+### LIN-04-05: The Linux app does not say when a newer release exists
+
+missing feature — medium — needs an owner decision
+
+Evidence: the Mac app checks `github.com/L-K-M/Foldover/releases/latest` when
+it opens and from its menu, and links to the release page (ADR 0045). The GTK
+app and the CLI have no such check, and `linux/README.md` says standalone
+packages never learn about updates: "This project does not yet host a Linux
+update repository". After #396 each release carries Linux downloads, so
+there is something to point to.
+
+Fix: the same check for Linux, done by the agent through `foldover-net` so
+that neither the GTK client nor the CLI makes a network connection, reading
+the redirect and, for a pre-release install, `releases.atom` exactly as
+`UpdateChecker` does. A quiet line in the main menu or About dialog names the
+newer version, opens the release page and says which channel owns updates for
+this install: a distributor's repository, a standalone package or a Flatpak.
+It never offers to replace the executable (PLAN.md: Foldover never updates
+itself).
+
+Acceptance: offline is silent; a stable install is not told about a
+pre-release and a pre-release install is; a recorded feed answers each case in
+a test; no network code is added to `foldover-gtk`.
+
+### LIN-04-06: The CLI ships without shell completions or a man page
+
+packaging and discoverability — low
+
+Evidence: `foldover --help` is the only documentation of the command line on
+an installed system. `linux/stage.sh` installs the binaries, notices, desktop
+file, icon and metainfo; neither package nor the Flatpak carries completions
+or a manual page, and `linux/README.md` refers readers to `foldover --help`
+for pairing by address.
+
+Fix: generate completions for bash, zsh and fish and a man page at build time,
+install them under `/usr/share` in `linux/stage.sh` so that all three editions
+get them, and list them in the RPM's `%files`.
+
+Acceptance: after `apt install foldover`, `foldover` completes its
+subcommands in bash and zsh and `man foldover` prints the page;
+`rpm -V foldover` is clean; the page and the help text come from one source.
+
+### LIN-04-07: Release downloads have no checksums
+
+distribution — nice-to-have
+
+Evidence: #396 attaches three more files to each release. Nothing beside the
+HTTPS page lets a person check that a download is complete and unaltered, and
+the project does not sign the Linux packages (a distributor signs copies for a
+repository, `linux/distribution.md`).
+
+Fix: have `scripts/release-assets.py` write a `SHA256SUMS` file for the Mac
+zip and the Linux downloads, attach it, and name `shasum -a 256 -c` in the
+release notes.
+
+Acceptance: the file lists every attached asset; the notes test checks that
+the notes name it; a changed byte in a download is detected by the documented
+command.
+
+### LIN-04-08: The Flatpak listing's edits cannot see new wording
+
+follow-up to #398 — low
+
+Evidence: #398 makes each existing edit fail when its text is missing. It is
+exact by design: a claim added in *new* words while the old phrases stay (a
+list item "Sync with SFTP servers") would still ship in the sandboxed listing.
+No such claim exists today.
+
+Fix: give the sandboxed edition its own `<description>` in the repository
+instead of deriving it, with a test that the two agree on everything except
+the network and background claims; or check the edited listing against a short
+list of capabilities the sandbox lacks.
+
+Acceptance: adding a network or unattended-sync claim to
+`linux/ch.lkmc.foldover.metainfo.xml` fails the Flatpak build.
+
+### LIN-04-09: Nothing restarts the agent after a package update
+
+owner decision — medium
+
+Evidence: neither package restarts `foldoverd.service` when it is upgraded.
+`linux/package-rpm.sh:53-56` says why: "Do not restart an ongoing sync or
+apply a preset that enables the agent on installation". The Debian package has
+no maintainer scripts at all (`linux/package.sh`). The guides make the person
+run `systemctl --user daemon-reload` and `try-restart` by hand
+(`linux/README.md`, "Start the native app"). Until then an upgraded package
+has a new CLI and window talking to the old agent, which the app reports as a
+version mismatch (LIN-08-13; PRs 370 and 351 add the restart in the app).
+
+Fix: decide whether a package update may restart the user agent when it is
+idle. If it may, qualify the user-unit restart helpers of `systemd-rpm-macros`
+on the supported Fedora and an equivalent trigger for the Debian package on a
+real desktop session. A root scriptlet has no supported way to ask the user's
+agent whether it is idle, so the app's idle state must decide, not the
+scriptlet.
+
+Acceptance: on Debian 13, Ubuntu 24.04 and Fedora 45 with the agent enabled
+and idle, an upgrade leaves a running agent of the new version without a new
+login. With a sync running, the job finishes or resumes and nothing is lost.
+An upgrade while logged out still starts the new agent at the next login.
+
+### Acceptance still needed after the open implementations
+
+- **#396:** the `publish` job on a real tag is the only unexercised path. The
+  next release page must list `Foldover-X.Y.Z.zip`,
+  `foldover_X.Y.Z_amd64.deb`, `foldover-X.Y.Z-1.fc45.x86_64.rpm` and
+  `Foldover-X.Y.Z-x86_64.flatpak`, its notes must name each, and
+  `releases/latest` must still resolve for the Mac check.
+- **#397 and #398:** no automated review. A person reads both diffs.
+- **#400:** the older package is a fixture built from the same binaries. An
+  upgrade between two real releases, with a changed unit file, dependencies or
+  conffiles, is still a manual check on disposable Debian 13, Ubuntu 24.04 and
+  Fedora 45 machines, together with an enabled user service and a running
+  sync: F-06 and LIN-09-12.
+- **Flatpak edition:** install the bundle #396 publishes on a GNOME computer,
+  grant two folders through the portal, and confirm that GNOME Software shows
+  no SFTP or scheduled-sync claim and that the agent exits with the window.
+
+### Acceptance matrix for the packaging work
+
+1. Disposable Debian 13, Ubuntu 24.04 and Fedora 45 machines: install, first
+   run, enable the service, upgrade while idle, upgrade during a resumable
+   sync, remove, install again, with pairs and archives surviving each step.
+   PR 400 automates the package-manager part in CI; the service and sync
+   parts are manual (F-06, LIN-04-09, LIN-09-12).
+2. Flatpak: install the published bundle, grant folders through the portal,
+   restart and confirm that the grants and the catalog persist, close the
+   window and prove that the agent exits, update through a repository, remove
+   and confirm that host files remain.
+3. Repository channels: signed APT, DNF and Flatpak repositories over HTTPS,
+   checked as a signed-out client; a tampered payload and stale metadata must
+   fail; rollback works while old objects remain. #397 covers the APT
+   metadata in CI; the rest is manual or LIN-04-03.
+4. The release itself: the next tag's page and notes (see #396 above), on a
+   stable tag and then on a pre-release tag (LIN-04-01).
+
+### Observations no earlier Linux entry names
+
+Kept from this pass's review. Source evidence at `bee4a7fe`; `linux/src` is
+unchanged on `main`.
+
+- **A suspended agent is quieter than a paused schedule.**
+  `linux/src/preview.rs:105-112` shows a crash-loop suspension ("The agent
+  stopped unexpectedly N times. Syncing is suspended.") as a plain label with a
+  plain **Leave safe mode** button, while an ordinary pause right below it uses
+  an `adw::Banner`. Fix: give the suspension the banner, or a status page in
+  the error style; say what is suspended and what continues; keep one action.
+  Acceptance: the state is recognisable at a glance in both widths and without
+  color, the action is reachable by keyboard, and LIN-08-13's agent status
+  section names the same state the same way.
+- **Restoring one archived file closes the list.**
+  `linux/src/history.rs:202-224`: after a successful `put_back` the
+  archived-files dialog closes and an "Item restored" alert appears, so
+  restoring several files means reopening the dialog each time. LIN-05-11
+  covers whole runs, not a few chosen files. Fix: keep the dialog open, remove
+  or mark the restored row and report the result inline. Acceptance: three
+  items can be put back without reopening; a failed one keeps the dialog and
+  names the file.
