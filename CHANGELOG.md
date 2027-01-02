@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the change list and archive browser keep their paging controls
+  below the rows instead of above them, and a page that fails to load
+  offers Retry without closing the dialog.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
