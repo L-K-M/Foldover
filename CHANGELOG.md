@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, a folder Foldover may not read no longer says to grant Full Disk
+  Access in macOS. The message explains file permissions, or the file
+  picker's grant inside the Flatpak.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
