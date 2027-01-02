@@ -256,6 +256,8 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     next.connect_clicked(glib::clone!(
         #[strong]
         show,
+        #[strong]
+        index,
         move |_| {
             index.set(index.get() + 1);
             show(index.get());
