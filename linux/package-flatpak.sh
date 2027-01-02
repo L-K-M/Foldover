@@ -30,8 +30,7 @@ build="$work/build"
 bash linux/stage.sh "$build/files"
 install -m 0755 linux/flatpak-launch "$build/files/bin/foldover-launch"
 install -m 0644 LICENSE "$build/files/share/foldover/LICENSE"
-sed -i 's/^Exec=foldover-gtk$/Exec=foldover-launch/; s/SFTP;NAS;//' "$build/files/share/applications/$id.desktop"
-sed -i 's/syncs folders between local disks, mounted shares and SFTP/syncs folders you choose with the file/; s/servers\. Compare/picker. Compare/; s/Sync on demand, on a schedule or when files change/Scheduled syncs run while Foldover is open/' "$build/files/share/metainfo/$id.metainfo.xml"
+bash linux/flatpak-edition.sh "$build/files"
 appstreamcli compose --no-net --prefix=/ --origin="$id" --components="$id" \
   --data-dir="$build/files/share/app-info/xmls" --icons-dir="$build/files/share/app-info/icons/flatpak" \
   "$build/files"
