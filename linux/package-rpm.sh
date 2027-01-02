@@ -63,7 +63,12 @@ cp -a '%{foldover_stage}/usr' '%{buildroot}/usr'
 /usr/share/foldover/Rust-Licenses.html
 /usr/share/licenses/foldover/LICENSE
 /usr/share/applications/ch.lkmc.foldover.desktop
+/usr/share/icons/hicolor/16x16/apps/ch.lkmc.foldover.png
+/usr/share/icons/hicolor/32x32/apps/ch.lkmc.foldover.png
+/usr/share/icons/hicolor/64x64/apps/ch.lkmc.foldover.png
+/usr/share/icons/hicolor/128x128/apps/ch.lkmc.foldover.png
 /usr/share/icons/hicolor/256x256/apps/ch.lkmc.foldover.png
+/usr/share/icons/hicolor/512x512/apps/ch.lkmc.foldover.png
 /usr/lib/systemd/user/foldoverd.service
 /usr/share/metainfo/ch.lkmc.foldover.metainfo.xml
 EOF_SPEC

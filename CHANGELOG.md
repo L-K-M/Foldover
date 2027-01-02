@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Linux packages install purpose-sized application icons from 16 to 512 pixels
+  instead of scaling one 256-pixel icon for every launcher and list.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
