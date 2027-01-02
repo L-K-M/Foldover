@@ -83,8 +83,14 @@ jobs:
           mv dist/foldover_0.0.1_*.deb "$RUNNER_TEMP/"
           bash linux/package.sh "$version"
           # Installing over the older package is the upgrade between releases.
+          # apt refuses a downgrade, so this fails unless the current package is
+          # newer, and the installed version must then be the current one.
+          older="$(dpkg-deb -f "$RUNNER_TEMP"/foldover_0.0.1_*.deb Version)"
+          current="$(dpkg-deb -f dist/foldover_*.deb Version)"
+          dpkg --compare-versions "$current" gt "$older"
           sudo apt-get install -y "$RUNNER_TEMP"/foldover_0.0.1_*.deb
           sudo apt-get install -y ./dist/foldover_*.deb
+          test "$(dpkg-query -W -f='${Version}' foldover)" = "$current"
           test -z "$(dpkg --verify foldover)"
           cmp dist/foldover-gtk /usr/bin/foldover-gtk
           cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
@@ -98,12 +104,13 @@ jobs:
       - name: Remove the Debian package and install it again
         run: |
           mkdir -p ~/.local/share/foldover
-          touch ~/.local/share/foldover/pairs
+          echo 'kept across removal' > ~/.local/share/foldover/pairs
           sudo apt-get remove -y foldover
           test ! -e /usr/bin/foldover-gtk
           test ! -e /usr/lib/systemd/user/foldoverd.service
-          test -f ~/.local/share/foldover/pairs
+          test "$(cat ~/.local/share/foldover/pairs)" = 'kept across removal'
           sudo apt-get install -y ./dist/foldover_*.deb
+          test "$(cat ~/.local/share/foldover/pairs)" = 'kept across removal'
           test -z "$(dpkg --verify foldover)"
       - name: Upload the Debian package and Flatpak
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -140,18 +147,25 @@ jobs:
           mv dist/foldover-0.0.1-*.rpm /tmp/older.rpm
           bash linux/package-rpm.sh "$(dist/foldoverd --version | cut -d' ' -f2)"
           # Installing over the older package is the upgrade between releases.
+          # dnf refuses a downgrade, so this fails unless the current package is
+          # newer, and the installed version must then be the current one.
+          older="$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' /tmp/older.rpm)"
+          current="$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' dist/foldover-*.rpm)"
+          test "$older" != "$current"
           dnf -y install /tmp/older.rpm
-          dnf -y install ./dist/*.rpm
+          dnf -y install ./dist/foldover-*.rpm
           rpm -V foldover
+          test "$(rpm -q --queryformat '%{VERSION}-%{RELEASE}' foldover)" = "$current"
           cmp dist/foldover-gtk /usr/bin/foldover-gtk
           cmp dist/Third-Party-Notices.txt /usr/share/foldover/Third-Party-Notices.txt
           foldoverd --version
           # Package files leave, the person's data stays.
-          mkdir -p "$HOME/.local/share/foldover" && touch "$HOME/.local/share/foldover/pairs"
+          mkdir -p "$HOME/.local/share/foldover" && echo 'kept across removal' > "$HOME/.local/share/foldover/pairs"
           dnf -y remove foldover
           test ! -e /usr/bin/foldover-gtk && test ! -e /usr/lib/systemd/user/foldoverd.service
-          test -f "$HOME/.local/share/foldover/pairs"
-          dnf -y install ./dist/*.rpm
+          test "$(cat "$HOME/.local/share/foldover/pairs")" = 'kept across removal'
+          dnf -y install ./dist/foldover-*.rpm
+          test "$(cat "$HOME/.local/share/foldover/pairs")" = 'kept across removal'
           rpm -V foldover
           FEDORA
       - name: Upload the Fedora package
