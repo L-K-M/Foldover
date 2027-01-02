@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux window shows the transfer speed and the time left while it
+  syncs, once the agent has measured them.
 
 ### Fixed
 
