@@ -53,6 +53,10 @@ DOWNLOADS = (
     (".flatpak", "**Flatpak, local folders only:**", "flatpak install --user"),
 )
 
+# A download is named in a code span and copied into a terminal, so its
+# name may hold only characters that are safe in both.
+NAME = re.compile(r"[A-Za-z0-9._+~-]+")
+
 
 def changelog(version: str) -> str:
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -68,6 +72,8 @@ def linux_section(version: str, downloads: list[str]) -> str:
         return ""
     names = [pathlib.Path(download).name for download in downloads]
     for name in names:
+        if not NAME.fullmatch(name):
+            sys.exit(f"error: {name} has characters the notes cannot show")
         if not name.endswith(tuple(suffix for suffix, _, _ in DOWNLOADS)):
             sys.exit(f"error: {name} is not a Linux package or Flatpak")
     steps = [

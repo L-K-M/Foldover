@@ -75,29 +75,29 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_a_download_of_another_version_is_refused(self):
         # The Flatpak bundle carried no version before it was named like the packages.
-        for stale in ("Foldover-1.2.2-x86_64.flatpak", "Foldover-x86_64.flatpak",
-                      "foldover_1.2.2_amd64.deb"):
+        for stale, right in (("Foldover-1.2.2-x86_64.flatpak", DEBIAN_JOB[1]),
+                             ("Foldover-x86_64.flatpak", DEBIAN_JOB[1]),
+                             ("foldover_1.2.2_amd64.deb", DEBIAN_JOB[0])):
             with self.subTest(stale=stale):
-                self.upload("foldover_1.2.3_amd64.deb", stale,
-                            "foldover-1.2.3-1.fc45.x86_64.rpm")
+                self.upload(*(stale if name == right else name
+                              for name in DEBIAN_JOB + FEDORA_JOB))
                 self.assertIn(stale, self.refusal("1.2.3"))
 
-    def test_two_packages_of_one_kind_are_refused(self):
-        self.upload(*DEBIAN_JOB, *FEDORA_JOB, "foldover_1.2.3_arm64.deb")
-        self.assertIn("foldover_1.2.3_arm64.deb", self.refusal("1.2.3"))
+    def test_another_build_beside_the_downloads_is_refused(self):
+        """A pre-release, another architecture or distribution is not attached."""
+        for other in ("Foldover-1.2.3-beta.1-x86_64.flatpak",
+                      "foldover-1.2.3-beta.1-1.fc45.x86_64.rpm",
+                      "foldover_1.2.3-beta.1_amd64.deb",
+                      "foldover_1.2.3_arm64.deb",
+                      "foldover-1.2.3-1.fc45.src.rpm",
+                      "foldover-1.2.3-1.fc46.x86_64.rpm"):
+            with self.subTest(other=other):
+                self.upload(*DEBIAN_JOB, *FEDORA_JOB, other)
+                self.assertIn(other, self.refusal("1.2.3"))
 
     def test_an_unexpected_file_is_refused(self):
         self.upload(*DEBIAN_JOB, *FEDORA_JOB, "smoke.log")
         self.assertIn("smoke.log", self.refusal("1.2.3"))
-
-    def test_a_prerelease_matches_only_its_own_packages(self):
-        beta = ("foldover_1.2.3-beta.1_amd64.deb",
-                "Foldover-1.2.3-beta.1-x86_64.flatpak",
-                "foldover-1.2.3-beta.1-1.fc45.x86_64.rpm")
-        self.upload(*beta)
-        self.assertEqual(self.listing("1.2.3-beta.1").returncode, 0)
-        # The stable release of the same number cannot pick up the beta.
-        self.assertIn(beta[0], self.refusal("1.2.3"))
 
     def test_a_missing_directory_is_refused(self):
         self.upload(*DEBIAN_JOB, *FEDORA_JOB)

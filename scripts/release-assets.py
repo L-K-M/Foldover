@@ -7,24 +7,23 @@ release's version keeps a stale or unversioned file off the release page.
 Prints one absolute path per line.
 """
 
-import fnmatch
 import pathlib
 import sys
 
-# How linux/package.sh, linux/package-flatpak.sh and linux/package-rpm.sh
-# name a package of the given version.
+# The downloads the Linux jobs of ci.yml attach for one release, named as
+# linux/package.sh, linux/package-flatpak.sh and linux/package-rpm.sh write
+# them on the x86-64 hosts that build them. Exact: a package of another
+# version, architecture or distribution is refused, not attached.
 NAMES = (
-    ("Debian package", "foldover_{version}_*.deb"),
-    ("Flatpak bundle", "Foldover-{version}-*.flatpak"),
-    ("Fedora package", "foldover-{version}-*.rpm"),
+    ("Debian package", "foldover_{version}_amd64.deb"),
+    ("Flatpak bundle", "Foldover-{version}-x86_64.flatpak"),
+    ("Fedora package", "foldover-{version}-1.fc45.x86_64.rpm"),
 )
 
 
 def downloads(version, directories):
     """Return the release's downloads, or raise ValueError naming each problem."""
-    patterns = [
-        (label, name.format(version=version)) for label, name in NAMES
-    ]
+    expected = {name.format(version=version): label for label, name in NAMES}
     files = []
     problems = []
     for directory in directories:
@@ -34,30 +33,28 @@ def downloads(version, directories):
             problems.append(f"cannot read {directory}: {error.strerror}")
             continue
         for entry in entries:
-            if not entry.is_file():
-                problems.append(f"{entry} is not a file")
-            else:
+            if entry.is_file():
                 files.append(entry)
-    found = {label: [] for label, _ in NAMES}
+            else:
+                problems.append(f"{entry} is not a file")
+    found = {label: [] for label in expected.values()}
     for path in files:
-        matched = False
-        for label, pattern in patterns:
-            if fnmatch.fnmatchcase(path.name, pattern):
-                matched = True
-                found[label].append(path)
-        if not matched:
+        label = expected.get(path.name)
+        if label is None:
             problems.append(
-                f"{path} is not a Foldover {version} package; expected "
-                + " or ".join(pattern for _, pattern in patterns)
+                f"{path} is not one of the {version} downloads: "
+                + ", ".join(expected)
             )
-    for label, _ in NAMES:
-        if not found[label]:
+        else:
+            found[label].append(path)
+    for label, paths in found.items():
+        if not paths:
             problems.append(f"no {label} of version {version}")
-        for path in found[label][1:]:
-            problems.append(f"two {label}s: {found[label][0]} and {path}")
+        for path in paths[1:]:
+            problems.append(f"two {label}s: {paths[0]} and {path}")
     if problems:
         raise ValueError("; ".join(problems))
-    return [found[label][0].resolve() for label, _ in NAMES]
+    return [found[label][0].resolve() for label in expected.values()]
 
 
 def main():

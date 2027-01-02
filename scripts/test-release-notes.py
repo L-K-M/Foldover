@@ -2,7 +2,6 @@
 """Exercise release notes with the same versions the publishing pipeline accepts."""
 
 import datetime
-import fnmatch
 import importlib.util
 import os
 import pathlib
@@ -86,13 +85,14 @@ class ReleaseNotesTests(unittest.TestCase):
         result = self.notes(version, *LINUX_DOWNLOADS)
         self.assertEqual(result.returncode, 0, result.stderr)
         linux = result.stdout.split("### Linux (x86-64)")[1]
+        # The sample is exactly what the release would attach.
+        self.assertEqual(
+            sorted(LINUX_DOWNLOADS),
+            sorted(name.format(version=version) for _, name in assets.NAMES),
+        )
         position = {}
-        for label, pattern in assets.NAMES:
-            named = [name for name in LINUX_DOWNLOADS
-                     if fnmatch.fnmatch(name, pattern.format(version=version))]
-            # The sample is what the release would accept for this package.
-            self.assertEqual(len(named), 1, pattern)
-            name = named[0]
+        for label, name in assets.NAMES:
+            name = name.format(version=version)
             self.assertRegex(linux, rf"download `{re.escape(name)}` and run")
             self.assertIn(f" ./{name}`.", linux)
             position[label] = linux.index(f"`{name}`")
@@ -110,6 +110,16 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn(f"Foldover-1.2.3.zip", result.stdout)
         self.assertNotIn("### Linux", result.stdout)
         self.assertIn("## Changes", result.stdout)
+
+    def test_a_download_name_the_notes_cannot_show_is_refused(self):
+        """The name is shown in a code span and pasted into a terminal."""
+        for name in ("foldover_1.2.3_amd64`id`.deb", "foldover 1.2.3.deb",
+                     "foldover_1.2.3_amd64$(id).deb"):
+            with self.subTest(name=name):
+                result = self.notes("1.2.3", name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("cannot show", result.stderr)
 
     def test_the_linux_guide_link_names_one_of_its_headings(self):
         """GitHub builds the anchor from the heading; a renamed one breaks the link."""
