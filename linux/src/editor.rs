@@ -143,9 +143,15 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                         Ok(None) => (),
                         Err(failure) => {
                             match failure.focus {
-                                Focus::Folder(PairSide::Left) => left_row.grab_focus(),
-                                Focus::Folder(PairSide::Right) => right_row.grab_focus(),
-                                Focus::KeepNone => keep_row.grab_focus(),
+                                Focus::Folder(PairSide::Left) => {
+                                    left_row.grab_focus();
+                                }
+                                Focus::Folder(PairSide::Right) => {
+                                    right_row.grab_focus();
+                                }
+                                Focus::KeepNone => {
+                                    keep_row.grab_focus();
+                                }
                                 Focus::None => (),
                             }
                             problem.set_text(&failure.message);
