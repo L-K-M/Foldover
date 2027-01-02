@@ -46,6 +46,12 @@ and added a section at the end. Its five PRs (343, 399, 402, 403 and 404)
 were open and unmerged at consolidation, with green CI and no unaddressed
 review finding. They are implementation evidence, not merged delivery.
 
+Session 07 (r270102-07) reviewed the Linux agent's start, schedules, pausing
+and background outcomes and added the last section below. Its four PRs (344,
+394, 395 and 401) were open and unmerged at consolidation, every one with
+green CI on its final revision. Like sessions 01 and 09, it rendered the
+window in a container; its recipe is in its section.
+
 
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
 files and interrupted large transfers. Linux source and CI evidence, simulations
@@ -852,6 +858,10 @@ completed-byte guards and formatter tests. Aggregate CI passed and the latest
 review had zero actionable findings. It leaves whole-view rebuilds and in-flight
 per-file bytes unchanged. Reconcile with PRs 334, 359, 373 and 348.
 
+Session 07: none of those five adds a percentage caption or an explicit
+accessible value to the bar. Add both to whichever lands, and leave a scan
+without an invented percentage, as PR 334 does.
+
 ### SOL-06: Profile cached preview rendering at scale
 
 performance problems, stuttering, and jank — important
@@ -1333,6 +1343,12 @@ upgrade to the current one, remove it and install it again, checking that the
 package's files leave and a file in the person's data directory stays. The
 service lifecycle above, with an enabled unit and a running agent, is still
 untested.
+
+Session 07: open PR 344 makes **Start agent** reload the user's systemd units
+before starting `foldoverd.service`, so a unit installed while the user
+manager was already running is found on the first try. It was reasoned from
+the code and covered by unit tests, not tried on a fresh desktop session;
+the check above still has to be run.
 
 ### Linux recovery and interaction checks
 
@@ -2485,6 +2501,10 @@ spam; manual runs stay quiet.
 
 Session 11: see SOL-09 for why the agent has to send these.
 
+Session 07: a notification sent by the GTK window would reach a person only
+while that window is open, and the window reads the status of the selected
+pair only. Session 11's note stands; the agent has to send them.
+
 ### LIN-02-06: Sidebar lacks status, search and pair actions
 
 missing features — low
@@ -2569,6 +2589,13 @@ failed states, and explain the next step for an unknown host key and for a
 refused login. Closing the browser during a slow connection must leave the form
 unchanged.
 
+Session 07: open PR 401 implements the folder browser over
+`foldover_client::browse_server`: the trust notice stays visible, connecting
+and failed states are shown, and closing during a slow connection leaves the
+form unchanged. It shows the agent's reason for an unknown host key or a
+refused login without the next step, which stays open here and in LIN-09-05.
+The inline folder checks and the try-path control remain open.
+
 ### LIN-02-10: Flatpak permits paths the sandbox cannot read
 
 bugs and platform fit — low
@@ -2624,6 +2651,10 @@ from the banner by keyboard; Remove pair is separated and still confirmed.
 
 Session 11: open PR 350 adds the status icons and open PR 353 makes Remove pair
 readable. Resume in the banner and menu separators are still open.
+
+Session 07: open PR 395 turns the sidebar's pause button into a menu of three
+lengths, and the banner says when a timed pause ends. Resume in the banner
+stays open.
 
 ### LIN-02-13: Editor errors and metadata warnings lack assistive context
 
@@ -3689,9 +3720,13 @@ usability and performance — low
   handshakes (`crates/foldover-client/src/lib.rs:733-760`), so one resting
   poll is 4 connections and 8 round trips, although the server accepts
   batches. Both are small next to LIN-08-21, which asks for a slower
-  cadence.
+  cadence. Session 07: using the server's batches needs a session or batch
+  API in `foldover-client`. That API is also what would make a status read
+  for every pair (PR 350) affordable, since today each read is a
+  connection, an authentication and a handshake.
 - `foldover_os::computer_name()` falls back to "Mac" on Linux
-  (`crates/foldover-os/src/lib.rs:81`).
+  (`crates/foldover-os/src/lib.rs:81`). Delivered in open PR 394, which also
+  names an unnamed computer "Computer" in discovery and pairing.
 - No way to open a pair's folder, or a changed file's location, in the file
   manager; the Mac has "Show in Finder". A `GtkFileLauncher` on the folder
   rows is enough for local roots.
@@ -4283,6 +4318,11 @@ Acceptance: one, six and forty rows show at 180, 429 and 560 pixels, or the
 window's limit; nothing clips; the smoke passes with fatal warnings at 380
 and 1000 pixels. Repeat on a newer libadwaita, since Fedora 45 ships one.
 
+Session 07: PR 401's server browser switches between two fixed heights,
+300 and 600 pixels, with `set_content_height` called when a state is shown,
+never during layout. It rendered without a warning at 1000 and 400 pixels
+and under the smoke's fatal warnings.
+
 Effort: half a day.
 
 ### LIN-01-04: Alert dialog limits that the preview options met
@@ -4362,6 +4402,13 @@ Acceptance: `systemd-inhibit --list` names the running sync and drops it
 when the sync ends; closing the lid still sleeps; a system without logind
 syncs as today.
 
+Session 07 found the same gap and adds three points. Block only the `idle`
+handle, as this entry says: a `delay` lock would protect a run for
+`InhibitDelayMaxSec` at most. The Secret Service store in `foldover-os`
+already makes D-Bus calls, so the driver layer has a precedent for the
+dependency. For the acceptance, set the desktop's idle suspend timeout to a
+minute and copy synthetic files for ten.
+
 Effort: half a day.
 
 ### LIN-01-07: An undo preview before the sync is undone
@@ -4424,3 +4471,310 @@ The `tmp.md` of this pass is accounted for here and by the entries above.
 | Pair removal copy | Delivered by #402; MIMO-19 |
 | Low-power and metered-network policy | LX11-25 |
 | Packages, screenshots, login start, translation | LIN-04-04, LIN-02-14, LX11-24, LIN-09-14 |
+
+## Linux agent start, schedules and background outcomes, 2027-01-02 (r270102-07)
+
+Baseline: reviewed at `eba03750`; each change was cut from a freshly fetched
+`main`, most recently `b5e71d77`, so line numbers in the new entries refer to
+that commit. Scope: how the background agent is started and kept running on
+Linux, schedules and pausing, what reaches a person when no window is looking
+at the pair that changed, and the SFTP side of the pair editor. The pass read
+all of `linux/src`, the Linux launch scripts, the client, IPC, OS, host,
+scheduler and automation paths, and the UX review, platform, states/copy and
+LLM UI Smells guides. Public source and synthetic folders only.
+
+Method: a private Ubuntu 24.04 arm64 container on this host (GTK 4.14.5,
+libadwaita 1.5.0, the CI image's versions) with Xvfb, the real agent, and for
+the server browser an `sshd` on loopback. For the GTK changes,
+`linux/smoke.sh` ran there before every push, as an ordinary user, and each
+changed state was inspected as a screenshot in light and dark style at 1000
+and 400 pixels, with real clicks, keys and wheel scrolling. DejaVu Sans stood
+in for Adwaita Sans, so typography is not qualified. No Wayland session,
+screen reader or large text was used. The recipe is at the end of this
+section.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Final | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 344 | `aa69171` | **Start agent** reloads the user's systemd units before starting `foldoverd.service`, so a unit installed while the user manager was already running is found on the first try; the start is still attempted when the reload itself is unavailable, and login enablement stays an explicit choice | F-06's first-start step; LIN-08-13 |
+| 394 | `b92d777` | A computer that reports no name is **Computer** on Linux instead of **Mac**, in its own name, in discovery sightings and in the pairing hello; the kernel's unset `(none)` counts as unnamed. An announced name drops control characters, bidirectional controls, line and paragraph separators and zero-width spaces, keeping the two joiners scripts and emoji need | LIN-09-15's `computer_name` bullet |
+| 395 | `553af6d` | **Pause automatic syncs** in the sidebar is a menu: **For 1 hour**, **For 4 hours**, **Until I resume**, the lengths the Mac offers. The banner says when a timed pause ends. Resuming stays one click and no choice asks for confirmation. The window's snapshot keeps the whole automation status | new ground; LIN-02-12 |
+| 401 | `4c9a571` | Each folder row in the pair editor has **Choose Folder A/B on an SFTP server**, a dialog over the existing `endpoint.browse`: the row's address starts it, **Connect** lists the folder, the one above it and the ones inside, a click or Enter opens a folder, **Use this folder** writes the listed folder back. `linux/smoke.sh` starts a loopback SFTP server so CI lists real folders. Not offered in the Flatpak | LIN-02-09 (the SFTP browsing part) |
+
+CI and automated review on the final revision of each:
+
+- **#344**: every job passed (`rust`, `linux-desktop`, `linux-fedora`,
+  `deny`, `shellcheck`, documentation, aggregate `ci`). One review round, zero
+  actionable findings.
+- **#394**: every job passed. Three review rounds. Round one found the
+  kernel's `(none)` sentinel, fixed, and raised the name rule, which this pass
+  first declined and then applied in a narrower form in round two; round three
+  asked for a complete Unicode rule and contextual joiner validation, declined
+  with reasons on the PR and recorded as LIN-07-04. Its last round had zero
+  actionable findings.
+- **#395**: every job passed. One review round, zero actionable findings.
+- **#401**: every job passed. The first review failed with HTTP 504 and 429
+  from the review API and was not retried; the next one ran. Round two listed
+  two comments on the smoke's SFTP server, both confirmed and fixed in
+  `6f60dc6b`: the server read the host's configuration, which on the CI image
+  includes a file only root can read, and the test's address was exported
+  before the server had answered. Rounds three and four brought only minor
+  comments, all applied (`40d954d`: the scanned host key must be the one the
+  script generated; `4c9a571`: an address that names no computer after
+  `sftp://` is refused by the address row). Round five brought one more,
+  left open: that check does not cover an empty computer before a port
+  (`sftp://:2222/photos`), which the agent still refuses with its own
+  message. After two minor-only rounds this pass stopped changing the PR for
+  automated review.
+
+Read all of this again from the PRs before release.
+
+What the rendered checks showed for these PRs: the pause menu opens with its
+three items and an arrow beside the label, and the banner reads "Automatic
+syncs paused for all pairs until 14:52" in both widths. The server browser
+starts from the row's address, grows from an address-only dialog to the
+listing, keeps the address visible while a 40-folder listing scrolls, and
+returns to the compact height with the address focused after a failure. In a
+400-pixel window it is a bottom sheet whose title, **Folder B over SFTP**,
+fits beside the action. One regression of #401 was found this way after its
+first revision was pushed and fixed in 52c4fd4f: opening the enclosing folder
+left the address behind, because it was mistaken for one typed meanwhile, and
+that kept **Use this folder** disabled. CI's smoke could not see it, because
+it had no server to list, which is why #401 gives CI a real one.
+
+Overlap: #395 touches the sidebar's pause control and the paused banner, the
+same lines as the open PRs that add Resume to the banner (366) or a status to
+sidebar rows (350, 348). #401 touches `folder()` in `linux/src/editor.rs`,
+the Folder B part of the smoke test and, with #401's CI change, the install
+line of the `linux-desktop` job, which session 04's PRs also add to. #394
+merges cleanly with #344; only their changelog lines are shared. Every PR adds
+a line under Unreleased, as all open PRs do.
+
+### LIN-07-01: The Flatpak agent is unsupervised once it has started
+
+robustness — medium
+
+Evidence: `linux/flatpak-launch` starts `foldoverd`, waits up to three seconds
+for its socket, runs `foldover-gtk` and kills the agent when the window exits.
+Nothing watches the agent while the window is open. After a crash the window
+shows its offline page, whose sandbox copy says to close Foldover and open it
+again; until then every pair in that edition is stopped.
+
+Fix: keep the launcher waiting on the agent it started and restart it a
+bounded number of times while the window is open, for example three times two
+seconds apart, then leave it stopped. Keep the rule never to signal another
+launch's agent. Have the window say that the agent was restarted and offer
+Refresh. A crash loop must end in one clear stopped state, not in restarts.
+
+Acceptance: kill the agent under the running Flatpak: the window reports that
+it is reconnecting and scheduled syncs resume without reopening; three crashes
+within a minute leave one stopped state with the reason; a second launch
+neither adopts nor signals the first launch's agent.
+
+### LIN-07-02: Show why automatic syncs wait, and a pause's end wherever it is paused
+
+usability — nice-to-have — partly delivered in open PR 395
+
+Delivered: a pause has a length, and the banner names when a timed one ends.
+
+Evidence for what remains: the window used to keep only `paused` of
+`AutomationStatus`; #395 keeps the whole status, but nothing shows
+`held_by`. On Linux the field is always empty until LX11-25 lands, because the
+power and network sources are stubs. In a window narrower than 740 pixels the
+sidebar is hidden while a pair is open, so Resume is not reachable from the
+paused banner (LIN-05-09; PR 366 adds it). A pair's own pause (**Pause
+schedule**) has no length.
+
+Fix: once LX11-25 reports a hold, show it quietly: "Automatic syncs over the
+network wait while this computer's network is expensive" only for a pair that
+uses the network, and the low-power hold for every pair. Give a pair's pause
+the same three lengths if the engine's pair pause can carry an end time; check
+that first.
+
+Acceptance: with a mocked hold, a network pair shows the network sentence and
+a local pair does not, both show the low-power one, and nothing animates. A
+timed pause ends by itself within one poll of its end time. Resume is
+reachable by keyboard from the banner at 400 pixels.
+
+### LIN-07-03: A missing folder on a server is reported as a missing disk
+
+usability and errors — low
+
+Evidence: `endpoint.browse` answers a path that is not on the server with
+`ROOT_UNAVAILABLE` (-32005) and "The folder is missing; connect its disk or
+share", the wording of a pair's local root: `foldover_engine::browse` turns
+`ScanError::RootMissing` into the engine's general error. An unreachable server
+answers the same code with another message, so a client cannot tell the two
+apart without matching text, which LIN-09-05 and LIN-09-07 rule out. PR 401
+shows the sentence after "Couldn’t list this folder." Reproduced on a real
+`sshd` in the container.
+
+Fix: give a missing server folder its own message at the engine's browse
+boundary, for example "No folder on the server has this address". The CLI, the
+Mac picker and the GTK browser then show the same sentence.
+
+Acceptance: browsing a wrong path on a reachable server names the path problem
+and no disk or share; an unreachable server keeps its own message; all three
+clients show it.
+
+### LIN-07-04: Device names can still be made to look alike
+
+security communication — needs a cross-platform decision
+
+Evidence: after #394 an announced name may still carry what its filter does
+not list: default-ignorable code points such as U+2061–U+2064, U+206A–U+206F
+and the tag characters U+E0020–U+E007F; blank-looking fillers U+115F, U+1160,
+U+3164 and U+FFA0; a joiner where it joins nothing ("Admin" followed by
+U+200D); and mixed-script confusables, which no character filter reaches. The
+Linux client escapes control characters and bidi overrides when it shows a
+name (`widgets::path`), and LX11-18 covers the remaining default-ignorables
+there. Trust does not rest on a name: pairing compares a six-digit code and
+pins the `DeviceId`.
+
+Fix: decide once for both apps. Either a table-backed rule
+(`Default_Ignorable_Code_Point` without U+200C, U+200D, U+FE00–U+FE0F and the
+Hangul fillers) applied where a name is received, or a display-time rule per
+app. Showing the first digits of the device ID beside each name during
+pairing settles identity without chasing confusables.
+
+Acceptance: a synthetic advert carrying each character above renders
+distinguishably in Devices on both apps; a Persian name with ZWNJ and an
+emoji-sequence name are unchanged; no code path compares names to decide
+trust.
+
+### LIN-07-05: Nothing shows the agent's state once the window is closed
+
+missing feature — nice-to-have
+
+Evidence: the GTK application quits when its last window closes (`main.rs`
+holds no application and has no indicator). GNOME has no menu-bar item to
+mirror the Mac's. Scheduled runs continue in the agent with nothing on screen,
+and a failure is learned by reopening the window.
+
+Fix: do not clone the macOS menu bar. Deliver notifications first (LIN-02-05,
+SOL-09). If a persistent surface is still wanted, an opt-in StatusNotifier
+item that shows working and attention and opens the pair, because Linux
+desktops differ in what they show.
+
+Acceptance: as LIN-02-05. Where the indicator is enabled it follows the
+catalog's attention states and never shows a stale one; nothing changes for
+people who leave it off.
+
+### LIN-07-06: The offline page calls a local service state a network problem
+
+usability — nice-to-have
+
+Evidence: `Window::offline` uses `network-offline-symbolic`, the title
+**Connect to Foldover** and a description that mixes starting the agent with
+connectivity (`linux/src/main.rs`). A stopped, uninstalled or failed user
+service is not a network state. Open PRs 368, 370 and 351 rework this page;
+check what they change before touching it.
+
+Fix: an icon and a title for a service that is not running, such as
+**Start the background agent**; separate sentences for not running, not
+installed and failed, each with its next action beside it.
+
+Acceptance: with the service stopped, uninstalled and failing, the page names
+which it is without mentioning a network, and its action fits that state; a
+person looking for a Wi-Fi problem finds none suggested.
+
+### LIN-07-07: A revoked Flatpak folder grant can only fail as unreadable
+
+usability — low — extends session 04's acceptance matrix (Flatpak, item 2)
+
+Evidence: the Flatpak reaches folders only through document-portal grants.
+The matrix asks to confirm that grants persist across a restart; the other
+direction is untested too. A grant revoked in the desktop's permissions
+settings, or lost in an update, leaves the pair with a root the agent cannot
+read. The page can then say only that the folder waits or could not be read
+(LIN-09-15's endpoint health bullet).
+
+Fix: together with LIN-09-15's folder-kind line, say that access to a folder
+was granted to Foldover and has been withdrawn, and offer the file picker to
+grant it again.
+
+Acceptance: revoke a granted folder in the portal settings on GNOME: the pair
+waits, names the folder and how to grant it again, and nothing is written to
+the folder until then.
+
+### LIN-07-08: No documented way to remove Foldover's own state
+
+documentation — low
+
+Evidence: `linux/README.md` says removal leaves folders, archives and saved
+pairs in place, which is right for data. It does not say where the state is
+(`$XDG_DATA_HOME/foldover`, by default `~/.local/share/foldover`) or how to
+remove only that: stop and disable the user service, then delete the
+directory. Package removal does not disable `foldoverd.service` (LIN-09-12
+covers the agent that keeps running).
+
+Fix: document the commands under removal. Package removal never deletes user
+data.
+
+Acceptance: following the text on a disposable system leaves no running agent
+and no pair catalog, and touches no synced folder.
+
+### Findings of this pass that earlier entries own
+
+Not repeated here. Source evidence at `eba03750`.
+
+| This pass found | Owner entry |
+| --- | --- |
+| A filter change can show a stale preview page; pager state can follow an old completion | LIN-08-02 (PRs 335, 357) |
+| Gentle Linux syncs lower no CPU or I/O priority | LIN-09-09 |
+| Linux power and network policy is a stub | LX11-25 |
+| Sidebar rows hid the schedule | LIN-08-23; PR 392 |
+| No login-start control | LX11-24; LIN-09-08 |
+| No Linux notification path; the window reads only the selected pair's status | LIN-02-05; SOL-09; LIN-08-23; L10-11 |
+| The agent's systemd lifecycle is thinly integrated | LIN-08-13; LIN-05-15; LIN-09-08; PRs 370, 351 |
+| Every typed client call opens a connection, authenticates and handshakes | LIN-09-15's IPC bullet; LIN-08-21 |
+| Polling instead of events | MIMO-11 |
+| No page cache; first page fetched twice | LIN-08-02; LX11-28 |
+| Progress advances in whole files | SOL-05 |
+| Recursive inotify cost at large trees | LX11-27; LIN-09-02 |
+| No automation settings; no preview search; no per-pair attention state | LIN-09-08; SOL-04 and LIN-08-06; LIN-08-23 and LIN-02-06 |
+| AppStream presence; update repository; Flatpak limits | LIN-02-14; LIN-04-05, LIN-04-03 and session 04's acceptance matrix; LIN-09-13 and LIN-04-08 |
+| Plain-text outcomes; weak folder identity; dense editor; text-only warnings; pairing orientation; generic look | LIN-02-11; LIN-08-05; LIN-08-04 and SOL-15; LIN-09-06; LIN-02-04 and LIN-08-14; LIN-08-17 |
+| Nearby servers in the editor | Not pursued: `network_servers` lists SMB hosts for mounting, not SSH servers; it has no place in an SFTP browser |
+| Delight ideas: last-checked line, rehearsal, conflict comparison, pause countdown, attention ordering, notification action, receipt | SOL-16; SOL-17; SOL-13; delivered in #395; MIMO-06h; LIN-02-05; SOL26-21 |
+
+The IPC and progress rows also carry a session 07 note beside the entry
+itself (LIN-09-15, SOL-05).
+
+### Rendering the GTK window on this Mac
+
+Other passes recorded that the host could not run the Linux window. It can,
+in a container, and `linux/smoke.sh` plus a temporary screenshot test is
+enough to inspect a change before pushing it:
+
+1. `colima start --profile <name> --cpu 4 --memory 8 --disk 40 --mount none
+   --activate=false --ssh-config=false` gives a private virtual machine and
+   leaves the default Docker context and `~/.ssh/config` alone.
+2. Build an `ubuntu:24.04` image with `libadwaita-1-dev libgtk-4-dev
+   desktop-file-utils libsecret-1-dev dbus-x11 xvfb xauth adwaita-icon-theme
+   fonts-dejavu-core librsvg2-common ca-certificates curl build-essential
+   pkg-config git python3 openssh-client openssh-server libnss-wrapper
+   imagemagick xdotool`, and rustup installed with `--default-toolchain none`
+   so that `rust-toolchain.toml` picks the version. Set `CARGO_BUILD_JOBS=2`.
+   A cold debug build of the GTK client, the agent and the CLI took about 70
+   seconds there.
+3. Copy the checkout without `.git` and `target` into the container and give
+   the copied files new timestamps, or Cargo keeps the binaries it built
+   before. Then `cargo build --locked -p foldoverd -p foldover-cli`, copy both
+   binaries to `dist/`, and `bash linux/smoke.sh` (about four seconds under
+   Xvfb). Run as an ordinary user, as CI does.
+4. For screenshots, append a temporary `#[test] #[ignore]` to
+   `linux/src/tests.rs` that follows `review_and_sync`'s setup, drives the
+   window, and calls `import -window root file.png` (ImageMagick) at each
+   state. `xdotool` supplies real clicks, keys and wheel scrolling;
+   `xdotool mousemove X Y sleep 0.4 click 1` is needed for GTK to see a click
+   after a move. `adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)`
+   gives libadwaita's own dark style. Do not commit that test; the next copy
+   of the checkout replaces it.
+5. Delete the profile when done (`colima delete --profile <name>`), which
+   removes its image, cache and container.
+
+What this does not qualify: Adwaita Sans (the container falls back to DejaVu
+Sans), Wayland, a screen reader, large text, and an installed package's
+service.
