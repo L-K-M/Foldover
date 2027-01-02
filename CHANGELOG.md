@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
+- On Linux, the offline status now replaces the detail content instead of
+  the whole window, so the pair list and window chrome stay.
 
 ## [0.3.1] - 2027-01-01
 

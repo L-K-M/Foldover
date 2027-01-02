@@ -359,8 +359,6 @@ impl Window {
     }
 
     fn offline(self: &Rc<Self>, message: &str) {
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
         let page = adw::StatusPage::builder().icon_name("network-offline-symbolic")
             .title("Connect to Foldover")
             .description(glib::markup_escape_text(&format!("{message}\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed."))).build();
@@ -392,8 +390,7 @@ impl Window {
             ));
         }
         page.set_child(Some(&actions));
-        view.set_content(Some(&page));
-        self.win.set_content(Some(&view));
+        self.detail.set_content(Some(&page));
     }
 
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {
