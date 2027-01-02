@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A failed SFTP connection no longer repeats what ssh printed, so "The
+  folder's server is unreachable: … Connection refused" reads once.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
