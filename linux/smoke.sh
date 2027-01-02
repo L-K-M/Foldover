@@ -36,18 +36,33 @@ if [[ -n "$wrapper" && -n "$sshd" ]]; then
   cp "$ssh/id_ed25519.pub" "$ssh/authorized_keys"
   printf 'Host 127.0.0.1\n  IdentityFile %s\n  UserKnownHostsFile %s\n  IdentitiesOnly yes\n' \
     "$ssh/id_ed25519" "$ssh/known_hosts" >"$ssh/config"
-  # /tmp is world-writable, which the server's ownership check would refuse.
-  "$sshd" -D -h "$ssh/host_key" -p 2222 -o ListenAddress=127.0.0.1 -o UsePAM=no \
-    -o PidFile=none -o StrictModes=no -o "AuthorizedKeysFile=$ssh/authorized_keys" \
+  # The server reads no system configuration, which this user cannot read
+  # all of: it serves SFTP itself, takes no passwords and skips its
+  # ownership check, which /tmp's permissions would fail.
+  "$sshd" -f /dev/null -D -h "$ssh/host_key" -p 2222 -o ListenAddress=127.0.0.1 \
+    -o UsePAM=no -o PasswordAuthentication=no -o PidFile=none -o StrictModes=no \
+    -o "AuthorizedKeysFile=$ssh/authorized_keys" -o "Subsystem sftp internal-sftp" \
     -E "$ssh/log" &
   server=$!
+  # Only a server that this script started counts: keyscan could also
+  # answer from something else on the port.
+  ready=false
   for _ in {1..100}; do
+    if ! kill -0 "$server" 2>/dev/null; then
+      break
+    fi
     if ssh-keyscan -t ed25519 -p 2222 127.0.0.1 2>/dev/null | grep -v '^#' >"$ssh/known_hosts" &&
       [[ -s "$ssh/known_hosts" ]]; then
+      ready=true
       break
     fi
     sleep 0.1
   done
+  if [[ "$ready" != true ]]; then
+    echo "sshd did not start on 127.0.0.1:2222:" >&2
+    if [[ -f "$ssh/log" ]]; then cat "$ssh/log" >&2; fi
+    exit 1
+  fi
   user="$(id -un)" uid="$(id -u)" group="$(id -g)"
   {
     [[ "$uid" == 0 ]] || printf 'root:x:0:0:root:/root:/bin/bash\n'
