@@ -2,6 +2,31 @@ use super::{Rc, Window};
 use adw::prelude::*;
 use foldover_client::{PairSide, Side, SyncMode};
 use gtk::glib;
+use std::cell::Cell;
+use std::collections::HashMap;
+
+const PAGE_CACHE_LIMIT: usize = 8;
+
+#[derive(Clone, Default)]
+struct Generation(Rc<Cell<u64>>);
+
+impl Generation {
+    fn advance(&self) -> u64 {
+        let next = self.0.get() + 1;
+        self.0.set(next);
+        next
+    }
+}
+
+// Invalidate outstanding responses when the pager's controls are destroyed,
+// including when a preview filter replaces the whole pager.
+struct PagerLifetime(Generation);
+
+impl Drop for PagerLifetime {
+    fn drop(&mut self) {
+        self.0.advance();
+    }
+}
 
 pub(super) fn horizontal() -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, 8)
@@ -177,7 +202,10 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pane.append(&content);
     let cursors = Rc::new(std::cell::RefCell::new(vec![None]));
+    let cache = Rc::new(std::cell::RefCell::new(HashMap::<usize, Page>::new()));
     let load = Rc::new(load);
+    let generation = Generation::default();
+    let lifetime = PagerLifetime(generation.clone());
     let show = glib::clone!(
         #[weak]
         nav,
@@ -189,7 +217,24 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
         back,
         #[weak]
         next,
+        #[strong]
+        cache,
+        #[strong]
+        generation,
+        #[strong]
+        lifetime,
         move |index: usize| {
+            let request_generation = generation.advance();
+            if let Some(page) = cache.borrow().get(&index) {
+                clear(&content);
+                content.append(&page.rows);
+                count.set_text(&format!("Page {}", index + 1));
+                back.set_sensitive(index > 0);
+                next.set_sensitive(cursors.borrow().len() > index + 1);
+                nav.set_visible(index > 0 || next.is_sensitive() || cursors.borrow().len() > 1);
+                nav.set_sensitive(true);
+                return;
+            }
             nav.set_sensitive(false);
             clear(&content);
             content.append(&gtk::Spinner::builder().spinning(true).build());
@@ -197,17 +242,32 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 cursors,
+                #[strong]
+                cache,
+                #[strong]
+                generation,
                 async move {
                     let result = request.await;
+                    if request_generation != generation.0.get() {
+                        return;
+                    }
                     clear(&content);
                     let mut cursors = cursors.borrow_mut();
                     cursors.truncate(index + 1);
                     match result {
                         Ok(page) => {
-                            content.append(&page.rows);
                             if let Some(after) = page.next {
                                 cursors.push(Some(after));
                             }
+                            let mut cache = cache.borrow_mut();
+                            if cache.len() == PAGE_CACHE_LIMIT {
+                                let oldest = cache.keys().min().copied();
+                                if let Some(oldest) = oldest {
+                                    cache.remove(&oldest);
+                                }
+                            }
+                            content.append(&page.rows);
+                            cache.insert(index, page);
                         }
                         Err(reason) => content.append(&label(&reason)),
                     }
@@ -241,4 +301,28 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     ));
     show(0);
     pane
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_pager_invalidates_its_outstanding_response() {
+        let generation = Generation::default();
+        let lifetime = PagerLifetime(generation.clone());
+        let request = generation.advance();
+        assert_eq!(request, generation.0.get());
+        drop(lifetime);
+        assert_ne!(request, generation.0.get());
+    }
+
+    #[test]
+    fn each_navigation_invalidates_the_previous_request() {
+        let generation = Generation::default();
+        let first = generation.advance();
+        let second = generation.advance();
+        assert_ne!(first, second);
+        assert_eq!(second, generation.0.get());
+    }
 }
