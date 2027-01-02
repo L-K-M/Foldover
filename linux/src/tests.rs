@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    warn_before_large_removals(&ui, &dir);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,37 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// Most of folder A is gone. The review must say so above the list, and
+/// the dialog must name the removal instead of a routine sync.
+fn warn_before_large_removals(ui: &Rc<Window>, dir: &str) {
+    let files: Vec<_> = (1..=101).map(|i| format!("file-{i}")).collect();
+    for name in &files {
+        std::fs::remove_file(format!("{dir}/A/{name}")).unwrap();
+    }
+    click(&ui.detail, "Preview");
+    wait(|| {
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "Removes 101 of 102 items from folder B"
+        })
+    });
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    let alert = approval.clone().downcast::<adw::AlertDialog>().unwrap();
+    assert_eq!(
+        alert.heading().as_deref(),
+        Some("Remove 101 items from folder B?")
+    );
+    assert_eq!(
+        alert.response_appearance("apply"),
+        adw::ResponseAppearance::Destructive
+    );
+    click(&approval, "Cancel");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    for name in &files {
+        std::fs::copy(format!("{dir}/B/{name}"), format!("{dir}/A/{name}")).unwrap();
+    }
 }
 
 #[test]

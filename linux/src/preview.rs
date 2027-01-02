@@ -217,13 +217,29 @@ impl Window {
                         body.append(&total);
                     }
                     let counts = preview.counts;
+                    let removals = removals(preview);
+                    let large: Vec<_> = removals.iter().filter(|r| r.large).collect();
+                    if !large.is_empty() {
+                        let rows = list();
+                        for removal in &large {
+                            let warning = row(
+                                &removal.summary(),
+                                &format!(
+                                    "They are missing from folder {}. If that is unexpected, check its disk or share before syncing.",
+                                    side(removal.missing_from())
+                                ),
+                            );
+                            let image = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                            image.add_css_class("warning");
+                            warning.add_prefix(&image);
+                            rows.append(&warning);
+                        }
+                        body.append(&rows);
+                    }
                     if state.safe_mode.is_none() {
                         let mut message = format!("{}\n\n{summary}", draft.name());
-                        if review.left > 0 || review.right > 0 {
-                            message.push_str(&format!(
-                                "\n\nRemove {} from folder A and {} from folder B.",
-                                review.left, review.right
-                            ));
+                        for removal in &removals {
+                            message.push_str(&format!("\n\n{}.", removal.summary()));
                         }
                         if unchanged {
                             message.push_str("\n\nFoldover will record the current state of both folders. No files need to be copied or removed.");
@@ -235,23 +251,24 @@ impl Window {
                         if counts.conflicts > 0 {
                             message.push_str(" Unresolved conflicts stay unchanged.");
                         }
+                        let (title, action, appearance) = match large.as_slice() {
+                            [] if unchanged => {
+                                ("Record this sync?".to_owned(), "Sync now", Suggested)
+                            }
+                            [] => ("Sync these changes?".to_owned(), "Sync now", Suggested),
+                            [one] => (one.question(), "Remove and sync", Destructive),
+                            _ => (
+                                "Remove these items from both folders?".to_owned(),
+                                "Remove and sync",
+                                Destructive,
+                            ),
+                        };
                         let run = primary(button("Sync now", self, move |ui| {
+                            let title = title.clone();
                             let message = message.clone();
                             let win = ui.win.clone();
                             ui.perform(async move {
-                                if confirm(
-                                    &win,
-                                    if unchanged {
-                                        "Record this sync?"
-                                    } else {
-                                        "Sync these changes?"
-                                    },
-                                    &message,
-                                    "Sync now",
-                                    Suggested,
-                                )
-                                .await
-                                {
+                                if confirm(&win, &title, &message, action, appearance).await {
                                     review.run().await?;
                                 }
                                 Ok(())
@@ -621,6 +638,58 @@ fn describe(item: &SyncItem) -> String {
     }
 }
 
+/// What a sync removes from one folder, against what that folder holds.
+struct Removal {
+    from: PairSide,
+    removed: u64,
+    of: u64,
+    /// More than the agent makes without a person's approval.
+    large: bool,
+}
+
+impl Removal {
+    fn missing_from(&self) -> PairSide {
+        match self.from {
+            PairSide::Left => PairSide::Right,
+            PairSide::Right => PairSide::Left,
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "Removes {} of {} from folder {}",
+            self.removed,
+            items(self.of),
+            side(self.from)
+        )
+    }
+
+    fn question(&self) -> String {
+        format!(
+            "Remove {} from folder {}?",
+            items(self.removed),
+            side(self.from)
+        )
+    }
+}
+
+fn items(count: u64) -> String {
+    format!("{count} {}", if count == 1 { "item" } else { "items" })
+}
+
+fn removals(plan: &SyncPreview) -> Vec<Removal> {
+    [(PairSide::Left, plan.left), (PairSide::Right, plan.right)]
+        .into_iter()
+        .filter(|(_, counts)| counts.deletions > 0)
+        .map(|(from, counts)| Removal {
+            from,
+            removed: counts.deletions,
+            of: counts.paths,
+            large: counts.needs_approval,
+        })
+        .collect()
+}
+
 fn summary(plan: &SyncPreview) -> String {
     let c = plan.counts;
     let mut parts = Vec::new();
@@ -656,4 +725,47 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foldover_client::{SyncCounts, SyncDeletions};
+
+    #[test]
+    fn removals_name_only_the_folders_that_lose_something() {
+        let side = |deletions, paths, needs_approval| SyncDeletions {
+            deletions,
+            paths,
+            needs_approval,
+        };
+        let plan = SyncPreview {
+            items: Vec::new(),
+            counts: SyncCounts::default(),
+            left: side(0, 154, false),
+            right: side(91, 154, true),
+            review_token: String::new(),
+            pair_revision: 1,
+            failures: Vec::new(),
+            failure_count: 0,
+        };
+        let found = removals(&plan);
+        let [only] = found.as_slice() else {
+            panic!("folder A loses nothing");
+        };
+        assert!(only.large);
+        assert_eq!(only.summary(), "Removes 91 of 154 items from folder B");
+        assert_eq!(only.question(), "Remove 91 items from folder B?");
+        assert_eq!(only.missing_from(), PairSide::Left);
+
+        // A suddenly empty folder is flagged even when it held one file.
+        let plan = SyncPreview {
+            right: side(1, 1, true),
+            ..plan
+        };
+        assert_eq!(
+            removals(&plan)[0].question(),
+            "Remove 1 item from folder B?"
+        );
+    }
 }
