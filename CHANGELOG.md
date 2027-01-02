@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Pairing a device no longer opens and advertises a pairing window on the
+  device that starts the pairing. Only the device where pairing was opened
+  accepts other devices for the five minutes a code needs.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
