@@ -146,6 +146,8 @@ impl Archive {
         let weak = Rc::downgrade(ui);
         let parent = dialog.downgrade();
         let run = run.to_owned();
+        let all_dialog = dialog.clone();
+        let all_run = run.clone();
         body.append(&pages(move |after| {
             let run = run.clone();
             let name = run.clone();
@@ -234,5 +236,52 @@ impl Archive {
                 Ok(Page { rows, next })
             }
         }));
+        let restore_all = button("Restore all", ui, move |ui| {
+            let dialog = all_dialog.clone();
+            let run = all_run.clone();
+            let archive = self;
+            let ui = ui.clone();
+            glib::spawn_future_local(async move {
+                if !confirm(
+                    &dialog,
+                    "Restore all files?",
+                    "Restore every file from this archive run. Items whose original path is taken are restored beside the newer file.",
+                    "Restore all",
+                    adw::ResponseAppearance::Suggested,
+                )
+                .await
+                {
+                    return;
+                }
+                dialog.set_can_close(false);
+                dialog.set_sensitive(false);
+                let result = call(async move {
+                    agent::put_back_all(&SOCKET, archive.id, archive.revision, archive.side, &run)
+                        .await
+                })
+                .await;
+                dialog.set_sensitive(true);
+                dialog.set_can_close(true);
+                match result {
+                    Ok(restored) => {
+                        dialog.close();
+                        let message = format!(
+                            "{} restored · {} placed beside newer files · {} failed",
+                            restored.restored, restored.beside, restored.failure_count
+                        );
+                        let alert = adw::AlertDialog::new(Some("Archive restored"), Some(&message));
+                        alert.add_response("close", "Close");
+                        alert.present(Some(&ui.win));
+                        ui.refresh(None);
+                    }
+                    Err(e) => error(&dialog, &e),
+                }
+            });
+        });
+        let footer = horizontal();
+        footer.set_halign(gtk::Align::End);
+        footer.set_margin_top(4);
+        footer.append(&restore_all);
+        body.append(&footer);
     }
 }
