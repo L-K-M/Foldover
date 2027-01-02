@@ -46,6 +46,43 @@ fn click(parent: &impl IsA<gtk::Widget>, name: &str) {
     button.emit_clicked();
 }
 
+// Every label of a visible button, in the order a window's widget tree
+// lists them.
+fn button_labels(widget: &gtk::Widget) -> Vec<String> {
+    fn visit(widget: &gtk::Widget, labels: &mut Vec<String>) {
+        if !widget.is_visible() {
+            return;
+        }
+        if let Ok(button) = widget.clone().downcast::<gtk::Button>()
+            && let Some(label) = button.label()
+        {
+            labels.push(label.to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            visit(&widget, labels);
+            child = widget.next_sibling();
+        }
+    }
+    let mut labels = Vec::new();
+    visit(widget, &mut labels);
+    labels
+}
+
+// Whether a button lies inside its parent from left to right and shows
+// its whole label, so nothing is cut off by the window.
+fn fits(button: &gtk::Button) -> bool {
+    let own = button.allocation();
+    let label = button
+        .child()
+        .and_then(|child| child.downcast::<gtk::Label>().ok());
+    own.x() >= 0
+        && button
+            .parent()
+            .is_none_or(|parent| own.x() + own.width() <= parent.allocation().width())
+        && label.is_none_or(|label| !label.layout().is_ellipsized())
+}
+
 #[test]
 #[ignore = "run linux/smoke.sh with an isolated agent and display"]
 fn review_and_sync() {
@@ -145,16 +182,83 @@ fn review_and_sync() {
     wait(|| ui.selected.get());
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
     click(&ui.detail, "Preview");
+    // Copies and archives the plan lists.
     let ready = || {
         ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
-            SyncStatus::Previewed { preview } => Some(preview.counts.copies),
+            SyncStatus::Previewed { preview } => {
+                Some((preview.counts.copies, preview.counts.archives))
+            }
             _ => None,
         })
     };
-    assert_eq!(wait(ready), 102);
+    assert_eq!(wait(ready), (102, 0));
     wait(|| {
         find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
             r.title() == "Notes <draft>.txt"
+        })
+    });
+    // The options for a change are offered in a dialog of their own.
+    let options = |name: &str| {
+        let tip = format!("Options for {name}");
+        wait(|| {
+            find(ui.detail.as_ref(), &|b: &gtk::Button| {
+                b.tooltip_text().as_deref() == Some(tip.as_str()) && b.is_mapped()
+            })
+        })
+        .emit_clicked();
+        wait(|| ui.win.visible_dialog())
+    };
+    let responses_fit = |dialog: &adw::Dialog, names: &[&str]| {
+        assert_eq!(button_labels(dialog.upcast_ref()), names);
+        for name in names {
+            wait(|| {
+                find(dialog.upcast_ref(), &|b: &gtk::Button| {
+                    b.label().as_deref() == Some(*name) && b.is_mapped() && fits(b)
+                })
+            });
+        }
+    };
+    let narrow = |width: i32| {
+        ui.win.set_default_size(width, 580);
+        wait(|| ((ui.win.width() - width).abs() <= 40).then_some(()));
+    };
+    // A choice is saved without changing the plan on screen, so preview
+    // again and wait for a plan other than the one shown now.
+    let shown = || {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => Some(preview.review_token.clone()),
+            _ => None,
+        })
+    };
+    let preview_again = || {
+        let before = shown();
+        click(&ui.detail, "Preview");
+        wait(|| (shown().as_ref() != before.as_ref()).then_some(()));
+    };
+    let dialog = options("Notes <draft>.txt");
+    responses_fit(&dialog, &["Cancel", "Archive in A", "Skip once"]);
+    wait(|| {
+        find(dialog.upcast_ref(), &|l: &gtk::Label| {
+            l.text()
+                .ends_with("The one in folder A goes to its archive.")
+        })
+    });
+    click(&dialog, "Cancel");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    assert_eq!(ready(), Some((102, 0)));
+    // Choosing it for a new file archives that file in A, as the dialog
+    // says. The responses fit the narrowest window.
+    narrow(380);
+    let dialog = options("file-101");
+    responses_fit(&dialog, &["Cancel", "Archive in A", "Skip once"]);
+    click(&dialog, "Archive in A");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    narrow(1000);
+    preview_again();
+    assert_eq!(wait(ready), (101, 1));
+    wait(|| {
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "file-101" && r.subtitle().as_deref() == Some("Archive in A")
         })
     });
     click(&ui.detail, "Next");
@@ -163,19 +267,89 @@ fn review_and_sync() {
     let approval = wait(|| ui.win.visible_dialog());
     click(&approval, "Cancel");
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
-    assert_eq!(ready(), Some(102));
+    assert_eq!(ready(), Some((101, 1)));
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    let archive = wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!(
+                    (result.copied, result.archived, result.failure_count),
+                    (101, 1, 0)
+                );
+                Some(result.archive.clone())
+            }
+            _ => None,
+        })
+    });
+    assert!(!std::path::Path::new(&format!("{dir}/A/file-101")).exists());
+    assert!(
+        std::path::Path::new(&format!("{dir}/A/.foldover/archive/{archive}/file-101")).exists(),
+        "the archived file is kept in A"
+    );
+    // A file deleted in A but still in B would be archived in B. Keeping
+    // B's copy puts it back in A instead.
+    std::fs::remove_file(format!("{dir}/A/file-100")).unwrap();
+    click(&ui.detail, "Preview");
+    let dialog = options("file-100");
+    responses_fit(&dialog, &["Cancel", "Restore to A", "Skip once"]);
+    click(&dialog, "Restore to A");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    preview_again();
+    assert_eq!(wait(ready), (1, 0));
     click(&ui.detail, "Sync now");
     let approval = wait(|| ui.win.visible_dialog());
     click(&approval, "Sync now");
     wait(|| {
         ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
             SyncStatus::Finished { result } => {
-                assert_eq!((result.copied, result.failure_count), (102, 0));
+                assert_eq!((result.copied, result.archived), (1, 0));
                 Some(())
             }
             _ => None,
         })
     });
+    assert!(std::path::Path::new(&format!("{dir}/A/file-100")).exists());
+    // A conflict names both versions, and every response fits the narrowest
+    // window.
+    std::fs::write(format!("{dir}/A/file-99"), "edited in A").unwrap();
+    std::fs::write(format!("{dir}/B/file-99"), "edited in B").unwrap();
+    narrow(380);
+    click(&ui.detail, "Preview");
+    assert_eq!(wait(ready), (0, 0));
+    let dialog = options("file-99");
+    responses_fit(
+        &dialog,
+        &[
+            "Cancel",
+            "Keep A’s version",
+            "Keep B’s version",
+            "Keep both",
+            "Skip once",
+        ],
+    );
+    click(&dialog, "Keep A’s version");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    narrow(1000);
+    preview_again();
+    assert_eq!(wait(ready), (1, 0));
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => {
+                assert_eq!((result.copied, result.failure_count), (1, 0));
+                Some(())
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(
+        std::fs::read_to_string(format!("{dir}/B/file-99")).unwrap(),
+        "edited in A"
+    );
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -199,7 +373,7 @@ fn review_and_sync() {
     wait(|| (ui.title.title() == "Second").then_some(()));
     assert!(row.is_focus(), "arrow keys should keep navigating pairs");
     click(&ui.detail, "Preview");
-    assert_eq!(wait(ready), 0);
+    assert_eq!(wait(ready), (0, 0));
     // A completed first sync records the folder identities. Even a pair
     // of empty folders needs that step before it can run unattended.
     assert!(
