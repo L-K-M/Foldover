@@ -22,6 +22,10 @@ pub struct HistoryRow {
     pub failures: i64,
     pub archive: Option<String>,
     pub message: Option<String>,
+    /// Entries left in each folder's archive; NULL for a run an older
+    /// agent recorded, and NULL together.
+    pub archived_left: Option<i64>,
+    pub archived_right: Option<i64>,
 }
 
 impl Database {
@@ -43,8 +47,8 @@ impl Database {
             return Err(Error::PairNotFound);
         }
         transaction.execute(
-            "INSERT OR REPLACE INTO run_history (pair_id,started_ms,finished_ms,trigger,outcome,copied,updated,archived,recovered,conflicts,failures,archive,message,moved)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            "INSERT OR REPLACE INTO run_history (pair_id,started_ms,finished_ms,trigger,outcome,copied,updated,archived,recovered,conflicts,failures,archive,message,moved,archived_left,archived_right)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 pair,
                 row.started_ms,
@@ -59,7 +63,9 @@ impl Database {
                 row.failures,
                 row.archive,
                 row.message,
-                row.moved
+                row.moved,
+                row.archived_left,
+                row.archived_right
             ],
         )?;
         transaction.execute(
@@ -75,7 +81,7 @@ impl Database {
     pub fn history(&self, pair: &[u8], limit: usize) -> Result<Vec<HistoryRow>, Error> {
         let limit = i64::try_from(limit).map_err(|_| Error::InvalidState("history limit"))?;
         let mut statement = self.connection.prepare(
-            "SELECT started_ms,finished_ms,trigger,outcome,copied,updated,archived,recovered,conflicts,failures,archive,message,moved
+            "SELECT started_ms,finished_ms,trigger,outcome,copied,updated,archived,recovered,conflicts,failures,archive,message,moved,archived_left,archived_right
              FROM run_history WHERE pair_id=?1 AND pair_id NOT IN (SELECT pair_id FROM pair_removal)
              ORDER BY started_ms DESC LIMIT ?2",
         )?;
@@ -94,6 +100,8 @@ impl Database {
                 archive: row.get(10)?,
                 message: row.get(11)?,
                 moved: row.get(12)?,
+                archived_left: row.get(13)?,
+                archived_right: row.get(14)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -120,6 +128,8 @@ mod tests {
             failures: 0,
             archive: None,
             message: None,
+            archived_left: None,
+            archived_right: None,
         }
     }
 
@@ -139,10 +149,33 @@ mod tests {
             .collect();
         assert_eq!(kept, [30, 20]);
         assert_eq!(database.history(&pair.id, 1).unwrap().len(), 1);
+        // A run an older agent recorded has no archive counts.
+        let stored = database.history(&pair.id, 10).unwrap();
+        assert_eq!(
+            (stored[0].archived_left, stored[0].archived_right),
+            (None, None)
+        );
 
-        let mut invalid = row(40);
+        let mut counted = row(40);
+        counted.archived_left = Some(0);
+        counted.archived_right = Some(4);
+        database.record_history(&pair.id, &counted, 2).unwrap();
+        let stored = database.history(&pair.id, 10).unwrap();
+        assert_eq!(
+            (
+                stored[0].started_ms,
+                stored[0].archived_left,
+                stored[0].archived_right
+            ),
+            (40, Some(0), Some(4))
+        );
+
+        let mut invalid = row(50);
         invalid.outcome = "maybe".into();
         assert!(database.record_history(&pair.id, &invalid, 2).is_err());
+        let mut negative = row(60);
+        negative.archived_right = Some(-1);
+        assert!(database.record_history(&pair.id, &negative, 2).is_err());
         assert!(matches!(
             database.record_history(b"missing", &row(50), 2),
             Err(Error::PairNotFound)

@@ -29,11 +29,28 @@ mounted shares and inotify that no earlier pass covered, and what running and
 rendering the real window showed. Its twelve open PRs are listed there as
 implementation evidence, not merged delivery; the entries they advance say so.
 
-Session 10 (r270102-10) added the final section below. Its eight PRs (336, 357,
+Session 10 (r270102-10) added its section below. Its eight PRs (336, 357,
 358 and 360–364) were open and unmerged at consolidation. Every final revision
 had aggregate CI success and zero actionable findings on its latest automated
 review. These are implementation alternatives, not merged delivery; several
 overlap earlier PRs, so the reconciliation notes are part of the backlog.
+
+Session 04 (r270102-04) reviewed Linux distribution, packaging and updates
+and added the last section below. Its four PRs (396, 397, 398 and 400) were
+open and unmerged at consolidation. #397 and #398 have no automated review,
+because the reviewer failed; read them as unreviewed. They are
+implementation evidence, not merged delivery.
+
+Session 01 (r270102-01) reviewed Linux history, archives, restore and undo
+and added a section at the end. Its five PRs (343, 399, 402, 403 and 404)
+were open and unmerged at consolidation, with green CI and no unaddressed
+review finding. They are implementation evidence, not merged delivery.
+
+Session 07 (r270102-07) reviewed the Linux agent's start, schedules, pausing
+and background outcomes and added the last section below. Its four PRs (344,
+394, 395 and 401) were open and unmerged at consolidation, every one with
+green CI on its final revision. Like sessions 01 and 09, it rendered the
+window in a container; its recipe is in its section.
 
 
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
@@ -267,6 +284,11 @@ can be distinguished by keyboard.
 Session 11: open PR 349 leaves zero counts out of history and names the counts
 of an undo correctly. Archive run names and counts are still open.
 
+Session 01: open PRs 404 (`e62df670`) and 403 (`d1cc0b93`) say when each run
+started and how long it took, title the dialog with its pair, and link a run
+that archived or recovered files to those files. Archive counts per run
+still need LIN-01-01, and the fixed dialog height is LIN-01-03.
+
 ### LIN-08-11: Pair destructive choices with accessible outcome labels
 
 usability and accessibility — nice-to-have
@@ -289,6 +311,13 @@ context is selectable inside a bounded scrolling details area. Aggregate CI
 passed and the latest review had zero actionable findings. Accessible row names
 and maximum-length/non-UTF-8 layout at 200% text remain unverified. Reconcile
 with PRs 346 and 347 and with LIN-09-15's conditional archive wording.
+
+Session 01: open PR 399 (`5a82d5d2`) replaces Keep A and Keep B with Archive
+in A, Restore to A, Update metadata in A, Keep A’s version and Keep B’s
+version, and says what the next sync does in the other folder. Its smoke
+checks that every response is whole at 380 px. A screen reader, the dark
+style and 200 % text remain unverified; LIN-01-04 records the label limits
+it met.
 
 ### LIN-08-12: Qualify Linux accessibility and native appearance
 
@@ -413,6 +442,10 @@ path; reduced motion removes animation without losing content; no decorative
 telemetry or second success surface competes with the result.
 
 Session 11: open PR 349 adds the result row that this affordance would join.
+
+Session 01: open PR 403 adds **View archived files** to the result bar only
+when the run archived or recovered files, or an undo moved created files to
+its archive. Runs that only replaced files get nothing until LIN-01-01.
 
 ### LIN-08-18: Name-clash conflict rows give no actionable guidance
 
@@ -825,6 +858,10 @@ completed-byte guards and formatter tests. Aggregate CI passed and the latest
 review had zero actionable findings. It leaves whole-view rebuilds and in-flight
 per-file bytes unchanged. Reconcile with PRs 334, 359, 373 and 348.
 
+Session 07: none of those five adds a percentage caption or an explicit
+accessible value to the bar. Add both to whichever lands, and leave a scan
+without an invented percentage, as PR 334 does.
+
 ### SOL-06: Profile cached preview rendering at scale
 
 performance problems, stuttering, and jank — important
@@ -956,6 +993,10 @@ Acceptance: A mixed restore names each returned failure, retains
 the total when truncated, and never labels a partial result successful.
 
 Merged SOL26-14: Current source: `apple/Foldover/Stores/ArchiveStore.swift:39-43,75-77`. The store keeps only the failure count while the agent returns bounded paths/messages. Effort: half a day.
+
+Session 01: open PR 343 lists the first failures of a whole-run restore with
+their paths and reasons in the GTK client and keeps the total when
+truncated. The Mac store is unchanged.
 
 ### SOL-11: Qualify real storage and UI performance before broad trust
 
@@ -1296,6 +1337,18 @@ that installation leaves automatic startup optional. Choose Start agent,
 verify `systemctl --user status foldoverd` and `foldover status` agree
 over the default socket, then test login with the service enabled and
 disabled.
+
+Session 04: open PR 400 makes both Linux CI jobs install an older package,
+upgrade to the current one, remove it and install it again, checking that the
+package's files leave and a file in the person's data directory stays. The
+service lifecycle above, with an enabled unit and a running agent, is still
+untested.
+
+Session 07: open PR 344 makes **Start agent** reload the user's systemd units
+before starting `foldoverd.service`, so a unit installed while the user
+manager was already running is found on the first try. It was reasoned from
+the code and covered by unit tests, not tried on a fresh desktop session;
+the check above still has to be run.
 
 ### Linux recovery and interaction checks
 
@@ -1761,6 +1814,13 @@ the direction and accessible-label work. Session 10's open PR 358 (`71c157e`)
 implements the folder/item context part with aggregate CI success; the remaining
 accessible and long-path acceptance stays in LIN-08-11.
 
+Session 01: open PRs 399 and 402 (`da4fb65d`) continue on Linux. Responses
+name the folder they change, the Undo confirmation says which files come back
+and that automatic syncs then wait, and removing a pair says its archives
+stay in the hidden `.foldover` folder. Checked with a private agent: after a
+removal, `pairs`, `history` and `archive` know the pair no more, while
+`.foldover/id` and `.foldover/archive/<run>/a.txt` remain in the folders.
+
 ### SOL2-34: A remote-folder error can follow selection to another Mac
 
 usability — nice-to-have
@@ -1982,6 +2042,12 @@ novel, delightful, or quirky ideas worth trying — nice-to-have
 Recent history currently uses absolute dates; "2 min ago" with an absolute tooltip was proposed for quicker reading.
 
 Suggested fix: update relative text at a bounded cadence and preserve exact timestamps for diagnostics.
+
+Linux evidence 2027-01-02: open PR 404 shows Today, Yesterday or the weekday
+for the last week, then the date, with the time of day and how long the run
+took. It does not refresh on a cadence (a dialog reopened after midnight
+shows the new words) and no longer shows exact timestamps: `foldover history
+ID` still prints epoch milliseconds. A 12-hour locale is unchecked.
 
 ### STEP-completion: Settle the menu-bar icon once on completion
 
@@ -2435,6 +2501,10 @@ spam; manual runs stay quiet.
 
 Session 11: see SOL-09 for why the agent has to send these.
 
+Session 07: a notification sent by the GTK window would reach a person only
+while that window is open, and the window reads the status of the selected
+pair only. Session 11's note stands; the agent has to send them.
+
 ### LIN-02-06: Sidebar lacks status, search and pair actions
 
 missing features — low
@@ -2491,6 +2561,12 @@ Acceptance: restoring a selected subset leaves other items untouched; a
 partial failure reports each failed item and keeps the dialog open; progress
 and cancel remain keyboard reachable.
 
+Session 01: open PR 343 (`d6f02685`) keeps the archived-files dialog open
+after one restore and adds whole-run restore with a confirmation that names
+the folder and a result report. It is a second implementation of PR 384's
+restore-all. Multi-select, progress and cancellation remain open
+(SOL26-11).
+
 ### LIN-02-09: Editor lacks inline checks, try-path and SFTP browsing
 
 missing features — low
@@ -2512,6 +2588,13 @@ address and its parent. Keep the SFTP trust notice visible, show connecting and
 failed states, and explain the next step for an unknown host key and for a
 refused login. Closing the browser during a slow connection must leave the form
 unchanged.
+
+Session 07: open PR 401 implements the folder browser over
+`foldover_client::browse_server`: the trust notice stays visible, connecting
+and failed states are shown, and closing during a slow connection leaves the
+form unchanged. It shows the agent's reason for an unknown host key or a
+refused login without the next step, which stays open here and in LIN-09-05.
+The inline folder checks and the try-path control remain open.
 
 ### LIN-02-10: Flatpak permits paths the sandbox cannot read
 
@@ -2568,6 +2651,10 @@ from the banner by keyboard; Remove pair is separated and still confirmed.
 
 Session 11: open PR 350 adds the status icons and open PR 353 makes Remove pair
 readable. Resume in the banner and menu separators are still open.
+
+Session 07: open PR 395 turns the sidebar's pause button into a menu of three
+lengths, and the banner says when a timed pause ends. Resume in the banner
+stays open.
 
 ### LIN-02-13: Editor errors and metadata warnings lack assistive context
 
@@ -3104,6 +3191,10 @@ cancellation for very large runs, and an inline list of partial failures
 Session 11: the bulk confirmation should name the folder and the number of items,
 and each failed item should be listed with its reason.
 
+Session 01: open PR 343 is that second implementation. The confirmation
+names the folder and says nothing is replaced, and the report lists the
+first failures with their reasons.
+
 ### LIN-05-12: No in-app keyboard shortcuts overview
 
 keyboard discoverability — medium — delivered in open PR 387; advances LIN-08-06 and LIN-02-07
@@ -3629,9 +3720,13 @@ usability and performance — low
   handshakes (`crates/foldover-client/src/lib.rs:733-760`), so one resting
   poll is 4 connections and 8 round trips, although the server accepts
   batches. Both are small next to LIN-08-21, which asks for a slower
-  cadence.
+  cadence. Session 07: using the server's batches needs a session or batch
+  API in `foldover-client`. That API is also what would make a status read
+  for every pair (PR 350) affordable, since today each read is a
+  connection, an authentication and a handshake.
 - `foldover_os::computer_name()` falls back to "Mac" on Linux
-  (`crates/foldover-os/src/lib.rs:81`).
+  (`crates/foldover-os/src/lib.rs:81`). Delivered in open PR 394, which also
+  names an unnamed computer "Computer" in discovery and pairing.
 - No way to open a pair's folder, or a changed file's location, in the file
   manager; the Mac has "Show in Finder". A `GtkFileLauncher` on the folder
   rows is enough for local roots.
@@ -3639,6 +3734,8 @@ usability and performance — low
   the Mac also narrows by a search over the listed rows and by kind.
 - The pair page says when a pair syncs (PR 392) but not when it last did,
   nor how long the last run took. The newest history record has both.
+  Session 01: PR 404 shows both in the history dialog; the pair page still
+  does not.
 - Endpoint health: the page does not say what kind of folder each side is
   (disk, mounted share, SFTP, paired computer), and the waiting state names
   the folder only as A or B (`linux/src/preview.rs:296-299`), without its path or a
@@ -3743,3 +3840,941 @@ Linux-only wish-list items:
 | L10-22 rehearsal and receipts | SOL-17, SOL26-21 and LIN-08-17. Use disposable folders, never real roots; receipts come from agent facts, omit paths by default with explicit inclusion, and offer Undo only with authoritative availability. |
 | Shared performance, recovery and notifications | SOL-05, SOL-09, SOL-11, MIMO-08, MIMO-11 and SOL26-11 retain in-flight bytes, hardware measurement, durability measurement, events, native alerts and cancellable whole-run restore. |
 | Linux service and packaging qualification | F-06, LIN-08-13 and LIN-09-12 retain clean-install lifecycle, update/removal and restart checks. Packaging existence is not clean-host evidence, so F-06 was not removed. |
+
+## Linux distribution, packaging and updates, 2027-01-02 (r270102-04)
+
+Baseline: reviewed at `eba03750`; implementation branches were cut from
+`origin/main` at `b5e71d77`, so line numbers in the new entries below refer to
+that commit. Scope: how Foldover reaches a Linux computer and stays current —
+the release workflow, the Debian, Fedora and Flatpak packaging, the
+distributor runbook and its repository script, Linux CI, the release notes and
+the Linux guides. The GTK client was not re-reviewed; the earlier Linux
+sections own those findings, and the two observations of this pass that none
+of them names are kept at the end.
+
+Method: public source, synthetic packages and stand-in payloads only. apt,
+dpkg, dnf and rpm behavior was reproduced in disposable Debian 13 and Fedora
+45 containers with the repository's own packaging scripts, and apt's inclusion
+rule was read from its source (`ftparchive/writer.cc`, apt 3.0.4). No release
+was published, no tag pushed, no package installed outside a container. This
+host is macOS with no Flatpak, so nothing here rendered a window or built a
+Flatpak; the PRs' own CI runs did.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 396 | `linux/r270102-04-release-downloads` | `release.yml` attaches the Debian package, the Fedora RPM and the Flatpak its qualification run already built. `scripts/release-assets.py` lists the downloads of a version by exact name and refuses anything else before the Mac build. The release notes name the files that are attached. The Flatpak bundle's file name carries the version. The guides say the downloads are x86-64 | none; no Linux download was published before |
+| 397 | `linux/r270102-04-apt-release-metadata` | `linux/package-repo.sh` writes an APT `Release` that lists only `Packages` and `Packages.gz`, outside the indexed tree, and installs it with its signature. `scripts/test-package-repo.py` stages a repository twice and checks it through a disposable apt client | none; the defect was not recorded |
+| 398 | `linux/r270102-04-flatpak-edition` | The Flatpak's build-time edits of the desktop file and metainfo move to `linux/flatpak-edition.sh`. Each must find its text once or the build stops and the staged file stays as it was | none; the defect was not recorded |
+| 400 | `linux/r270102-04-package-lifecycle` | Both Linux CI jobs build an older package and require the current one to be newer (`dpkg --compare-versions`; rpm's own `rpm.vercmp`, because `dnf install` of a file also downgrades to it). They install the older one and the current one over it, require the installed version to be the current one, remove the package, check that its files are gone and a file with content in the person's data directory stays, and install it again | F-06 (package lifecycle in CI; the service lifecycle stays open) |
+
+CI on the latest commit of every PR was green at consolidation: `rust`,
+`linux-desktop`, `linux-fedora`, `deny`, `shellcheck`, documentation and the
+aggregate `ci` (`macos` is skipped on PRs by design). Automated review:
+
+- **#396** completed two rounds. Round one listed two comments labelled major.
+  One was confirmed and fixed in `67751013`: the wildcard after the version
+  accepted a pre-release-named Flatpak or RPM for a stable release. The other
+  showed that a test fixture named an RPM no script can build; the fixture
+  was removed. Round two had zero actionable findings and one minor
+  suggestion, declined with reasons on the PR.
+- **#397 and #398 have no automated review.** The reviewer failed with HTTP
+  429 from the review API on every attempt and was not retried. Read both
+  diffs as unreviewed.
+- **#400** completed three rounds. The first listed two comments and the
+  second one; all three were confirmed and fixed. The steps had not asserted
+  that an upgrade happened or that the installed version followed, the
+  person's file was empty and checked once, and the Fedora step relied on dnf
+  refusing a downgrade, which `dnf install` of a file does not do on Fedora
+  45 (reproduced). The third round had no findings.
+
+Read all of this again from the PRs before release.
+
+Overlap warning: all four PRs add to `.github/workflows/ci.yml`, in different
+places (the `shellcheck` job after "Release notes regressions", after "Signed
+agent launch labels" and at the end of that job; the two Linux jobs' install
+blocks). #396 also edits `README.md`, `AGENTS.md`, `linux/README.md` and
+`linux/distribution.md`, which open PRs 364 and 374 also touch, and
+`scripts/release-notes.py`, beside PR 376's release tooling. Its doc hunks are
+limited to the download sentences. Among the four themselves, no pair
+conflicts and all four merge cleanly together (`git merge-tree` on their
+heads); on the combined tree actionlint reports the same three findings as
+`main`, shellcheck passes and the hermetic release and Flatpak tests pass
+(14, 7 and 4 tests). Whether they merge cleanly after PRs 364, 374 and 376
+land was not tried.
+
+Findings of this pass's review that earlier entries already own are not
+repeated: recovery from an agent of another version and the restart after an
+update (LIN-08-13; PRs 370 and 351), Debian removal leaving the agent running
+(LIN-09-12), the Flatpak without network or background operation (LIN-09-13),
+clean-install service qualification (F-06), metainfo releases and identity
+(LIN-02-14; PR 376) and the Linux documentation (PRs 364 and 374).
+
+### LIN-04-01: A pre-release tag cannot be released
+
+release correctness — important — needs an owner decision
+
+Evidence: `release.yml` publishes a `vX.Y.Z-suffix` tag as a pre-release and
+`scripts/release.sh` accepts one. A release first runs `ci.yml`, whose Linux
+jobs hand the Cargo version to the packaging scripts:
+`bash linux/package.sh "$version"` (`.github/workflows/ci.yml:80-81`) and
+`package-rpm.sh` (`ci.yml:120`). Both accept only
+`^[0-9]+\.[0-9]+\.[0-9]+$` and exit 2: `bash linux/package.sh 1.0.0-beta.1`
+prints `usage: bash linux/package.sh X.Y.Z`. Since the Linux jobs were added
+in PR 331, a pre-release tag fails qualification and nothing is published, the
+Mac zip included. No pre-release has been cut (the tags are v0.2.0, v0.3.0 and
+v0.3.1), so this has not been met yet.
+
+Fix: decide how each package manager encodes a pre-release, then let both
+scripts accept the shape `scripts/version-shape.sh` defines. Debian and RPM
+both order `1.0.0~beta.1` before `1.0.0`, and both sort the raw
+`1.0.0-beta.1` *after* `1.0.0`, where the hyphen starts the revision
+(`dpkg --compare-versions` and `rpmdev-vercmp` on Debian 13 and Fedora 45).
+Update every place that derives a package name from the version:
+`scripts/build.sh`
+(`--install` on Linux), `scripts/release-assets.py` (after #396) and the
+guides.
+
+Acceptance: a `vX.Y.Z-beta.1` tag passes qualification and publishes the Mac
+zip and three Linux downloads. `apt list --upgradable` and `dnf check-update`
+offer `X.Y.Z` to a machine that has the beta and never the reverse. The Mac
+update check still keeps stable installs on stable releases (ADR 0045).
+
+### LIN-04-02: A retried repository staging fails without a word
+
+usability and diagnosability — low
+
+Evidence: `linux/package-repo.sh` copies the package into `packages/` before
+it writes the indices and signs. If a later step fails, for example because
+the signing key needs a passphrase, the package is already staged. The next
+run stops at `test ! -e "$deb"`, which prints nothing: a second run with the
+same package exits 1 with empty output (reproduced on Debian 13). The RPM
+branch has the same shape (`test ! -e "$rpm"`). Nothing in
+`linux/distribution.md` explains it.
+
+Fix: say which package is already staged and what to do, or copy the package
+last so that a failed run leaves `packages/` as it was.
+
+Acceptance: a run that fails after copying and is repeated either succeeds or
+names the staged file and the reason; a run with the next version needs no
+manual cleanup.
+
+### LIN-04-03: The RPM channel of the repository script has no test
+
+test gap — low
+
+Evidence: #397 adds `scripts/test-package-repo.py` for the Debian branch of
+`linux/package-repo.sh`. The Fedora branch (`rpmsign --addsign`,
+`createrepo_c --update --retain-old-md 2`, a detached signature over
+`repomd.xml`, `foldover.repo` with both checks enabled) never runs in CI, and
+this pass did not run it either: those commands were read, not exercised. The
+RPM *package* and its install lifecycle were exercised (PR 400), which is a
+different path.
+
+Fix: give the test a Fedora path that stages two RPMs with a throwaway key
+and checks them through `dnf` with a private installroot.
+
+Acceptance: CI runs it in the `linux-fedora` job; `repo_gpgcheck` passes for
+the staged repository; a modified `repomd.xml` or RPM is refused; both versions
+are offered.
+
+### LIN-04-04: No aarch64 Linux packages
+
+distribution — medium
+
+Evidence: both Linux jobs build on x86-64 hosts and name their artifacts
+`Foldover-Linux-amd64` and `Foldover-Fedora-x86_64` (`.github/workflows/ci.yml`).
+#396 makes the guides say x86-64 where they said "for your architecture".
+GitHub offers `ubuntu-24.04-arm` runners, the Fedora build runs in a container
+on any host, and the packaging scripts assume nothing about x86-64: this
+pass's container runs were arm64.
+
+Fix: build and qualify an arm64 Debian package and RPM in CI and publish them
+with each release. #396's exact-name check (`scripts/release-assets.py`) then
+needs a set of accepted names per format instead of one, and the release notes
+must say which file is for which architecture.
+
+Acceptance: a release carries amd64 and arm64 files for each native package;
+an x86-64 computer is never offered the arm64 file by the notes or by `apt`
+and `dnf`; `scripts/build.sh app --install` works on an arm64 Linux computer.
+
+### LIN-04-05: The Linux app does not say when a newer release exists
+
+missing feature — medium — needs an owner decision
+
+Evidence: the Mac app checks `github.com/L-K-M/Foldover/releases/latest` when
+it opens and from its menu, and links to the release page (ADR 0045). The GTK
+app and the CLI have no such check, and `linux/README.md` says standalone
+packages never learn about updates: "This project does not yet host a Linux
+update repository". After #396 each release carries Linux downloads, so
+there is something to point to.
+
+Fix: the same check for Linux, done by the agent through `foldover-net` so
+that neither the GTK client nor the CLI makes a network connection, reading
+the redirect and, for a pre-release install, `releases.atom` exactly as
+`UpdateChecker` does. A quiet line in the main menu or About dialog names the
+newer version, opens the release page and says which channel owns updates for
+this install: a distributor's repository, a standalone package or a Flatpak.
+It never offers to replace the executable (PLAN.md: Foldover never updates
+itself).
+
+Acceptance: offline is silent; a stable install is not told about a
+pre-release and a pre-release install is; a recorded feed answers each case in
+a test; no network code is added to `foldover-gtk`.
+
+### LIN-04-06: The CLI ships without shell completions or a man page
+
+packaging and discoverability — low
+
+Evidence: `foldover --help` is the only documentation of the command line on
+an installed system. `linux/stage.sh` installs the binaries, notices, desktop
+file, icon and metainfo; neither package nor the Flatpak carries completions
+or a manual page, and `linux/README.md` refers readers to `foldover --help`
+for pairing by address.
+
+Fix: generate completions for bash, zsh and fish and a man page at build time,
+install them under `/usr/share` in `linux/stage.sh` so that all three editions
+get them, and list them in the RPM's `%files`.
+
+Acceptance: after `apt install foldover`, `foldover` completes its
+subcommands in bash and zsh and `man foldover` prints the page;
+`rpm -V foldover` is clean; the page and the help text come from one source.
+
+### LIN-04-07: Release downloads have no checksums
+
+distribution — nice-to-have
+
+Evidence: #396 attaches three more files to each release. Nothing beside the
+HTTPS page lets a person check that a download is complete and unaltered, and
+the project does not sign the Linux packages (a distributor signs copies for a
+repository, `linux/distribution.md`).
+
+Fix: have `scripts/release-assets.py` write a `SHA256SUMS` file for the Mac
+zip and the Linux downloads, attach it, and name `shasum -a 256 -c` in the
+release notes.
+
+Acceptance: the file lists every attached asset; the notes test checks that
+the notes name it; a changed byte in a download is detected by the documented
+command.
+
+### LIN-04-08: The Flatpak listing's edits cannot see new wording
+
+follow-up to #398 — low
+
+Evidence: #398 makes each existing edit fail when its text is missing. It is
+exact by design: a claim added in *new* words while the old phrases stay (a
+list item "Sync with SFTP servers") would still ship in the sandboxed listing.
+No such claim exists today.
+
+Fix: give the sandboxed edition its own `<description>` in the repository
+instead of deriving it, with a test that the two agree on everything except
+the network and background claims; or check the edited listing against a short
+list of capabilities the sandbox lacks.
+
+Acceptance: adding a network or unattended-sync claim to
+`linux/ch.lkmc.foldover.metainfo.xml` fails the Flatpak build.
+
+### LIN-04-09: Nothing restarts the agent after a package update
+
+owner decision — medium
+
+Evidence: neither package restarts `foldoverd.service` when it is upgraded.
+`linux/package-rpm.sh:53-56` says why: "Do not restart an ongoing sync or
+apply a preset that enables the agent on installation". The Debian package has
+no maintainer scripts at all (`linux/package.sh`). The guides make the person
+run `systemctl --user daemon-reload` and `try-restart` by hand
+(`linux/README.md`, "Start the native app"). Until then an upgraded package
+has a new CLI and window talking to the old agent, which the app reports as a
+version mismatch (LIN-08-13; PRs 370 and 351 add the restart in the app).
+
+Fix: decide whether a package update may restart the user agent when it is
+idle. If it may, qualify the user-unit restart helpers of `systemd-rpm-macros`
+on the supported Fedora and an equivalent trigger for the Debian package on a
+real desktop session. A root scriptlet has no supported way to ask the user's
+agent whether it is idle, so the app's idle state must decide, not the
+scriptlet.
+
+Acceptance: on Debian 13, Ubuntu 24.04 and Fedora 45 with the agent enabled
+and idle, an upgrade leaves a running agent of the new version without a new
+login. With a sync running, the job finishes or resumes and nothing is lost.
+An upgrade while logged out still starts the new agent at the next login.
+
+### Acceptance still needed after the open implementations
+
+- **#396:** the `publish` job on a real tag is the only unexercised path. The
+  next release page must list `Foldover-X.Y.Z.zip`,
+  `foldover_X.Y.Z_amd64.deb`, `foldover-X.Y.Z-1.fc45.x86_64.rpm` and
+  `Foldover-X.Y.Z-x86_64.flatpak`, its notes must name each, and
+  `releases/latest` must still resolve for the Mac check.
+- **#397 and #398:** no automated review. A person reads both diffs.
+- **#400:** the older package is a fixture built from the same binaries. An
+  upgrade between two real releases, with a changed unit file, dependencies or
+  conffiles, is still a manual check on disposable Debian 13, Ubuntu 24.04 and
+  Fedora 45 machines, together with an enabled user service and a running
+  sync: F-06 and LIN-09-12.
+- **Flatpak edition:** install the bundle #396 publishes on a GNOME computer,
+  grant two folders through the portal, and confirm that GNOME Software shows
+  no SFTP or scheduled-sync claim and that the agent exits with the window.
+
+### Acceptance matrix for the packaging work
+
+1. Disposable Debian 13, Ubuntu 24.04 and Fedora 45 machines: install, first
+   run, enable the service, upgrade while idle, upgrade during a resumable
+   sync, remove, install again, with pairs and archives surviving each step.
+   PR 400 automates the package-manager part in CI; the service and sync
+   parts are manual (F-06, LIN-04-09, LIN-09-12).
+2. Flatpak: install the published bundle, grant folders through the portal,
+   restart and confirm that the grants and the catalog persist, close the
+   window and prove that the agent exits, update through a repository, remove
+   and confirm that host files remain.
+3. Repository channels: signed APT, DNF and Flatpak repositories over HTTPS,
+   checked as a signed-out client; a tampered payload and stale metadata must
+   fail; rollback works while old objects remain. #397 covers the APT
+   metadata in CI; the rest is manual or LIN-04-03.
+4. The release itself: the next tag's page and notes (see #396 above), on a
+   stable tag and then on a pre-release tag (LIN-04-01).
+
+### Observations no earlier Linux entry names
+
+Kept from this pass's review. Source evidence at `bee4a7fe`; `linux/src` is
+unchanged on `main`.
+
+- **A suspended agent is quieter than a paused schedule.**
+  `linux/src/preview.rs:105-112` shows a crash-loop suspension ("The agent
+  stopped unexpectedly N times. Syncing is suspended.") as a plain label with a
+  plain **Leave safe mode** button, while an ordinary pause right below it uses
+  an `adw::Banner`. Fix: give the suspension the banner, or a status page in
+  the error style; say what is suspended and what continues; keep one action.
+  Acceptance: the state is recognisable at a glance in both widths and without
+  color, the action is reachable by keyboard, and LIN-08-13's agent status
+  section names the same state the same way.
+- **Restoring one archived file closes the list.**
+  `linux/src/history.rs:202-224`: after a successful `put_back` the
+  archived-files dialog closes and an "Item restored" alert appears, so
+  restoring several files means reopening the dialog each time. LIN-05-11
+  covers whole runs, not a few chosen files. Fix: keep the dialog open, remove
+  or mark the restored row and report the result inline. Acceptance: three
+  items can be put back without reopening; a failed one keeps the dialog and
+  names the file.
+
+  Session 01: open PR 343 implements this. The dialog stays open, the row
+  leaves the list, and an inline report says whether the item went to its
+  path or beside a newer file.
+
+## Linux history, archives, restore and undo, 2027-01-02 (r270102-01)
+
+Baseline: reviewed at `eba03750`; the implementation branches were cut from
+`origin/main` at `b5e71d77`, which differed from it only in this file. Scope:
+the GTK client's history, archive, restore and undo paths, and the preview
+choices that decide what a sync keeps. The macOS app was read as a parity
+reference and not changed.
+
+Method: public source and synthetic folders only. A private Ubuntu 24.04
+container on this macOS host ran a private agent, the GTK smoke and render
+probes of every dialog this pass changed, with GTK 4.14.5, libadwaita 1.5.0
+and Xvfb, the versions of the `linux-desktop` CI job. Dialogs were rendered
+in 990 px and 370 px windows at 100 %, 125 %, 150 % and 200 % text. That
+session used DejaVu Sans, no window manager and the light style only, so
+typography with Adwaita Sans, the dark style, touch input and a screen
+reader were not checked. An agent run outside any window verified the
+protocol facts the new entries cite. Each PR pushed after the container
+existed, #399 to #404, passed CI's clippy command, the unit tests and the
+extended smoke there before it was pushed; #343 relied on its CI run. The
+UX slop scanner reads no Rust file and says nothing either way.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Final | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- | --- |
+| 343 | `d6f02685` | `linux/r270102-01-archive-recovery` | The archive chooser says that archives keep replaced and removed items for 30 days inside their folder, that putting one back returns it to its path or beside a newer file, and that the next sync copies it on. A run offers **Put back all** behind a confirmation that names the folder; the report counts what went back and what went beside, and lists the first failures. Putting one item back keeps the dialog open, drops the row and says where the item went. The report's wording has unit tests. | LIN-02-08, LIN-05-11, SOL-10, and "Restoring one archived file closes the list" under r270102-04 |
+| 399 | `5a82d5d2` | `linux/r270102-01-preview-choices` | The Options dialog of a previewed change offers **Archive in A**, **Restore to A** or **Update metadata in A** where it said "Keep A" or "Keep B"; a conflict offers **Keep A’s version** and **Keep B’s version**. The dialog says what the next sync does in the other folder, and a file-versus-folder conflict says why it can only be skipped. The smoke opens each dialog at 380 px and follows the three choices through a sync. | LIN-08-11, MIMO-19 |
+| 402 | `da4fb65d` | `linux/r270102-01-undo-remove-copy` | **Undo last sync** says which files come back, that files changed since the sync are left as they are, and that automatic syncs then wait. **Remove pair** says the archives stay in the hidden `.foldover` folder, which Foldover then no longer lists. | MIMO-19 |
+| 403 | `d1cc0b93` | `linux/r270102-01-run-archive-link` | A result that archived or recovered files offers **View archived files**, and a history row of such a run offers **Archived files**. The client looks in each folder for the run, opens the one that has it, offers both when both do, and says when nothing is left. The dialog is titled with its folder. | LIN-08-10, LIN-08-17, LIN-02-08 |
+| 404 | `e62df670` | `linux/r270102-01-history-times` | History and archive rows say **Today 12:33**, **Yesterday 23:10** or the weekday for the last week, then **29 Dec 2026 11:05**, in the locale's hour cycle and without seconds. A history row adds how long the run took. The dialog is titled **Sync history: Notes & drafts**. | LIN-08-10, MIMO-25j, LIN-09-15 |
+
+CI on the latest commit of every PR was green at consolidation: `rust`,
+`linux-desktop`, `linux-fedora`, `deny`, `shellcheck`, documentation and the
+aggregate `ci` (`macos` is skipped on PRs by design). Automated review:
+
+- **#343** completed one full review, at `d6f0268`, with zero findings. Its
+  first attempt had failed after two minutes and was rerun once at the
+  owner's request.
+- **#399** completed two rounds. Round one listed one comment labelled major,
+  which was right: the conflict explanation also described "Keep both".
+  Fixed in `5a82d5d2`. Round two had zero findings.
+- **#402** completed one round with zero findings.
+- **#403** completed three rounds. Round one listed one comment labelled
+  major: the fallback beyond the first thousand listed runs counted an empty
+  run folder. Fixed in `6da4371f`. Rounds two and three had zero findings.
+  `d1cc0b93` is a correction found while writing LIN-01-01: an undo's row
+  linked although it had only restored files.
+- **#404** completed one round with zero findings.
+
+Overlap warning, before any two of these are merged:
+
+- **#343 with #384 and #403:** all three change the archive browser in
+  `history.rs`. #343 and #384 both add whole-run restore; take one.
+- **#399 with #346, #347 and #358:** the same preview rows and confirmations.
+  #336 starts a fresh preview after each choice; #399 keeps the plan on
+  screen until Preview is clicked and its smoke clicks Preview.
+- **#402 with #358 and #340:** the same two confirmations and the Undo entry.
+- **#403 and #404** change the signature of `history::show` in the same way
+  (one identical hunk) and the same rows as #349, #381 and #390.
+- **The smoke:** #399, #402, #403 and #404 each add steps to
+  `tests::review_and_sync` in `linux/src/tests.rs`; #399 also changes what
+  the first sync archives. Reconcile the test before merging a second one.
+
+### LIN-01-01: Nothing tells a client which runs hold recoverable files
+
+missing features, important: it blocks the archive counts of LIN-08-10 and
+limits #403
+
+Evidence: `crates/foldover-service/src/history.rs` copies `result.archive`
+into every run that wrote, `Finished` and `Undone` alike, although the
+field is documented as set "when it archived anything". In a private agent
+run a sync with `archived: 0` still carried an archive name. `archived`
+counts the entries a run removed; a run that replaced a file left it in
+`.foldover/archive/<run>/` and reported `archived: 0`. `SyncResult` has the
+same count and none for replaced entries, and `archive.runs` lists up to a
+thousand run folders per side without sizes.
+
+Why it matters: a client cannot mark the runs a person can recover from
+without listing each folder's archive. #403 therefore links only runs that
+removed or recovered something, and a sync that only replaced files, the
+common case, gets no link. History rows cannot show archive counts
+(LIN-08-10, MUSE-05g).
+
+Fix: when the agent records a run, count what it left in each archive, as
+two counts per side or one count and the sides, adding fields and removing
+none. Report the same in `SyncResult`. #403's lookup can then drop its two
+`archive.runs` listings. If the type reaches the FFI, regenerate the
+bindings.
+
+Acceptance: a run that only replaces one file reports one archived entry on
+the replaced side, and history and the pair page link it; a run that
+archived nothing reports none and gets no link; `cargo xtask check-ffi`
+passes.
+
+Effort: half a day, plus the client change.
+
+### LIN-01-02: A missing archive folder reads as a scan failure
+
+error reporting, low urgency; it forces #403 to list runs instead of asking
+
+Evidence: `archive.items` for a run that a folder does not hold answers
+`-32005` with "Metadata scan failed at Some(".foldover/archive/<run>"): No
+such file or directory (os error 2)". `crates/foldover-endpoint/src/local.rs`
+formats `path: Option<SyncPath>` with `{:?}`, which prints the `Some(..)`,
+and the service maps that `ScanError::Io` to `ROOT_UNAVAILABLE`, the code of
+an unmounted folder. A name that no folder has gets `-32009`, "No archived
+run has that name".
+
+Why it matters: a client cannot tell "this run archived nothing here" from
+"the folder is unavailable", so #403 lists up to a thousand runs per folder
+instead of asking for the run. A person who meets the message in the CLI
+reads Rust debug output.
+
+Fix: map a missing run folder to `UnknownArchiveRun` and `-32009`. Format
+`path` as the escaped path, or say "in the folder's archive" when it is
+`None`. Add both cases to the service's archive tests.
+
+Acceptance: `foldover archive ID left RUN` prints "No archived run has that
+name" for a run held only by the right folder, and the scan message for an
+unmounted one; no message shown to a person contains `Some(`.
+
+Effort: under an hour.
+
+### LIN-01-03: Archive and history dialogs keep a fixed height
+
+visual issues and usability, nice-to-have
+
+Evidence: `dialog()` in `linux/src/history.rs` gives every archive and
+history dialog 520 by 560 pixels. Rendered with two runs, the history left
+380 of 560 pixels empty; with one archived file, about 400. Probes on
+libadwaita 1.5.0 showed where the obvious fixes fail:
+
+- `set_follows_content_size(true)` ignores `content-width`: the dialog
+  collapsed to 161 pixels wide in a 990-pixel window while its height
+  followed the rows.
+- A `width_request(500)` on the scrolled window restored the width, but in
+  a 370-pixel window it logged "AdwBottomSheet exceeds AdwBreakpointBin
+  width: requested 500 px, 370 px available", which the smoke's
+  `G_DEBUG=fatal-warnings` turns into an abort.
+- Measured after the load, outside any layout pass and with the width the
+  body already has, `set_content_height(height.clamp(180, 560))` gave 180,
+  429 and 560 pixels for one, six and forty rows at both window widths,
+  without a warning.
+- The same call from the scrolled window's adjustment `changed` handler,
+  which runs during layout, measured the rows wrong and left the dialog at
+  180 pixels with clipped rows.
+
+Fix: start the dialog small for its spinner. After each load, and after
+each page of `widgets::pages`, measure on idle and call
+`set_content_height`. `widgets::pages` needs a hook for later pages. Leave
+`follows_content_size` alone, and request no width above the window's.
+
+Acceptance: one, six and forty rows show at 180, 429 and 560 pixels, or the
+window's limit; nothing clips; the smoke passes with fatal warnings at 380
+and 1000 pixels. Repeat on a newer libadwaita, since Fedora 45 ships one.
+
+Session 07: PR 401's server browser switches between two fixed heights,
+300 and 600 pixels, with `set_content_height` called when a state is shown,
+never during layout. It rendered without a warning at 1000 and 400 pixels
+and under the smoke's fatal warnings.
+
+Effort: half a day.
+
+### LIN-01-04: Alert dialog limits that the preview options met
+
+accessibility and layout; guidance for every `AdwAlertDialog`, while
+LIN-08-12 owns the general qualification
+
+Evidence, from rendered probes on libadwaita 1.5.0 with DejaVu Sans:
+
+- Responses share one row only when each fits the widest one in about 520
+  pixels: five short responses did, "Keep A’s version" did not. Otherwise
+  each response takes a full-width line in a 300-pixel dialog, the first
+  response at the bottom. A five-response dialog reads Skip once, Keep
+  both, Keep B’s version, Keep A’s version, Cancel from top to bottom.
+- At 200 % text in a 370-pixel window a response longer than about 18
+  characters is shortened ("Update metadata in A" became "Update
+  metadat…"). The explanation scrolls without a cue once heading and
+  explanation outgrow the dialog: #399's 106-character conflict text and
+  its 98-character copy text under a four-line file name did, its
+  81-character update text did not. At 125 % and 150 % everything in #399
+  fits.
+- Keyboard focus starts on Cancel. Tab moves from Cancel through each
+  response and the scrollable explanation and back to Cancel; it never
+  leaves the dialog. Up from Cancel reaches the response drawn above it.
+- `AdwAlertDialog::set_content_width(520)` before `present` killed the test
+  process with SIGSEGV, twice.
+
+Fix: keep responses at or below about 18 characters. Keep an explanation
+near 80 characters where its last words matter, fewer under a long file
+name, and lead with the sentence a person needs for when the body scrolls.
+Widen an alert with shorter text, never with `set_content_width`. Add
+#399's not-shortened check to the Sync, Undo and Remove confirmations,
+whose bodies run to several sentences.
+
+Acceptance: at 380 pixels no response of any alert is shortened; at 200 %
+each confirmation shows its first sentence without scrolling; nothing in
+the app calls `set_content_width` on an `AdwAlertDialog`.
+
+Effort: an hour for the check; the shorter texts, as they are touched.
+
+### LIN-01-05: A dialog's first load offers no retry
+
+usability, low
+
+Evidence: `history::show` and `Archive::runs` in `linux/src/history.rs`
+print a failed load as a label and nothing else. "The agent took too long
+to reply. Refresh before retrying." names a window control that sits behind
+the open dialog. PRs 357 and 372 add Retry to the paged rows only.
+
+Fix: make each loader a function that takes the dialog's body and can run
+again. On failure show the message and a **Try again** button that clears
+the body and calls it, with the title kept.
+
+Acceptance: with the agent's socket removed in the smoke harness, the
+history dialog shows the message and the button. Once the agent answers
+again, **Try again** lists the runs. The button is reachable by keyboard.
+
+Effort: an hour with its smoke step.
+
+### LIN-01-06: A long Linux sync does not keep the computer awake
+
+missing platform feature, important for laptops
+
+Evidence: `IdleSleepAssertion::take` in `crates/foldover-os/src/lib.rs`
+returns `None` off macOS, and every run holds one (`RunAwake`,
+`crates/foldover-engine/src/run.rs`). A laptop, or a desktop with an idle
+suspend rule, can sleep in the middle of a copy. LX11-25 covers power saver
+and metered networks, not sleep.
+
+Fix: on Linux take logind's `Inhibit("idle", …)` for the run, as
+`systemd-inhibit --what=idle` does, and keep the file descriptor it returns
+open until the run ends. A missing service gives `None`, as today. Under
+Flatpak, where that call is not allowed, skip it unless the desktop portal
+offers inhibition.
+
+Acceptance: `systemd-inhibit --list` names the running sync and drops it
+when the sync ends; closing the lid still sleeps; a system without logind
+syncs as today.
+
+Session 07 found the same gap and adds three points. Block only the `idle`
+handle, as this entry says: a `delay` lock would protect a run for
+`InhibitDelayMaxSec` at most. The Secret Service store in `foldover-os`
+already makes D-Bus calls, so the driver layer has a precedent for the
+dependency. For the acceptance, set the desktop's idle suspend timeout to a
+minute and copy synthetic files for ten.
+
+Effort: half a day.
+
+### LIN-01-07: An undo preview before the sync is undone
+
+novel idea, nice-to-have; it needs a protocol method
+
+Evidence: Undo runs at once after a confirmation that describes the general
+rule (#402). The engine already judges every journaled entry against a
+fresh observation before it touches a file, and lists what it had to leave
+alone (`UndoResult.not_undone`, ADR 0029), but only after the fact.
+
+Fix: add a read-only request that runs that judgement without writing and
+answers what Undo would put back, move to the archive and leave alone, bound
+to the pair's revision like a preview token. Offer it as a details area in
+the Undo confirmation.
+
+Acceptance: a file edited after the sync is listed as left alone and stays;
+the counts match the undo that follows; a second request after a change
+gives the new plan and the old answer is refused.
+
+Effort: one to two days across the engine, the service and the client.
+
+### Acceptance still needed after the open implementations
+
+- **#343:** render the new copy and the whole-run report at 370 pixels and
+  200 % text. The unreachable-SFTP retry path of the original acceptance
+  list was not exercised, nor a whole-run restore that fails halfway in the
+  real window.
+- **#399:** the dark style, Adwaita Sans metrics, a screen reader announcing
+  each response, and the stacked conflict responses on a real GNOME session.
+- **#402:** a pair name long enough to wrap at 370 pixels in both messages.
+- **#403:** the two-folder chooser, for a run that archived in both, was
+  neither rendered nor run by the smoke; nor the path beyond a thousand runs
+  on a folder; nor a pruned run.
+- **#404:** a 12-hour locale, a run that crosses midnight or a clock change,
+  and an undo's row.
+- All five: the dark style, 200 % text outside the dialogs probed, and touch.
+
+### Remaining ideas retained in their owner entries
+
+The `tmp.md` of this pass is accounted for here and by the entries above.
+
+| Idea | Owner entry and current boundary |
+| --- | --- |
+| The editor hides safety and performance options | LIN-08-04, LIN-02-09 |
+| No search or kind filter in previews | LIN-08-06, SOL-04; PRs 352 and 362 |
+| Weak failure presentation | LIN-02-11, LIN-05-10, LX11-30; PRs 381 and 390 |
+| Offline and agent-start states | LIN-08-09, LIN-05-15; PRs 368 and 370 |
+| Sidebar without operational state | LIN-08-23, LIN-02-06; PR 350 |
+| Devices workflow | LIN-08-14, LIN-02-04; PR 341 |
+| Hand-built pair menu | LIN-05-13; PR 388 |
+| Paging without totals or retry | LIN-08-02, LIN-05-05; PRs 335, 357 and 372 |
+| Rebuilds, catalog reloads, the insensitive window | LIN-08-01, LIN-08-03, LIN-08-21, LIN-08-16, LIN-02-15 |
+| Pair health glance, sync all, search pairs | LIN-08-23, LIN-08-26, LIN-08-24 |
+| Undo that survives Preview and restart | L10-12 under r270102-10; PR 340 |
+| One file's versions across runs | SOL-18 and SOL-08; a run cursor comes first |
+| Restore impact, what the next sync will copy | #343 says the next sync copies a put-back file on; sizes and the other folder's state need a service answer |
+| Completion toasts | MUSE-06b. The Linux window has no `AdwToastOverlay` yet. |
+| Archive empty-state education | PR 342; #343 explains retention in the chooser |
+| Pair removal copy | Delivered by #402; MIMO-19 |
+| Low-power and metered-network policy | LX11-25 |
+| Packages, screenshots, login start, translation | LIN-04-04, LIN-02-14, LX11-24, LIN-09-14 |
+
+## Linux agent start, schedules and background outcomes, 2027-01-02 (r270102-07)
+
+Baseline: reviewed at `eba03750`; each change was cut from a freshly fetched
+`main`, most recently `b5e71d77`, so line numbers in the new entries refer to
+that commit. Scope: how the background agent is started and kept running on
+Linux, schedules and pausing, what reaches a person when no window is looking
+at the pair that changed, and the SFTP side of the pair editor. The pass read
+all of `linux/src`, the Linux launch scripts, the client, IPC, OS, host,
+scheduler and automation paths, and the UX review, platform, states/copy and
+LLM UI Smells guides. Public source and synthetic folders only.
+
+Method: a private Ubuntu 24.04 arm64 container on this host (GTK 4.14.5,
+libadwaita 1.5.0, the CI image's versions) with Xvfb, the real agent, and for
+the server browser an `sshd` on loopback. For the GTK changes,
+`linux/smoke.sh` ran there before every push, as an ordinary user, and each
+changed state was inspected as a screenshot in light and dark style at 1000
+and 400 pixels, with real clicks, keys and wheel scrolling. DejaVu Sans stood
+in for Adwaita Sans, so typography is not qualified. No Wayland session,
+screen reader or large text was used. The recipe is at the end of this
+section.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Final | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 344 | `aa69171` | **Start agent** reloads the user's systemd units before starting `foldoverd.service`, so a unit installed while the user manager was already running is found on the first try; the start is still attempted when the reload itself is unavailable, and login enablement stays an explicit choice | F-06's first-start step; LIN-08-13 |
+| 394 | `b92d777` | A computer that reports no name is **Computer** on Linux instead of **Mac**, in its own name, in discovery sightings and in the pairing hello; the kernel's unset `(none)` counts as unnamed. An announced name drops control characters, bidirectional controls, line and paragraph separators and zero-width spaces, keeping the two joiners scripts and emoji need | LIN-09-15's `computer_name` bullet |
+| 395 | `553af6d` | **Pause automatic syncs** in the sidebar is a menu: **For 1 hour**, **For 4 hours**, **Until I resume**, the lengths the Mac offers. The banner says when a timed pause ends. Resuming stays one click and no choice asks for confirmation. The window's snapshot keeps the whole automation status | new ground; LIN-02-12 |
+| 401 | `4c9a571` | Each folder row in the pair editor has **Choose Folder A/B on an SFTP server**, a dialog over the existing `endpoint.browse`: the row's address starts it, **Connect** lists the folder, the one above it and the ones inside, a click or Enter opens a folder, **Use this folder** writes the listed folder back. `linux/smoke.sh` starts a loopback SFTP server so CI lists real folders. Not offered in the Flatpak | LIN-02-09 (the SFTP browsing part) |
+
+CI and automated review on the final revision of each:
+
+- **#344**: every job passed (`rust`, `linux-desktop`, `linux-fedora`,
+  `deny`, `shellcheck`, documentation, aggregate `ci`). One review round, zero
+  actionable findings.
+- **#394**: every job passed. Three review rounds. Round one found the
+  kernel's `(none)` sentinel, fixed, and raised the name rule, which this pass
+  first declined and then applied in a narrower form in round two; round three
+  asked for a complete Unicode rule and contextual joiner validation, declined
+  with reasons on the PR and recorded as LIN-07-04. Its last round had zero
+  actionable findings.
+- **#395**: every job passed. One review round, zero actionable findings.
+- **#401**: every job passed. The first review failed with HTTP 504 and 429
+  from the review API and was not retried; the next one ran. Round two listed
+  two comments on the smoke's SFTP server, both confirmed and fixed in
+  `6f60dc6b`: the server read the host's configuration, which on the CI image
+  includes a file only root can read, and the test's address was exported
+  before the server had answered. Rounds three and four brought only minor
+  comments, all applied (`40d954d`: the scanned host key must be the one the
+  script generated; `4c9a571`: an address that names no computer after
+  `sftp://` is refused by the address row). Round five brought one more,
+  left open: that check does not cover an empty computer before a port
+  (`sftp://:2222/photos`), which the agent still refuses with its own
+  message. After two minor-only rounds this pass stopped changing the PR for
+  automated review.
+
+Read all of this again from the PRs before release.
+
+What the rendered checks showed for these PRs: the pause menu opens with its
+three items and an arrow beside the label, and the banner reads "Automatic
+syncs paused for all pairs until 14:52" in both widths. The server browser
+starts from the row's address, grows from an address-only dialog to the
+listing, keeps the address visible while a 40-folder listing scrolls, and
+returns to the compact height with the address focused after a failure. In a
+400-pixel window it is a bottom sheet whose title, **Folder B over SFTP**,
+fits beside the action. One regression of #401 was found this way after its
+first revision was pushed and fixed in 52c4fd4f: opening the enclosing folder
+left the address behind, because it was mistaken for one typed meanwhile, and
+that kept **Use this folder** disabled. CI's smoke could not see it, because
+it had no server to list, which is why #401 gives CI a real one.
+
+Overlap: #395 touches the sidebar's pause control and the paused banner, the
+same lines as the open PRs that add Resume to the banner (366) or a status to
+sidebar rows (350, 348). #401 touches `folder()` in `linux/src/editor.rs`,
+the Folder B part of the smoke test and, with #401's CI change, the install
+line of the `linux-desktop` job, which session 04's PRs also add to. #394
+merges cleanly with #344; only their changelog lines are shared. Every PR adds
+a line under Unreleased, as all open PRs do.
+
+### LIN-07-01: The Flatpak agent is unsupervised once it has started
+
+robustness — medium
+
+Evidence: `linux/flatpak-launch` starts `foldoverd`, waits up to three seconds
+for its socket, runs `foldover-gtk` and kills the agent when the window exits.
+Nothing watches the agent while the window is open. After a crash the window
+shows its offline page, whose sandbox copy says to close Foldover and open it
+again; until then every pair in that edition is stopped.
+
+Fix: keep the launcher waiting on the agent it started and restart it a
+bounded number of times while the window is open, for example three times two
+seconds apart, then leave it stopped. Keep the rule never to signal another
+launch's agent. Have the window say that the agent was restarted and offer
+Refresh. A crash loop must end in one clear stopped state, not in restarts.
+
+Acceptance: kill the agent under the running Flatpak: the window reports that
+it is reconnecting and scheduled syncs resume without reopening; three crashes
+within a minute leave one stopped state with the reason; a second launch
+neither adopts nor signals the first launch's agent.
+
+### LIN-07-02: Show why automatic syncs wait, and a pause's end wherever it is paused
+
+usability — nice-to-have — partly delivered in open PR 395
+
+Delivered: a pause has a length, and the banner names when a timed one ends.
+
+Evidence for what remains: the window used to keep only `paused` of
+`AutomationStatus`; #395 keeps the whole status, but nothing shows
+`held_by`. On Linux the field is always empty until LX11-25 lands, because the
+power and network sources are stubs. In a window narrower than 740 pixels the
+sidebar is hidden while a pair is open, so Resume is not reachable from the
+paused banner (LIN-05-09; PR 366 adds it). A pair's own pause (**Pause
+schedule**) has no length.
+
+Fix: once LX11-25 reports a hold, show it quietly: "Automatic syncs over the
+network wait while this computer's network is expensive" only for a pair that
+uses the network, and the low-power hold for every pair. Give a pair's pause
+the same three lengths if the engine's pair pause can carry an end time; check
+that first.
+
+Acceptance: with a mocked hold, a network pair shows the network sentence and
+a local pair does not, both show the low-power one, and nothing animates. A
+timed pause ends by itself within one poll of its end time. Resume is
+reachable by keyboard from the banner at 400 pixels.
+
+### LIN-07-03: A missing folder on a server is reported as a missing disk
+
+usability and errors — low
+
+Evidence: `endpoint.browse` answers a path that is not on the server with
+`ROOT_UNAVAILABLE` (-32005) and "The folder is missing; connect its disk or
+share", the wording of a pair's local root: `foldover_engine::browse` turns
+`ScanError::RootMissing` into the engine's general error. An unreachable server
+answers the same code with another message, so a client cannot tell the two
+apart without matching text, which LIN-09-05 and LIN-09-07 rule out. PR 401
+shows the sentence after "Couldn’t list this folder." Reproduced on a real
+`sshd` in the container.
+
+Fix: give a missing server folder its own message at the engine's browse
+boundary, for example "No folder on the server has this address". The CLI, the
+Mac picker and the GTK browser then show the same sentence.
+
+Acceptance: browsing a wrong path on a reachable server names the path problem
+and no disk or share; an unreachable server keeps its own message; all three
+clients show it.
+
+### LIN-07-04: Device names can still be made to look alike
+
+security communication — needs a cross-platform decision
+
+Evidence: after #394 an announced name may still carry what its filter does
+not list: default-ignorable code points such as U+2061–U+2064, U+206A–U+206F
+and the tag characters U+E0020–U+E007F; blank-looking fillers U+115F, U+1160,
+U+3164 and U+FFA0; a joiner where it joins nothing ("Admin" followed by
+U+200D); and mixed-script confusables, which no character filter reaches. The
+Linux client escapes control characters and bidi overrides when it shows a
+name (`widgets::path`), and LX11-18 covers the remaining default-ignorables
+there. Trust does not rest on a name: pairing compares a six-digit code and
+pins the `DeviceId`.
+
+Fix: decide once for both apps. Either a table-backed rule
+(`Default_Ignorable_Code_Point` without U+200C, U+200D, U+FE00–U+FE0F and the
+Hangul fillers) applied where a name is received, or a display-time rule per
+app. Showing the first digits of the device ID beside each name during
+pairing settles identity without chasing confusables.
+
+Acceptance: a synthetic advert carrying each character above renders
+distinguishably in Devices on both apps; a Persian name with ZWNJ and an
+emoji-sequence name are unchanged; no code path compares names to decide
+trust.
+
+### LIN-07-05: Nothing shows the agent's state once the window is closed
+
+missing feature — nice-to-have
+
+Evidence: the GTK application quits when its last window closes (`main.rs`
+holds no application and has no indicator). GNOME has no menu-bar item to
+mirror the Mac's. Scheduled runs continue in the agent with nothing on screen,
+and a failure is learned by reopening the window.
+
+Fix: do not clone the macOS menu bar. Deliver notifications first (LIN-02-05,
+SOL-09). If a persistent surface is still wanted, an opt-in StatusNotifier
+item that shows working and attention and opens the pair, because Linux
+desktops differ in what they show.
+
+Acceptance: as LIN-02-05. Where the indicator is enabled it follows the
+catalog's attention states and never shows a stale one; nothing changes for
+people who leave it off.
+
+### LIN-07-06: The offline page calls a local service state a network problem
+
+usability — nice-to-have
+
+Evidence: `Window::offline` uses `network-offline-symbolic`, the title
+**Connect to Foldover** and a description that mixes starting the agent with
+connectivity (`linux/src/main.rs`). A stopped, uninstalled or failed user
+service is not a network state. Open PRs 368, 370 and 351 rework this page;
+check what they change before touching it.
+
+Fix: an icon and a title for a service that is not running, such as
+**Start the background agent**; separate sentences for not running, not
+installed and failed, each with its next action beside it.
+
+Acceptance: with the service stopped, uninstalled and failing, the page names
+which it is without mentioning a network, and its action fits that state; a
+person looking for a Wi-Fi problem finds none suggested.
+
+### LIN-07-07: A revoked Flatpak folder grant can only fail as unreadable
+
+usability — low — extends session 04's acceptance matrix (Flatpak, item 2)
+
+Evidence: the Flatpak reaches folders only through document-portal grants.
+The matrix asks to confirm that grants persist across a restart; the other
+direction is untested too. A grant revoked in the desktop's permissions
+settings, or lost in an update, leaves the pair with a root the agent cannot
+read. The page can then say only that the folder waits or could not be read
+(LIN-09-15's endpoint health bullet).
+
+Fix: together with LIN-09-15's folder-kind line, say that access to a folder
+was granted to Foldover and has been withdrawn, and offer the file picker to
+grant it again.
+
+Acceptance: revoke a granted folder in the portal settings on GNOME: the pair
+waits, names the folder and how to grant it again, and nothing is written to
+the folder until then.
+
+### LIN-07-08: No documented way to remove Foldover's own state
+
+documentation — low
+
+Evidence: `linux/README.md` says removal leaves folders, archives and saved
+pairs in place, which is right for data. It does not say where the state is
+(`$XDG_DATA_HOME/foldover`, by default `~/.local/share/foldover`) or how to
+remove only that: stop and disable the user service, then delete the
+directory. Package removal does not disable `foldoverd.service` (LIN-09-12
+covers the agent that keeps running).
+
+Fix: document the commands under removal. Package removal never deletes user
+data.
+
+Acceptance: following the text on a disposable system leaves no running agent
+and no pair catalog, and touches no synced folder.
+
+### Findings of this pass that earlier entries own
+
+Not repeated here. Source evidence at `eba03750`.
+
+| This pass found | Owner entry |
+| --- | --- |
+| A filter change can show a stale preview page; pager state can follow an old completion | LIN-08-02 (PRs 335, 357) |
+| Gentle Linux syncs lower no CPU or I/O priority | LIN-09-09 |
+| Linux power and network policy is a stub | LX11-25 |
+| Sidebar rows hid the schedule | LIN-08-23; PR 392 |
+| No login-start control | LX11-24; LIN-09-08 |
+| No Linux notification path; the window reads only the selected pair's status | LIN-02-05; SOL-09; LIN-08-23; L10-11 |
+| The agent's systemd lifecycle is thinly integrated | LIN-08-13; LIN-05-15; LIN-09-08; PRs 370, 351 |
+| Every typed client call opens a connection, authenticates and handshakes | LIN-09-15's IPC bullet; LIN-08-21 |
+| Polling instead of events | MIMO-11 |
+| No page cache; first page fetched twice | LIN-08-02; LX11-28 |
+| Progress advances in whole files | SOL-05 |
+| Recursive inotify cost at large trees | LX11-27; LIN-09-02 |
+| No automation settings; no preview search; no per-pair attention state | LIN-09-08; SOL-04 and LIN-08-06; LIN-08-23 and LIN-02-06 |
+| AppStream presence; update repository; Flatpak limits | LIN-02-14; LIN-04-05, LIN-04-03 and session 04's acceptance matrix; LIN-09-13 and LIN-04-08 |
+| Plain-text outcomes; weak folder identity; dense editor; text-only warnings; pairing orientation; generic look | LIN-02-11; LIN-08-05; LIN-08-04 and SOL-15; LIN-09-06; LIN-02-04 and LIN-08-14; LIN-08-17 |
+| Nearby servers in the editor | Not pursued: `network_servers` lists SMB hosts for mounting, not SSH servers; it has no place in an SFTP browser |
+| Delight ideas: last-checked line, rehearsal, conflict comparison, pause countdown, attention ordering, notification action, receipt | SOL-16; SOL-17; SOL-13; delivered in #395; MIMO-06h; LIN-02-05; SOL26-21 |
+
+The IPC and progress rows also carry a session 07 note beside the entry
+itself (LIN-09-15, SOL-05).
+
+### Rendering the GTK window on this Mac
+
+Other passes recorded that the host could not run the Linux window. It can,
+in a container, and `linux/smoke.sh` plus a temporary screenshot test is
+enough to inspect a change before pushing it:
+
+1. `colima start --profile <name> --cpu 4 --memory 8 --disk 40 --mount none
+   --activate=false --ssh-config=false` gives a private virtual machine and
+   leaves the default Docker context and `~/.ssh/config` alone.
+2. Build an `ubuntu:24.04` image with `libadwaita-1-dev libgtk-4-dev
+   desktop-file-utils libsecret-1-dev dbus-x11 xvfb xauth adwaita-icon-theme
+   fonts-dejavu-core librsvg2-common ca-certificates curl build-essential
+   pkg-config git python3 openssh-client openssh-server libnss-wrapper
+   imagemagick xdotool`, and rustup installed with `--default-toolchain none`
+   so that `rust-toolchain.toml` picks the version. Set `CARGO_BUILD_JOBS=2`.
+   A cold debug build of the GTK client, the agent and the CLI took about 70
+   seconds there.
+3. Copy the checkout without `.git` and `target` into the container and give
+   the copied files new timestamps, or Cargo keeps the binaries it built
+   before. Then `cargo build --locked -p foldoverd -p foldover-cli`, copy both
+   binaries to `dist/`, and `bash linux/smoke.sh` (about four seconds under
+   Xvfb). Run as an ordinary user, as CI does.
+4. For screenshots, append a temporary `#[test] #[ignore]` to
+   `linux/src/tests.rs` that follows `review_and_sync`'s setup, drives the
+   window, and calls `import -window root file.png` (ImageMagick) at each
+   state. `xdotool` supplies real clicks, keys and wheel scrolling;
+   `xdotool mousemove X Y sleep 0.4 click 1` is needed for GTK to see a click
+   after a move. `adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)`
+   gives libadwaita's own dark style. Do not commit that test; the next copy
+   of the checkout replaces it.
+5. Delete the profile when done (`colima delete --profile <name>`), which
+   removes its image, cache and container.
+
+What this does not qualify: Adwaita Sans (the container falls back to DejaVu
+Sans), Wayland, a screen reader, large text, and an installed package's
+service.

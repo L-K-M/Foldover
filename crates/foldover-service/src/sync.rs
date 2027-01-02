@@ -1614,6 +1614,7 @@ fn result(report: &RunReport) -> SyncResult {
         updated: report.updated(),
         archived: report.archived(),
         recovered: report.recovered(),
+        archived_in: report.archived_in().into(),
         conflicts: report.conflicts().len() as u64,
         failures: report
             .failures()
@@ -1649,6 +1650,7 @@ fn undone(report: &UndoReport) -> UndoResult {
             })
             .collect(),
         not_undone_count: report.not_undone().len() as u64,
+        archived_in: report.archived_in().into(),
         archive: report.archive().to_owned(),
     }
 }

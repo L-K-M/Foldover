@@ -3070,6 +3070,75 @@ mod tests {
         assert!(!right.join("first").exists() && !right.join("second").exists());
     }
 
+    /// A result and its history rows say what each archive holds for a
+    /// run, also when the run only replaced files, so a client can link
+    /// the run to its archived files without listing the archives.
+    #[tokio::test]
+    async fn results_and_history_count_what_each_archive_holds() {
+        let (directory, service) = fixture();
+        let input = input(directory.path(), "Docs");
+        let created = service
+            .handle(Request::call(1, PAIR_CREATE, Some(input)))
+            .await
+            .unwrap();
+        let (left, right) = (
+            directory.path().join("Docs-left"),
+            directory.path().join("Docs-right"),
+        );
+        fs::write(left.join("a"), b"v1").unwrap();
+        fs::write(right.join("b"), b"v1").unwrap();
+        let key = json!({"id": created["id"]});
+        first_sync(&service, &key).await;
+
+        // Each folder edits its own file, so the other's earlier version
+        // is archived although nothing was removed.
+        fs::write(left.join("a"), b"v2").unwrap();
+        fs::write(right.join("b"), b"v2").unwrap();
+        let run = json!({"id": created["id"], "approved_left_deletions": 0, "approved_right_deletions": 0});
+        service
+            .handle(Request::call(2, SYNC_RUN, Some(run)))
+            .await
+            .unwrap();
+        let ran = settled(&service, &key).await;
+        assert_eq!(ran["state"], "finished", "{ran}");
+        assert_eq!(ran["result"]["archived"], 0, "{ran}");
+        assert_eq!(
+            ran["result"]["archived_in"],
+            json!({"left": 1, "right": 1}),
+            "{ran}"
+        );
+
+        // To put the earlier versions back, the undo archives what it moves.
+        service
+            .handle(Request::call(3, SYNC_UNDO, Some(key.clone())))
+            .await
+            .unwrap();
+        let undone = settled(&service, &key).await;
+        assert_eq!(undone["state"], "undone", "{undone}");
+        assert_eq!(
+            undone["result"]["archived_in"],
+            json!({"left": 1, "right": 1}),
+            "{undone}"
+        );
+        assert_eq!(fs::read(right.join("a")).unwrap(), b"v1");
+
+        let history = service
+            .handle(Request::call(4, HISTORY_LIST, Some(key.clone())))
+            .await
+            .unwrap();
+        let counts = json!({"left": 1, "right": 1});
+        assert_eq!(history["runs"][0]["trigger"], "undo", "{history}");
+        assert_eq!(history["runs"][0]["archived_in"], counts, "{history}");
+        assert_eq!(history["runs"][1]["trigger"], "manual", "{history}");
+        assert_eq!(history["runs"][1]["archived"], 0, "{history}");
+        assert_eq!(history["runs"][1]["archived_in"], counts, "{history}");
+        assert_eq!(
+            history["runs"][2]["archived_in"],
+            json!({"left": 0, "right": 0}),
+            "{history}"
+        );
+    }
+
     #[tokio::test]
     async fn undo_reverts_the_newest_sync_and_holds_automatic_runs() {
         for mode in ["sync", "backup", "mirror"] {
@@ -3111,6 +3180,12 @@ mod tests {
         let undone = settled(&service, &key).await;
         assert_eq!(undone["state"], "undone", "{undone}");
         assert_eq!(undone["result"]["removed"], 1);
+        // The undo's archive holds that file, in the right folder.
+        assert_eq!(
+            undone["result"]["archived_in"],
+            json!({"left": 0, "right": 1}),
+            "{undone}"
+        );
         assert_eq!(undone["result"]["not_undone_count"], 0);
         assert!(!right.join("new").exists());
         assert!(right.join("keep").exists());
@@ -3127,6 +3202,11 @@ mod tests {
             .unwrap();
         assert_eq!(history["runs"][0]["trigger"], "undo", "{history}");
         assert_eq!(history["runs"][0]["archived"], 1);
+        assert_eq!(
+            history["runs"][0]["archived_in"],
+            json!({"left": 0, "right": 1}),
+            "{history}"
+        );
 
         // A restart forgets the undone status, not the hold.
         drop(service);
@@ -4795,6 +4875,7 @@ mod tests {
                 updated: 0,
                 archived: 0,
                 recovered: 0,
+                archived_in: foldover_proto::local::SideCounts::default(),
                 conflicts: 0,
                 failures: Vec::new(),
                 failure_count: 0,
@@ -4833,6 +4914,7 @@ mod tests {
                     beside: 0,
                     not_undone: Vec::new(),
                     not_undone_count: 0,
+                    archived_in: foldover_proto::local::SideCounts::default(),
                     archive: String::new(),
                 },
             },

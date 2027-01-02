@@ -1319,6 +1319,8 @@ fn edits_replace_and_archive_and_deletions_propagate_to_the_archive() {
 
     let report = pair.sync();
     assert_eq!((report.copied(), report.archived()), (1, 1));
+    // The replaced version went to the right archive, the removed file to the left.
+    assert_eq!(report.archived_in(), SideCounts { left: 1, right: 1 });
     assert_eq!(fs::read(pair.right.path().join("edit")).unwrap(), b"v2");
     assert_eq!(
         fs::read(
@@ -1345,6 +1347,45 @@ fn edits_replace_and_archive_and_deletions_propagate_to_the_archive() {
     );
     assert!(!pair.base.contains_key(&path(b"delete")));
     assert!(pair.prepare().preview().items().is_empty());
+}
+
+/// A report counts the entries each folder's archive holds for its run,
+/// so a client can tell which runs hold files without listing archives.
+#[test]
+fn runs_and_undos_count_what_they_leave_in_each_archive() {
+    let mut pair = fixture(SyncMode::Sync);
+    let (left, right) = (pair.left.path().to_owned(), pair.right.path().to_owned());
+    fs::write(left.join("a-side"), b"v1").unwrap();
+    fs::write(right.join("b-side"), b"v1").unwrap();
+    pair.sync();
+
+    // Each folder edits its own file and gains one. Nothing is removed.
+    fs::write(left.join("a-side"), b"v2").unwrap();
+    fs::write(right.join("b-side"), b"v2").unwrap();
+    fs::write(left.join("a-new"), b"n").unwrap();
+    fs::write(right.join("b-new"), b"n").unwrap();
+    let report = pair.sync();
+    assert_eq!(
+        (report.copied(), report.archived(), report.recovered()),
+        (4, 0, 0)
+    );
+    // `archived` alone would say no archive holds anything.
+    assert_eq!(report.archived_in(), SideCounts { left: 1, right: 1 });
+
+    let undo = pair.undo_at(at(1));
+    assert_eq!((undo.removed(), undo.restored()), (2, 2));
+    // The undo's archive holds, on each side, the file the run created
+    // and the version it moved to put the earlier one back.
+    assert_eq!(undo.archived_in(), SideCounts { left: 2, right: 2 });
+    for (folder, names) in [(&left, ["b-new", "b-side"]), (&right, ["a-new", "a-side"])] {
+        let mut listed: Vec<_> =
+            fs::read_dir(folder.join(".foldover/archive").join(undo.archive()))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+        listed.sort();
+        assert_eq!(listed, names);
+    }
 }
 
 #[test]
@@ -2068,6 +2109,7 @@ fn failed_folders_skip_their_contents_and_later_runs_recover_leftovers() {
     fs::write(pair.right.path().join(".foldover-tmp-left"), b"displaced").unwrap();
     let report = pair.sync();
     assert_eq!((report.copied(), report.recovered()), (2, 1));
+    assert_eq!(report.archived_in(), SideCounts { left: 0, right: 1 });
     assert_eq!(
         fs::read(
             pair.right
@@ -3964,12 +4006,15 @@ fn backup_without_records(kind: RightKind) {
     assert_eq!(report.copied(), 1);
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     assert!(backup.identities.side(Side::Right).is_some());
+    assert_eq!(report.archived_in(), SideCounts::default());
 
     fs::write(backup.left.path().join("edited"), b"second version").unwrap();
     fs::write(target.join(".foldover-tmp-deadbeef"), b"left behind").unwrap();
     let report = backup.sync();
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     assert_eq!((report.copied(), report.recovered()), (1, 1));
+    // The replaced version and the leftover were deleted, not archived.
+    assert_eq!(report.archived_in(), SideCounts::default());
     assert_eq!(fs::read(target.join("edited")).unwrap(), b"second version");
     let mut names: Vec<_> = fs::read_dir(&target)
         .unwrap()
@@ -4952,12 +4997,17 @@ fn undo_puts_a_removed_folder_back_with_its_files() {
     pair.sync();
     let before = pair.base.clone();
     fs::remove_dir_all(left.join("dir")).unwrap();
-    assert_eq!(pair.ran(Approval::new(0, 3), at(1)).archived(), 3);
+    let report = pair.ran(Approval::new(0, 3), at(1));
+    assert_eq!(report.archived(), 3);
+    // The two files went to the archive; the folder was only removed.
+    assert_eq!(report.archived_in(), SideCounts { left: 0, right: 2 });
     assert!(!right.join("dir").exists());
 
     let undo = pair.undo_at(at(2));
     assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
     assert_eq!(undo.restored(), 3);
+    // Everything came out of the run's archive; none went into the undo's.
+    assert_eq!(undo.archived_in(), SideCounts::default());
     assert_eq!(fs::read(right.join("dir/a")).unwrap(), b"a");
     assert_eq!(fs::read(right.join("dir/b")).unwrap(), b"b");
     assert_eq!(pair.base, before);
@@ -5030,6 +5080,9 @@ fn a_crash_after_an_undo_commits_its_base_plans_no_writes_and_undo_can_retry() {
     let undo = pair.undo_at(at(3));
     assert!(undo.not_undone().is_empty(), "{:?}", undo.not_undone());
     assert_eq!((undo.removed(), undo.restored()), (1, 2));
+    // The undo's archive took the created file and the version it replaced;
+    // the removed file came out of the run's archive instead.
+    assert_eq!(undo.archived_in(), SideCounts { left: 0, right: 2 });
     assert_eq!(fs::read(right.join("edit.txt")).unwrap(), b"v1");
 }
 

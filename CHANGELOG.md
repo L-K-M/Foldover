@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- Sync results and history say how many files a sync left in each folder’s
+  archive, including the earlier versions it replaced. `foldover history`
+  prints them as `archived_in`. Runs recorded before this change have none.
 
 ### Fixed
 
