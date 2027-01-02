@@ -155,6 +155,21 @@ pub(super) fn size(bytes: u64) -> String {
     glib::format_size(bytes).to_string()
 }
 
+/// What a run did, as "102 copied · 3 archived": only the counts that are
+/// not zero, so a clean sync does not list five things it never did. A run
+/// that did nothing says so.
+pub(super) fn counts(parts: &[(&'static str, u64)]) -> String {
+    let said: Vec<String> = parts
+        .iter()
+        .filter(|(_, number)| *number > 0)
+        .map(|(what, number)| format!("{number} {what}"))
+        .collect();
+    if said.is_empty() {
+        return "Nothing needed changing.".into();
+    }
+    said.join(" · ")
+}
+
 // Each page owns its rows. Keep only raw cursors for previous pages,
 // so a large preview or archive never needs a widget for every file.
 pub(super) struct Page {
@@ -241,4 +256,26 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     ));
     show(0);
     pane
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counts;
+
+    #[test]
+    fn a_run_lists_only_what_it_did() {
+        assert_eq!(
+            counts(&[("copied", 102), ("failed", 0), ("moved", 0)]),
+            "102 copied"
+        );
+        assert_eq!(
+            counts(&[("copied", 0), ("archived", 3), ("failed", 2)]),
+            "3 archived · 2 failed"
+        );
+        assert_eq!(
+            counts(&[("copied", 0), ("moved", 0)]),
+            "Nothing needed changing."
+        );
+        assert_eq!(counts(&[]), "Nothing needed changing.");
+    }
 }

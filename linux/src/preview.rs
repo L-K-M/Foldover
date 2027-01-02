@@ -278,8 +278,20 @@ impl Window {
                 } else {
                     "Sync finished"
                 };
-                body.append(&label(&format!("{outcome}\n{} copied · {} moved · {} updated · {} archived · {} conflicts · {} failed",
-                    result.copied, result.moved, result.updated, result.archived, result.conflicts, result.failure_count)));
+                let said = label(outcome);
+                // A run that failed is the one result that needs a look.
+                if result.failure_count > 0 {
+                    said.add_css_class("error");
+                }
+                body.append(&said);
+                body.append(&label(&counts(&[
+                    ("copied", result.copied),
+                    ("moved", result.moved),
+                    ("updated", result.updated),
+                    ("archived", result.archived),
+                    ("left in conflict", result.conflicts),
+                    ("failed", result.failure_count),
+                ])));
                 failures(&body, &result.failures);
             }
             SyncStatus::Undone { result } => {
@@ -288,11 +300,20 @@ impl Window {
                 } else {
                     "Undo finished"
                 };
-                body.append(&label(&format!("{outcome}\n{} restored · {} archived · {} restored beside newer files · {} left unchanged",
-                    result.restored, result.removed, result.beside, result.not_undone_count)));
+                body.append(&label(outcome));
+                body.append(&label(&counts(&[
+                    ("restored", result.restored),
+                    ("archived", result.removed),
+                    ("restored beside newer files", result.beside),
+                    ("left unchanged", result.not_undone_count),
+                ])));
                 failures(&body, &result.not_undone);
             }
-            SyncStatus::Failed { message } => body.append(&label(message)),
+            SyncStatus::Failed { message } => {
+                let said = label(&format!("Sync failed\n{message}"));
+                said.add_css_class("error");
+                body.append(&said);
+            }
             SyncStatus::Waiting { side: s } => body.append(&label(&format!(
                 "Reconnect folder {} to continue.",
                 side(*s)

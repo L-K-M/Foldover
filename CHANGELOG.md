@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
 
+### Changed
+
+- The Linux window lists only what a sync, an undo or a recorded run did,
+  instead of every count including zero. A run that failed, or one waiting
+  for approval, stands out in the pair page and the history.
+
 ### Fixed
 
 - On Linux, the **When files change** schedule no longer starts repeated
