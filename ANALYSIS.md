@@ -41,6 +41,11 @@ open and unmerged at consolidation. #397 and #398 have no automated review,
 because the reviewer failed; read them as unreviewed. They are
 implementation evidence, not merged delivery.
 
+Session 01 (r270102-01) reviewed Linux history, archives, restore and undo
+and added a section at the end. Its five PRs (343, 399, 402, 403 and 404)
+were open and unmerged at consolidation, with green CI and no unaddressed
+review finding. They are implementation evidence, not merged delivery.
+
 
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
 files and interrupted large transfers. Linux source and CI evidence, simulations
@@ -273,6 +278,11 @@ can be distinguished by keyboard.
 Session 11: open PR 349 leaves zero counts out of history and names the counts
 of an undo correctly. Archive run names and counts are still open.
 
+Session 01: open PRs 404 (`e62df670`) and 403 (`d1cc0b93`) say when each run
+started and how long it took, title the dialog with its pair, and link a run
+that archived or recovered files to those files. Archive counts per run
+still need LIN-01-01, and the fixed dialog height is LIN-01-03.
+
 ### LIN-08-11: Pair destructive choices with accessible outcome labels
 
 usability and accessibility — nice-to-have
@@ -295,6 +305,13 @@ context is selectable inside a bounded scrolling details area. Aggregate CI
 passed and the latest review had zero actionable findings. Accessible row names
 and maximum-length/non-UTF-8 layout at 200% text remain unverified. Reconcile
 with PRs 346 and 347 and with LIN-09-15's conditional archive wording.
+
+Session 01: open PR 399 (`5a82d5d2`) replaces Keep A and Keep B with Archive
+in A, Restore to A, Update metadata in A, Keep A’s version and Keep B’s
+version, and says what the next sync does in the other folder. Its smoke
+checks that every response is whole at 380 px. A screen reader, the dark
+style and 200 % text remain unverified; LIN-01-04 records the label limits
+it met.
 
 ### LIN-08-12: Qualify Linux accessibility and native appearance
 
@@ -419,6 +436,10 @@ path; reduced motion removes animation without losing content; no decorative
 telemetry or second success surface competes with the result.
 
 Session 11: open PR 349 adds the result row that this affordance would join.
+
+Session 01: open PR 403 adds **View archived files** to the result bar only
+when the run archived or recovered files, or an undo moved created files to
+its archive. Runs that only replaced files get nothing until LIN-01-01.
 
 ### LIN-08-18: Name-clash conflict rows give no actionable guidance
 
@@ -962,6 +983,10 @@ Acceptance: A mixed restore names each returned failure, retains
 the total when truncated, and never labels a partial result successful.
 
 Merged SOL26-14: Current source: `apple/Foldover/Stores/ArchiveStore.swift:39-43,75-77`. The store keeps only the failure count while the agent returns bounded paths/messages. Effort: half a day.
+
+Session 01: open PR 343 lists the first failures of a whole-run restore with
+their paths and reasons in the GTK client and keeps the total when
+truncated. The Mac store is unchanged.
 
 ### SOL-11: Qualify real storage and UI performance before broad trust
 
@@ -1773,6 +1798,13 @@ the direction and accessible-label work. Session 10's open PR 358 (`71c157e`)
 implements the folder/item context part with aggregate CI success; the remaining
 accessible and long-path acceptance stays in LIN-08-11.
 
+Session 01: open PRs 399 and 402 (`da4fb65d`) continue on Linux. Responses
+name the folder they change, the Undo confirmation says which files come back
+and that automatic syncs then wait, and removing a pair says its archives
+stay in the hidden `.foldover` folder. Checked with a private agent: after a
+removal, `pairs`, `history` and `archive` know the pair no more, while
+`.foldover/id` and `.foldover/archive/<run>/a.txt` remain in the folders.
+
 ### SOL2-34: A remote-folder error can follow selection to another Mac
 
 usability — nice-to-have
@@ -1994,6 +2026,12 @@ novel, delightful, or quirky ideas worth trying — nice-to-have
 Recent history currently uses absolute dates; "2 min ago" with an absolute tooltip was proposed for quicker reading.
 
 Suggested fix: update relative text at a bounded cadence and preserve exact timestamps for diagnostics.
+
+Linux evidence 2027-01-02: open PR 404 shows Today, Yesterday or the weekday
+for the last week, then the date, with the time of day and how long the run
+took. It does not refresh on a cadence (a dialog reopened after midnight
+shows the new words) and no longer shows exact timestamps: `foldover history
+ID` still prints epoch milliseconds. A 12-hour locale is unchecked.
 
 ### STEP-completion: Settle the menu-bar icon once on completion
 
@@ -2502,6 +2540,12 @@ failure detail.
 Acceptance: restoring a selected subset leaves other items untouched; a
 partial failure reports each failed item and keeps the dialog open; progress
 and cancel remain keyboard reachable.
+
+Session 01: open PR 343 (`d6f02685`) keeps the archived-files dialog open
+after one restore and adds whole-run restore with a confirmation that names
+the folder and a result report. It is a second implementation of PR 384's
+restore-all. Multi-select, progress and cancellation remain open
+(SOL26-11).
 
 ### LIN-02-09: Editor lacks inline checks, try-path and SFTP browsing
 
@@ -3116,6 +3160,10 @@ cancellation for very large runs, and an inline list of partial failures
 Session 11: the bulk confirmation should name the folder and the number of items,
 and each failed item should be listed with its reason.
 
+Session 01: open PR 343 is that second implementation. The confirmation
+names the folder and says nothing is replaced, and the report lists the
+first failures with their reasons.
+
 ### LIN-05-12: No in-app keyboard shortcuts overview
 
 keyboard discoverability — medium — delivered in open PR 387; advances LIN-08-06 and LIN-02-07
@@ -3651,6 +3699,8 @@ usability and performance — low
   the Mac also narrows by a search over the listed rows and by kind.
 - The pair page says when a pair syncs (PR 392) but not when it last did,
   nor how long the last run took. The newest history record has both.
+  Session 01: PR 404 shows both in the history dialog; the pair page still
+  does not.
 - Endpoint health: the page does not say what kind of folder each side is
   (disk, mounted share, SFTP, paired computer), and the waiting state names
   the folder only as A or B (`linux/src/preview.rs:296-299`), without its path or a
@@ -4072,3 +4122,305 @@ unchanged on `main`.
   or mark the restored row and report the result inline. Acceptance: three
   items can be put back without reopening; a failed one keeps the dialog and
   names the file.
+
+  Session 01: open PR 343 implements this. The dialog stays open, the row
+  leaves the list, and an inline report says whether the item went to its
+  path or beside a newer file.
+
+## Linux history, archives, restore and undo, 2027-01-02 (r270102-01)
+
+Baseline: reviewed at `eba03750`; the implementation branches were cut from
+`origin/main` at `b5e71d77`, which differed from it only in this file. Scope:
+the GTK client's history, archive, restore and undo paths, and the preview
+choices that decide what a sync keeps. The macOS app was read as a parity
+reference and not changed.
+
+Method: public source and synthetic folders only. A private Ubuntu 24.04
+container on this macOS host ran a private agent, the GTK smoke and render
+probes of every dialog this pass changed, with GTK 4.14.5, libadwaita 1.5.0
+and Xvfb, the versions of the `linux-desktop` CI job. Dialogs were rendered
+in 990 px and 370 px windows at 100 %, 125 %, 150 % and 200 % text. That
+session used DejaVu Sans, no window manager and the light style only, so
+typography with Adwaita Sans, the dark style, touch input and a screen
+reader were not checked. An agent run outside any window verified the
+protocol facts the new entries cite. Each PR pushed after the container
+existed, #399 to #404, passed CI's clippy command, the unit tests and the
+extended smoke there before it was pushed; #343 relied on its CI run. The
+UX slop scanner reads no Rust file and says nothing either way.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Final | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- | --- |
+| 343 | `d6f02685` | `linux/r270102-01-archive-recovery` | The archive chooser says that archives keep replaced and removed items for 30 days inside their folder, that putting one back returns it to its path or beside a newer file, and that the next sync copies it on. A run offers **Put back all** behind a confirmation that names the folder; the report counts what went back and what went beside, and lists the first failures. Putting one item back keeps the dialog open, drops the row and says where the item went. The report's wording has unit tests. | LIN-02-08, LIN-05-11, SOL-10, and "Restoring one archived file closes the list" under r270102-04 |
+| 399 | `5a82d5d2` | `linux/r270102-01-preview-choices` | The Options dialog of a previewed change offers **Archive in A**, **Restore to A** or **Update metadata in A** where it said "Keep A" or "Keep B"; a conflict offers **Keep A’s version** and **Keep B’s version**. The dialog says what the next sync does in the other folder, and a file-versus-folder conflict says why it can only be skipped. The smoke opens each dialog at 380 px and follows the three choices through a sync. | LIN-08-11, MIMO-19 |
+| 402 | `da4fb65d` | `linux/r270102-01-undo-remove-copy` | **Undo last sync** says which files come back, that files changed since the sync are left as they are, and that automatic syncs then wait. **Remove pair** says the archives stay in the hidden `.foldover` folder, which Foldover then no longer lists. | MIMO-19 |
+| 403 | `d1cc0b93` | `linux/r270102-01-run-archive-link` | A result that archived or recovered files offers **View archived files**, and a history row of such a run offers **Archived files**. The client looks in each folder for the run, opens the one that has it, offers both when both do, and says when nothing is left. The dialog is titled with its folder. | LIN-08-10, LIN-08-17, LIN-02-08 |
+| 404 | `e62df670` | `linux/r270102-01-history-times` | History and archive rows say **Today 12:33**, **Yesterday 23:10** or the weekday for the last week, then **29 Dec 2026 11:05**, in the locale's hour cycle and without seconds. A history row adds how long the run took. The dialog is titled **Sync history: Notes & drafts**. | LIN-08-10, MIMO-25j, LIN-09-15 |
+
+CI on the latest commit of every PR was green at consolidation: `rust`,
+`linux-desktop`, `linux-fedora`, `deny`, `shellcheck`, documentation and the
+aggregate `ci` (`macos` is skipped on PRs by design). Automated review:
+
+- **#343** completed one full review, at `d6f0268`, with zero findings. Its
+  first attempt had failed after two minutes and was rerun once at the
+  owner's request.
+- **#399** completed two rounds. Round one listed one comment labelled major,
+  which was right: the conflict explanation also described "Keep both".
+  Fixed in `5a82d5d2`. Round two had zero findings.
+- **#402** completed one round with zero findings.
+- **#403** completed three rounds. Round one listed one comment labelled
+  major: the fallback beyond the first thousand listed runs counted an empty
+  run folder. Fixed in `6da4371f`. Rounds two and three had zero findings.
+  `d1cc0b93` is a correction found while writing LIN-01-01: an undo's row
+  linked although it had only restored files.
+- **#404** completed one round with zero findings.
+
+Overlap warning, before any two of these are merged:
+
+- **#343 with #384 and #403:** all three change the archive browser in
+  `history.rs`. #343 and #384 both add whole-run restore; take one.
+- **#399 with #346, #347 and #358:** the same preview rows and confirmations.
+  #336 starts a fresh preview after each choice; #399 keeps the plan on
+  screen until Preview is clicked and its smoke clicks Preview.
+- **#402 with #358 and #340:** the same two confirmations and the Undo entry.
+- **#403 and #404** change the signature of `history::show` in the same way
+  (one identical hunk) and the same rows as #349, #381 and #390.
+- **The smoke:** #399, #402, #403 and #404 each add steps to
+  `tests::review_and_sync` in `linux/src/tests.rs`; #399 also changes what
+  the first sync archives. Reconcile the test before merging a second one.
+
+### LIN-01-01: Nothing tells a client which runs hold recoverable files
+
+missing features, important: it blocks the archive counts of LIN-08-10 and
+limits #403
+
+Evidence: `crates/foldover-service/src/history.rs` copies `result.archive`
+into every run that wrote, `Finished` and `Undone` alike, although the
+field is documented as set "when it archived anything". In a private agent
+run a sync with `archived: 0` still carried an archive name. `archived`
+counts the entries a run removed; a run that replaced a file left it in
+`.foldover/archive/<run>/` and reported `archived: 0`. `SyncResult` has the
+same count and none for replaced entries, and `archive.runs` lists up to a
+thousand run folders per side without sizes.
+
+Why it matters: a client cannot mark the runs a person can recover from
+without listing each folder's archive. #403 therefore links only runs that
+removed or recovered something, and a sync that only replaced files, the
+common case, gets no link. History rows cannot show archive counts
+(LIN-08-10, MUSE-05g).
+
+Fix: when the agent records a run, count what it left in each archive, as
+two counts per side or one count and the sides, adding fields and removing
+none. Report the same in `SyncResult`. #403's lookup can then drop its two
+`archive.runs` listings. If the type reaches the FFI, regenerate the
+bindings.
+
+Acceptance: a run that only replaces one file reports one archived entry on
+the replaced side, and history and the pair page link it; a run that
+archived nothing reports none and gets no link; `cargo xtask check-ffi`
+passes.
+
+Effort: half a day, plus the client change.
+
+### LIN-01-02: A missing archive folder reads as a scan failure
+
+error reporting, low urgency; it forces #403 to list runs instead of asking
+
+Evidence: `archive.items` for a run that a folder does not hold answers
+`-32005` with "Metadata scan failed at Some(".foldover/archive/<run>"): No
+such file or directory (os error 2)". `crates/foldover-endpoint/src/local.rs`
+formats `path: Option<SyncPath>` with `{:?}`, which prints the `Some(..)`,
+and the service maps that `ScanError::Io` to `ROOT_UNAVAILABLE`, the code of
+an unmounted folder. A name that no folder has gets `-32009`, "No archived
+run has that name".
+
+Why it matters: a client cannot tell "this run archived nothing here" from
+"the folder is unavailable", so #403 lists up to a thousand runs per folder
+instead of asking for the run. A person who meets the message in the CLI
+reads Rust debug output.
+
+Fix: map a missing run folder to `UnknownArchiveRun` and `-32009`. Format
+`path` as the escaped path, or say "in the folder's archive" when it is
+`None`. Add both cases to the service's archive tests.
+
+Acceptance: `foldover archive ID left RUN` prints "No archived run has that
+name" for a run held only by the right folder, and the scan message for an
+unmounted one; no message shown to a person contains `Some(`.
+
+Effort: under an hour.
+
+### LIN-01-03: Archive and history dialogs keep a fixed height
+
+visual issues and usability, nice-to-have
+
+Evidence: `dialog()` in `linux/src/history.rs` gives every archive and
+history dialog 520 by 560 pixels. Rendered with two runs, the history left
+380 of 560 pixels empty; with one archived file, about 400. Probes on
+libadwaita 1.5.0 showed where the obvious fixes fail:
+
+- `set_follows_content_size(true)` ignores `content-width`: the dialog
+  collapsed to 161 pixels wide in a 990-pixel window while its height
+  followed the rows.
+- A `width_request(500)` on the scrolled window restored the width, but in
+  a 370-pixel window it logged "AdwBottomSheet exceeds AdwBreakpointBin
+  width: requested 500 px, 370 px available", which the smoke's
+  `G_DEBUG=fatal-warnings` turns into an abort.
+- Measured after the load, outside any layout pass and with the width the
+  body already has, `set_content_height(height.clamp(180, 560))` gave 180,
+  429 and 560 pixels for one, six and forty rows at both window widths,
+  without a warning.
+- The same call from the scrolled window's adjustment `changed` handler,
+  which runs during layout, measured the rows wrong and left the dialog at
+  180 pixels with clipped rows.
+
+Fix: start the dialog small for its spinner. After each load, and after
+each page of `widgets::pages`, measure on idle and call
+`set_content_height`. `widgets::pages` needs a hook for later pages. Leave
+`follows_content_size` alone, and request no width above the window's.
+
+Acceptance: one, six and forty rows show at 180, 429 and 560 pixels, or the
+window's limit; nothing clips; the smoke passes with fatal warnings at 380
+and 1000 pixels. Repeat on a newer libadwaita, since Fedora 45 ships one.
+
+Effort: half a day.
+
+### LIN-01-04: Alert dialog limits that the preview options met
+
+accessibility and layout; guidance for every `AdwAlertDialog`, while
+LIN-08-12 owns the general qualification
+
+Evidence, from rendered probes on libadwaita 1.5.0 with DejaVu Sans:
+
+- Responses share one row only when each fits the widest one in about 520
+  pixels: five short responses did, "Keep A’s version" did not. Otherwise
+  each response takes a full-width line in a 300-pixel dialog, the first
+  response at the bottom. A five-response dialog reads Skip once, Keep
+  both, Keep B’s version, Keep A’s version, Cancel from top to bottom.
+- At 200 % text in a 370-pixel window a response longer than about 18
+  characters is shortened ("Update metadata in A" became "Update
+  metadat…"). The explanation scrolls without a cue once heading and
+  explanation outgrow the dialog: #399's 106-character conflict text and
+  its 98-character copy text under a four-line file name did, its
+  81-character update text did not. At 125 % and 150 % everything in #399
+  fits.
+- Keyboard focus starts on Cancel. Tab moves from Cancel through each
+  response and the scrollable explanation and back to Cancel; it never
+  leaves the dialog. Up from Cancel reaches the response drawn above it.
+- `AdwAlertDialog::set_content_width(520)` before `present` killed the test
+  process with SIGSEGV, twice.
+
+Fix: keep responses at or below about 18 characters. Keep an explanation
+near 80 characters where its last words matter, fewer under a long file
+name, and lead with the sentence a person needs for when the body scrolls.
+Widen an alert with shorter text, never with `set_content_width`. Add
+#399's not-shortened check to the Sync, Undo and Remove confirmations,
+whose bodies run to several sentences.
+
+Acceptance: at 380 pixels no response of any alert is shortened; at 200 %
+each confirmation shows its first sentence without scrolling; nothing in
+the app calls `set_content_width` on an `AdwAlertDialog`.
+
+Effort: an hour for the check; the shorter texts, as they are touched.
+
+### LIN-01-05: A dialog's first load offers no retry
+
+usability, low
+
+Evidence: `history::show` and `Archive::runs` in `linux/src/history.rs`
+print a failed load as a label and nothing else. "The agent took too long
+to reply. Refresh before retrying." names a window control that sits behind
+the open dialog. PRs 357 and 372 add Retry to the paged rows only.
+
+Fix: make each loader a function that takes the dialog's body and can run
+again. On failure show the message and a **Try again** button that clears
+the body and calls it, with the title kept.
+
+Acceptance: with the agent's socket removed in the smoke harness, the
+history dialog shows the message and the button. Once the agent answers
+again, **Try again** lists the runs. The button is reachable by keyboard.
+
+Effort: an hour with its smoke step.
+
+### LIN-01-06: A long Linux sync does not keep the computer awake
+
+missing platform feature, important for laptops
+
+Evidence: `IdleSleepAssertion::take` in `crates/foldover-os/src/lib.rs`
+returns `None` off macOS, and every run holds one (`RunAwake`,
+`crates/foldover-engine/src/run.rs`). A laptop, or a desktop with an idle
+suspend rule, can sleep in the middle of a copy. LX11-25 covers power saver
+and metered networks, not sleep.
+
+Fix: on Linux take logind's `Inhibit("idle", …)` for the run, as
+`systemd-inhibit --what=idle` does, and keep the file descriptor it returns
+open until the run ends. A missing service gives `None`, as today. Under
+Flatpak, where that call is not allowed, skip it unless the desktop portal
+offers inhibition.
+
+Acceptance: `systemd-inhibit --list` names the running sync and drops it
+when the sync ends; closing the lid still sleeps; a system without logind
+syncs as today.
+
+Effort: half a day.
+
+### LIN-01-07: An undo preview before the sync is undone
+
+novel idea, nice-to-have; it needs a protocol method
+
+Evidence: Undo runs at once after a confirmation that describes the general
+rule (#402). The engine already judges every journaled entry against a
+fresh observation before it touches a file, and lists what it had to leave
+alone (`UndoResult.not_undone`, ADR 0029), but only after the fact.
+
+Fix: add a read-only request that runs that judgement without writing and
+answers what Undo would put back, move to the archive and leave alone, bound
+to the pair's revision like a preview token. Offer it as a details area in
+the Undo confirmation.
+
+Acceptance: a file edited after the sync is listed as left alone and stays;
+the counts match the undo that follows; a second request after a change
+gives the new plan and the old answer is refused.
+
+Effort: one to two days across the engine, the service and the client.
+
+### Acceptance still needed after the open implementations
+
+- **#343:** render the new copy and the whole-run report at 370 pixels and
+  200 % text. The unreachable-SFTP retry path of the original acceptance
+  list was not exercised, nor a whole-run restore that fails halfway in the
+  real window.
+- **#399:** the dark style, Adwaita Sans metrics, a screen reader announcing
+  each response, and the stacked conflict responses on a real GNOME session.
+- **#402:** a pair name long enough to wrap at 370 pixels in both messages.
+- **#403:** the two-folder chooser, for a run that archived in both, was
+  neither rendered nor run by the smoke; nor the path beyond a thousand runs
+  on a folder; nor a pruned run.
+- **#404:** a 12-hour locale, a run that crosses midnight or a clock change,
+  and an undo's row.
+- All five: the dark style, 200 % text outside the dialogs probed, and touch.
+
+### Remaining ideas retained in their owner entries
+
+The `tmp.md` of this pass is accounted for here and by the entries above.
+
+| Idea | Owner entry and current boundary |
+| --- | --- |
+| The editor hides safety and performance options | LIN-08-04, LIN-02-09 |
+| No search or kind filter in previews | LIN-08-06, SOL-04; PRs 352 and 362 |
+| Weak failure presentation | LIN-02-11, LIN-05-10, LX11-30; PRs 381 and 390 |
+| Offline and agent-start states | LIN-08-09, LIN-05-15; PRs 368 and 370 |
+| Sidebar without operational state | LIN-08-23, LIN-02-06; PR 350 |
+| Devices workflow | LIN-08-14, LIN-02-04; PR 341 |
+| Hand-built pair menu | LIN-05-13; PR 388 |
+| Paging without totals or retry | LIN-08-02, LIN-05-05; PRs 335, 357 and 372 |
+| Rebuilds, catalog reloads, the insensitive window | LIN-08-01, LIN-08-03, LIN-08-21, LIN-08-16, LIN-02-15 |
+| Pair health glance, sync all, search pairs | LIN-08-23, LIN-08-26, LIN-08-24 |
+| Undo that survives Preview and restart | L10-12 under r270102-10; PR 340 |
+| One file's versions across runs | SOL-18 and SOL-08; a run cursor comes first |
+| Restore impact, what the next sync will copy | #343 says the next sync copies a put-back file on; sizes and the other folder's state need a service answer |
+| Completion toasts | MUSE-06b. The Linux window has no `AdwToastOverlay` yet. |
+| Archive empty-state education | PR 342; #343 explains retention in the chooser |
+| Pair removal copy | Delivered by #402; MIMO-19 |
+| Low-power and metered-network policy | LX11-25 |
+| Packages, screenshots, login start, translation | LIN-04-04, LIN-02-14, LX11-24, LIN-09-14 |
