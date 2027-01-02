@@ -1,4 +1,4 @@
-use super::{SOCKET, Window, call, widgets::*};
+use super::{SOCKET, Window, call, server, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
     self as agent, DailySchedule, Filters, MetadataPolicy, PairConfig, PairDraft, PairOptions,
@@ -397,6 +397,21 @@ fn folder(title: &'static str, root: Option<&PairRoot>) -> adw::EntryRow {
     choose.set_valign(gtk::Align::Center);
     choose.add_css_class("flat");
     row.add_suffix(&choose);
+    // The Flatpak has no network, so it offers no server folders.
+    if !super::sandboxed() {
+        let browse = icon(
+            "folder-remote-symbolic",
+            &format!("Choose {title} on an SFTP server"),
+        );
+        browse.set_valign(gtk::Align::Center);
+        browse.add_css_class("flat");
+        row.add_suffix(&browse);
+        browse.connect_clicked(glib::clone!(
+            #[weak]
+            row,
+            move |_| server::browse(&row, title)
+        ));
+    }
     choose.connect_clicked(glib::clone!(
         #[weak]
         row,

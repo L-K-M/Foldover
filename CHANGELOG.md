@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux pair editor can browse the folders on an SFTP server instead
+  of typing the address: enter a server address, connect, and walk into
+  and out of folders. Native builds only; the Flatpak has no network.
 
 ### Fixed
 

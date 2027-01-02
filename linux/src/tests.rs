@@ -126,6 +126,94 @@ fn review_and_sync() {
                 warning.is_some(),
                 "show SFTP limits before contacting the server"
             );
+
+            // The server browser starts from the row's address, connects
+            // only when asked, and leaves the row alone until a folder is
+            // used.
+            let browse = wait(|| {
+                find(form.as_ref(), &|b: &gtk::Button| {
+                    b.tooltip_text().as_deref() == Some("Choose Folder B on an SFTP server")
+                        && b.is_mapped()
+                        && b.width() > 0
+                })
+            });
+            browse.emit_clicked();
+            let browser = wait(|| {
+                ui.win
+                    .visible_dialog()
+                    .filter(|dialog| dialog.title() == "Folder B over SFTP")
+            });
+            let address = wait(|| {
+                find(browser.as_ref(), &|e: &adw::EntryRow| {
+                    e.title() == "Server address"
+                })
+            });
+            assert_eq!(address.text(), "sftp://server/~/Notes");
+            let use_folder = wait(|| {
+                find(browser.as_ref(), &|b: &gtk::Button| {
+                    b.label().as_deref() == Some("Use this folder")
+                })
+            });
+            assert!(!use_folder.is_sensitive(), "nothing is listed yet");
+
+            // An address that is not a server's is refused before the agent is asked.
+            address.set_text("/home/alice");
+            click(&browser, "Connect");
+            wait(|| {
+                find(browser.as_ref(), &|l: &gtk::Label| {
+                    l.text() == "Enter an address such as sftp://user@host/path."
+                })
+            });
+            assert!(!use_folder.is_sensitive());
+
+            // A server that refuses the connection: the reason is shown
+            // and the address kept, and the pair keeps its own address.
+            address.set_text("sftp://root@127.0.0.1:9/");
+            click(&browser, "Connect");
+            let reason = wait(|| {
+                find(browser.as_ref(), &|l: &gtk::Label| {
+                    l.text().starts_with("Couldn’t list this folder. ")
+                        && l.text().len() > "Couldn’t list this folder. ".len()
+                })
+            });
+            assert!(reason.has_css_class("error"));
+            assert_eq!(address.text(), "sftp://root@127.0.0.1:9/");
+            assert!(!use_folder.is_sensitive());
+            assert_eq!(
+                entry.text(),
+                "sftp://server/~/Notes",
+                "browsing must not change the pair"
+            );
+
+            // A server that answers (linux/smoke.sh starts one): a folder
+            // opens from its row, and the listed folder is used.
+            if let Ok(server) = std::env::var("FOLDOVER_SFTP_ADDRESS") {
+                address.set_text(&server);
+                click(&browser, "Connect");
+                let listed = wait(|| {
+                    find(browser.as_ref(), &|r: &adw::ActionRow| {
+                        r.title() == "A" && r.is_mapped() && r.width() > 0
+                    })
+                });
+                listed.emit_by_name::<()>("activated", &[]);
+                wait(|| {
+                    find(browser.as_ref(), &|l: &gtk::Label| {
+                        l.text() == "No folders inside this one." && l.is_mapped()
+                    })
+                });
+                assert!(use_folder.is_sensitive());
+                click(&browser, "Use this folder");
+                let root = server.strip_suffix('/').unwrap_or(&server);
+                assert_eq!(entry.text(), format!("{root}/A"));
+            } else {
+                browser.close();
+            }
+            wait(|| {
+                ui.win
+                    .visible_dialog()
+                    .is_none_or(|dialog| dialog == form)
+                    .then_some(())
+            });
         }
         entry.set_text(&value);
     }
