@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A paired device that announces several network addresses is reached at
+  the next one when the first does not answer, and a remembered address
+  still works when discovery names a stale one.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

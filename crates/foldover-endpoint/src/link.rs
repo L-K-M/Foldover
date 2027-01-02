@@ -42,6 +42,9 @@ const WATCH_INACTIVITY: Duration = Duration::from_secs(90);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Longest wait for a paired Mac to answer a request, retry included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one advertised or remembered address may take to connect before
+/// trying the next one.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a final pairing message may take to reach the other Mac.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest name a peer may announce, in bytes.
@@ -587,22 +590,52 @@ impl PeerLink {
         if let Some(connection) = self.state().connections.get(&device) {
             return Ok(connection.clone());
         }
-        let advertised = self
-            .nearby()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|nearby| nearby.device == device)
-            .map(|nearby| nearby.address);
-        let address = advertised
-            .or_else(|| self.state().addresses.get(&device).copied())
-            .ok_or(LinkError::Unreachable)?;
+        let candidates = self.connection_candidates(device);
+        if candidates.is_empty() {
+            return Err(LinkError::Unreachable);
+        }
         let connection = self
-            .node
-            .dial(address, net_device(device))
+            .connect_any(device, &candidates)
             .await
-            .map_err(|_| LinkError::Unreachable)?;
+            .ok_or(LinkError::Unreachable)?;
         self.state().connections.insert(device, connection.clone());
         Ok(connection)
+    }
+
+    async fn connect_any(
+        &self,
+        device: DeviceId,
+        addresses: &[SocketAddr],
+    ) -> Option<PeerConnection> {
+        for &address in addresses {
+            if let Ok(Ok(connection)) =
+                tokio::time::timeout(ADDRESS_TIMEOUT, self.node.dial(address, net_device(device)))
+                    .await
+            {
+                return Some(connection);
+            }
+        }
+        None
+    }
+
+    /// Addresses discovered on the network for `device`, in the order
+    /// discovery ranked them (non-loopback first).
+    fn advertised_addresses(&self, device: DeviceId) -> Vec<SocketAddr> {
+        let Neighbourhood::Browsing(discovery) = &self.neighbourhood else {
+            return Vec::new();
+        };
+        discovery
+            .seen()
+            .into_iter()
+            .filter(|seen| DeviceId::from_bytes(*seen.device.as_bytes()) == device)
+            .flat_map(|seen| seen.addresses)
+            .collect()
+    }
+
+    fn connection_candidates(&self, device: DeviceId) -> Vec<SocketAddr> {
+        let advertised = self.advertised_addresses(device);
+        let remembered = self.state().addresses.get(&device).copied();
+        address_candidates(advertised, remembered)
     }
 
     /// Derive the code, exchange names, then wait for both decisions.
@@ -707,6 +740,20 @@ impl PeerLink {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Try advertised addresses before a remembered one, without repeats.
+fn address_candidates(
+    advertised: impl IntoIterator<Item = SocketAddr>,
+    remembered: Option<SocketAddr>,
+) -> Vec<SocketAddr> {
+    let mut candidates = Vec::new();
+    for address in advertised.into_iter().chain(remembered) {
+        if !candidates.contains(&address) {
+            candidates.push(address);
+        }
+    }
+    candidates
 }
 
 impl Drop for PeerLink {
