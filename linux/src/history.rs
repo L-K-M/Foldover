@@ -1,6 +1,8 @@
 use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
-use foldover_client::{self as agent, HistoryOutcome, HistoryTrigger, PairConfig, PairId, Side};
+use foldover_client::{
+    self as agent, HistoryOutcome, HistoryTrigger, PairConfig, PairId, PairSide, Side,
+};
 use gtk::glib;
 use std::rc::Rc;
 
@@ -26,48 +28,166 @@ fn dialog(ui: &Window, title: &str) -> (adw::Dialog, gtk::Box) {
     (dialog, body)
 }
 
-pub(super) fn show(ui: &Window, id: PairId) {
+/// Whether a run left files in an archive: the ones it removed or
+/// recovered. Files it replaced are archived too, but nothing counts them.
+pub(super) fn has_archived_files(archived: u64, recovered: u64) -> bool {
+    archived > 0 || recovered > 0
+}
+
+pub(super) fn show(ui: &Rc<Window>, pair: &PairConfig) {
     let (_, body) = dialog(ui, "Sync history");
+    let id = pair.id();
+    let pair = pair.clone();
     body.append(&gtk::Spinner::builder().spinning(true).build());
-    glib::spawn_future_local(async move {
-        let result = call(async move { agent::history(&SOCKET, id).await }).await;
-        clear(&body);
-        let history = match result {
-            Err(e) => return body.append(&label(&e)),
-            Ok(history) if history.runs.is_empty() => return body.append(&label("No syncs yet.")),
-            Ok(history) => history,
-        };
-        let rows = list();
-        for run in history.runs {
-            let trigger = match run.trigger {
-                HistoryTrigger::Manual => "Manual sync",
-                HistoryTrigger::Scheduled => "Scheduled sync",
-                HistoryTrigger::Undo => "Undo",
+    glib::spawn_future_local(glib::clone!(
+        #[strong]
+        ui,
+        async move {
+            let result = call(async move { agent::history(&SOCKET, id).await }).await;
+            clear(&body);
+            let history = match result {
+                Err(e) => return body.append(&label(&e)),
+                Ok(history) if history.runs.is_empty() => {
+                    return body.append(&label("No syncs yet."));
+                }
+                Ok(history) => history,
             };
-            let outcome = match run.outcome {
-                HistoryOutcome::Completed => "Completed",
-                HistoryOutcome::Cancelled => "Cancelled",
-                HistoryOutcome::Failed => "Failed",
-                HistoryOutcome::NeedsApproval => "Needs approval",
-            };
-            let mut details = format!(
-                "{trigger} · {outcome}\n{} copied · {} moved · {} updated · {} archived · {} recovered · {} conflicts · {} failed",
-                run.copied,
-                run.moved,
-                run.updated,
-                run.archived,
-                run.recovered,
-                run.conflicts,
-                run.failures
-            );
-            if let Some(message) = run.message {
-                details.push('\n');
-                details.push_str(&message);
+            let rows = list();
+            for run in history.runs {
+                let trigger = match run.trigger {
+                    HistoryTrigger::Manual => "Manual sync",
+                    HistoryTrigger::Scheduled => "Scheduled sync",
+                    HistoryTrigger::Undo => "Undo",
+                };
+                let outcome = match run.outcome {
+                    HistoryOutcome::Completed => "Completed",
+                    HistoryOutcome::Cancelled => "Cancelled",
+                    HistoryOutcome::Failed => "Failed",
+                    HistoryOutcome::NeedsApproval => "Needs approval",
+                };
+                let mut details = format!(
+                    "{trigger} · {outcome}\n{} copied · {} moved · {} updated · {} archived · {} recovered · {} conflicts · {} failed",
+                    run.copied,
+                    run.moved,
+                    run.updated,
+                    run.archived,
+                    run.recovered,
+                    run.conflicts,
+                    run.failures
+                );
+                if let Some(message) = run.message {
+                    details.push('\n');
+                    details.push_str(&message);
+                }
+                let entry = row(&date(run.started_ms), &details);
+                let archived = run
+                    .archive
+                    .clone()
+                    .filter(|_| has_archived_files(run.archived, run.recovered));
+                if let Some(name) = archived {
+                    let pair = pair.clone();
+                    let view = button("Archived files", &ui, move |ui| open_run(ui, &pair, &name));
+                    entry.add_suffix(&view);
+                    entry.set_activatable_widget(Some(&view));
+                }
+                rows.append(&entry);
             }
-            rows.append(&row(&date(run.started_ms), &details));
+            body.append(&rows);
         }
-        body.append(&rows);
-    });
+    ));
+}
+
+/// Open the files one run archived, from its result or its history row. A
+/// run archives in the folder that held what it replaced or removed, so
+/// look in each folder and ask only when both have some.
+pub(super) fn open_run(ui: &Rc<Window>, pair: &PairConfig, run: &str) {
+    let (sheet, body) = dialog(ui, "Archived files");
+    body.append(&gtk::Spinner::builder().spinning(true).build());
+    let pair = pair.clone();
+    let run = run.to_owned();
+    glib::spawn_future_local(glib::clone!(
+        #[strong]
+        ui,
+        async move {
+            let found = call(locate(pair.clone(), run.clone())).await;
+            clear(&body);
+            let found = match found {
+                Err(message) => return body.append(&label(&message)),
+                Ok(found) => found,
+            };
+            let [only] = found.as_slice() else {
+                if found.is_empty() {
+                    body.append(&label(
+                        "No archived files are left from this run. Foldover keeps archives for 30 days.",
+                    ));
+                } else {
+                    body.append(&folder_rows(&ui, &pair, &found, &run));
+                }
+                return;
+            };
+            sheet.set_title(&archived_in(only.side));
+            only.fill(&ui, &sheet, &body, &run);
+        }
+    ));
+}
+
+fn archived_in(folder: Side) -> String {
+    format!("Archived files in folder {}", side(PairSide::from(folder)))
+}
+
+/// The folders whose archive holds `run`.
+async fn locate(pair: PairConfig, run: String) -> Result<Vec<Archive>, agent::Error> {
+    let mut found = Vec::new();
+    for folder in [Side::Left, Side::Right] {
+        if pair.draft().unrecorded() == Some(folder) {
+            continue;
+        }
+        let archive = Archive {
+            id: pair.id(),
+            revision: pair.revision(),
+            side: folder,
+        };
+        let listed =
+            agent::archive_runs(&SOCKET, archive.id, archive.revision, archive.side).await?;
+        if listed.runs.iter().any(|entry| entry.name == run) {
+            found.push(archive);
+        } else if listed.more
+            && agent::archive_items(
+                &SOCKET,
+                archive.id,
+                archive.revision,
+                archive.side,
+                &run,
+                None,
+            )
+            .await
+            .is_ok()
+        {
+            // Older than the first thousand runs listed.
+            found.push(archive);
+        }
+    }
+    Ok(found)
+}
+
+/// One row per folder with files from the run.
+fn folder_rows(ui: &Rc<Window>, pair: &PairConfig, found: &[Archive], run: &str) -> gtk::ListBox {
+    let rows = list();
+    let run = run.to_owned();
+    for archive in found.iter().copied() {
+        let root = if archive.side == Side::Left {
+            pair.draft().left()
+        } else {
+            pair.draft().right()
+        };
+        let folder = row(&archived_in(archive.side), &path(root.as_bytes()));
+        let run = run.clone();
+        let view = button("View files", ui, move |ui| archive.items(ui, &run));
+        folder.set_activatable_widget(Some(&view));
+        folder.add_suffix(&view);
+        rows.append(&folder);
+    }
+    rows
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +260,12 @@ impl Archive {
 
     fn items(self, ui: &Rc<Window>, run: &str) {
         let (dialog, body) = dialog(ui, "Archived files");
+        self.fill(ui, &dialog, &body, run);
+    }
+
+    /// The run's archived files on this side, a page at a time, each with
+    /// its Put back button.
+    fn fill(self, ui: &Rc<Window>, dialog: &adw::Dialog, body: &gtk::Box, run: &str) {
         body.append(&label(
             "If the original path is taken, Foldover restores the item beside the newer file.",
         ));
@@ -234,5 +360,24 @@ impl Archive {
                 Ok(Page { rows, next })
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{archived_in, has_archived_files};
+    use foldover_client::Side;
+
+    #[test]
+    fn only_runs_that_archived_or_recovered_link_to_their_files() {
+        assert!(has_archived_files(1, 0));
+        assert!(has_archived_files(0, 1));
+        assert!(!has_archived_files(0, 0));
+    }
+
+    #[test]
+    fn archived_files_are_shown_with_their_folder() {
+        assert_eq!(archived_in(Side::Left), "Archived files in folder A");
+        assert_eq!(archived_in(Side::Right), "Archived files in folder B");
     }
 }

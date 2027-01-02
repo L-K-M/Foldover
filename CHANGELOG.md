@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 - Pair Linux computers and Macs on the local network, compare the code on
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
+- The Linux pair page and sync history open the files a sync archived
+  straight from its result or history row, and say which folder holds them.
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.

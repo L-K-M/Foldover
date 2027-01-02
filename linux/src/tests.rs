@@ -176,6 +176,62 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    // A sync that archived a file links to those files, from its result and
+    // from its history.
+    std::fs::remove_file(format!("{dir}/A/file-100")).unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Previewed { preview } => (preview.counts.archives == 1).then_some(()),
+            _ => None,
+        })
+    });
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    wait(|| {
+        ui.snapshot.borrow().as_ref().and_then(|s| match &s.status {
+            SyncStatus::Finished { result } => (result.archived == 1).then_some(()),
+            _ => None,
+        })
+    });
+    let file_in_the_archive = |dialog: &adw::Dialog| {
+        wait(|| {
+            find(dialog.upcast_ref(), &|row: &adw::ActionRow| {
+                row.title() == "file-100" && row.is_mapped()
+            })
+        });
+    };
+    click(&ui.detail, "View archived files");
+    let archived = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(archived.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Archived files in folder B" && label.is_mapped()
+        })
+    });
+    file_in_the_archive(&archived);
+    archived.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    wait(|| {
+        find(ui.tools.as_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Sync history")
+                && button.is_mapped()
+                && button.is_sensitive()
+        })
+    })
+    .emit_clicked();
+    let history = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(history.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Archived files") && button.is_mapped()
+        })
+    })
+    .emit_clicked();
+    let archived = wait(|| ui.win.visible_dialog().filter(|dialog| *dialog != history));
+    file_in_the_archive(&archived);
+    archived.close();
+    history.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
