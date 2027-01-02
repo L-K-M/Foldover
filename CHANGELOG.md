@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux pair editor says what each mode copies, keeps and archives.
+  Mirror points out that it also archives files that Foldover never synced.
 
 ### Fixed
 

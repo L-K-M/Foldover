@@ -170,19 +170,15 @@ impl Fields {
             .model(&gtk::StringList::new(&MODES.map(mode)))
             .selected(MODES.iter().position(|m| *m == selected).unwrap() as u32)
             .build();
-        let hint = |mode: &adw::ComboRow| {
-            mode.set_subtitle(match MODES[mode.selected() as usize] {
-                SyncMode::Sync => "Sync both ways.",
-                SyncMode::Backup { source: Side::Left } => "Keep extra files in B.",
-                SyncMode::Backup {
-                    source: Side::Right,
-                } => "Keep extra files in A.",
-                SyncMode::Mirror { source: Side::Left } => "Archive extra files in B.",
-                SyncMode::Mirror {
-                    source: Side::Right,
-                } => "Archive extra files in A.",
-            })
-        };
+        // Above the group, where a narrow window has room for the sentence.
+        // As the row's subtitle it squeezed the mode's name into "Two-…".
+        let hint = glib::clone!(
+            #[weak]
+            settings,
+            move |mode: &adw::ComboRow| {
+                settings.set_description(Some(effect(MODES[mode.selected() as usize])));
+            }
+        );
         hint(&mode);
         mode.connect_selected_notify(hint);
         settings.add(&mode);
@@ -500,6 +496,29 @@ fn warning(warning: PairWarning) -> String {
             "Cannot check folder {} against {pair_name}. Reconnect that pair first.",
             side(s)
         ),
+    }
+}
+
+/// What a mode copies, keeps and archives, in one or two sentences.
+fn effect(mode: SyncMode) -> &'static str {
+    match mode {
+        SyncMode::Sync => {
+            "Changes in either folder go to the other. A file deleted in one is archived in the other."
+        }
+        SyncMode::Backup { source: Side::Left } => {
+            "New and changed files go from A to B. Files only in B stay."
+        }
+        SyncMode::Backup {
+            source: Side::Right,
+        } => "New and changed files go from B to A. Files only in A stay.",
+        SyncMode::Mirror { source: Side::Left } => {
+            "B becomes a copy of A. Files only in B are archived, including ones Foldover never synced."
+        }
+        SyncMode::Mirror {
+            source: Side::Right,
+        } => {
+            "A becomes a copy of B. Files only in A are archived, including ones Foldover never synced."
+        }
     }
 }
 
