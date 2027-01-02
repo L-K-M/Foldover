@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
   the sync controls visible in long previews.
+- The Linux window's empty detail shows a first-run guide with the
+  background agent, pair creation and preview steps.
 - Fedora 45, Debian 13 and Ubuntu 24.04 packages include the desktop app,
   CLI and an optional systemd user service. GNOME Software can show
   Foldover’s icon and description.
