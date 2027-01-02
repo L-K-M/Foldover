@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, keyboard focus and arrow-key selection no longer jump back to
+  the pair list when a background refresh rebuilds it, and selecting the
+  pair already shown no longer reloads it.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
