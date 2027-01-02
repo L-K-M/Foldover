@@ -169,14 +169,19 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     let nav = horizontal();
     let back = gtk::Button::with_label("Previous");
     let next = gtk::Button::with_label("Next");
+    let retry = gtk::Button::with_label("Retry");
+    retry.add_css_class("suggested-action");
+    retry.set_visible(false);
     let count = label("");
     nav.append(&count);
     nav.append(&back);
     nav.append(&next);
+    nav.append(&retry);
     pane.append(&nav);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pane.append(&content);
     let cursors = Rc::new(std::cell::RefCell::new(vec![None]));
+    let generation = Rc::new(std::cell::Cell::new(0_u64));
     let load = Rc::new(load);
     let show = glib::clone!(
         #[weak]
@@ -189,16 +194,26 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
         back,
         #[weak]
         next,
+        #[weak]
+        retry,
         move |index: usize| {
+            generation.set(generation.get() + 1);
+            let request_generation = generation.get();
             nav.set_sensitive(false);
+            retry.set_visible(false);
             clear(&content);
             content.append(&gtk::Spinner::builder().spinning(true).build());
             let request = load(cursors.borrow()[index].clone());
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 cursors,
+                #[strong]
+                generation,
                 async move {
                     let result = request.await;
+                    if request_generation != generation.get() {
+                        return;
+                    }
                     clear(&content);
                     let mut cursors = cursors.borrow_mut();
                     cursors.truncate(index + 1);
@@ -209,12 +224,19 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
                                 cursors.push(Some(after));
                             }
                         }
-                        Err(reason) => content.append(&label(&reason)),
+                        Err(reason) => {
+                            let message = label(&format!("Couldn't load this page.\n{reason}"));
+                            message.add_css_class("error");
+                            content.append(&message);
+                            retry.set_visible(true);
+                        }
                     }
                     count.set_text(&format!("Page {}", index + 1));
                     back.set_sensitive(index > 0);
                     next.set_sensitive(cursors.len() > index + 1);
-                    nav.set_visible(index > 0 || next.is_sensitive() || cursors.len() > 1);
+                    nav.set_visible(
+                        index > 0 || next.is_sensitive() || cursors.len() > 1 || retry.is_visible(),
+                    );
                     nav.set_sensitive(true);
                 }
             ));
@@ -238,6 +260,13 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
             index.set(index.get() + 1);
             show(index.get());
         }
+    ));
+    retry.connect_clicked(glib::clone!(
+        #[strong]
+        show,
+        #[strong]
+        index,
+        move |_| show(index.get())
     ));
     show(0);
     pane
