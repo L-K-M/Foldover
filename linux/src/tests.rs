@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    recover_from_agent_trouble(&ui);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,43 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// One slow answer keeps the page. A stopped or outdated agent needs a
+/// person, and each gets the action that helps.
+fn recover_from_agent_trouble(ui: &Rc<Window>) {
+    wait(|| (!ui.busy.get()).then_some(()));
+    let page = ui.detail.content();
+    ui.display(Err(agent::Error::Timeout.into()));
+    assert!(ui.stale.is_revealed());
+    assert_eq!(ui.detail.content(), page);
+    ui.refresh(None);
+    wait(|| (!ui.busy.get()).then_some(()));
+    assert!(!ui.stale.is_revealed());
+    assert_eq!(ui.detail.content(), page);
+
+    let offers = |name: &str| {
+        let content = ui.win.content().unwrap();
+        find(&content, &|b: &gtk::Button| {
+            b.label().as_deref() == Some(name)
+        })
+        .is_some()
+    };
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    ui.display(Err(agent::Error::Io(refused).into()));
+    assert!(offers("Start agent") && !offers("Restart agent"));
+    ui.display(Err(Trouble::Outdated));
+    assert!(offers("Restart agent") && !offers("Start agent"));
+    let shown = ui.win.content();
+    ui.display(Err(Trouble::Outdated));
+    assert_eq!(
+        ui.win.content(),
+        shown,
+        "a repeated poll took the focus away"
+    );
+    click(&ui.win, "Try again");
+    wait(|| ui.snapshot.borrow().is_some().then_some(()));
+    wait(|| (!ui.busy.get()).then_some(()));
 }
 
 #[test]

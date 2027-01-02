@@ -50,13 +50,70 @@ fn main() -> glib::ExitCode {
 async fn call<T: Send + 'static>(
     request: impl Future<Output = Result<T, agent::Error>> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::spawn(request).await.map_err(|e| e.to_string())?.map_err(|error| match error {
+    tokio::spawn(request)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(explain)
+}
+
+fn explain(error: agent::Error) -> String {
+    match error {
         agent::Error::Remote { message, .. } => message,
         agent::Error::Io(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) =>
             "The background agent is unavailable.".into(),
         agent::Error::Timeout => "The agent took too long to reply. Refresh before retrying. Your last request may still finish.".into(),
         other => other.to_string(),
-    })
+    }
+}
+
+/// Why the window can't show the current state, by what would help.
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    /// No agent listens. Starting it helps.
+    Stopped(String),
+    /// Another version answers, as after an update. Restarting it helps.
+    Outdated,
+    /// An agent runs but didn't answer this time. Waiting helps, and what
+    /// the window shows is still the best there is.
+    Silent(String),
+}
+
+impl From<agent::Error> for Trouble {
+    fn from(error: agent::Error) -> Self {
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+        if agent::is_other_version(&error) {
+            return Self::Outdated;
+        }
+        match &error {
+            agent::Error::Io(io) if matches!(io.kind(), NotFound | ConnectionRefused) => {
+                Self::Stopped(explain(error))
+            }
+            _ => Self::Silent(explain(error)),
+        }
+    }
+}
+
+async fn current(selected: Option<PairId>) -> Result<Snapshot, Trouble> {
+    match tokio::spawn(load(selected)).await {
+        Ok(loaded) => loaded.map_err(Trouble::from),
+        Err(error) => Err(Trouble::Silent(error.to_string())),
+    }
+}
+
+/// Give a started agent a moment to bind its socket: Type=simple can
+/// return earlier.
+#[cfg(target_os = "linux")]
+async fn answered() -> Result<(), Trouble> {
+    let mut trouble = None;
+    for _ in 0..30 {
+        match tokio::spawn(agent::agent_status(&SOCKET)).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(error)) => trouble = Some(Trouble::from(error)),
+            Err(_) => (),
+        }
+        glib::timeout_future(Duration::from_millis(100)).await;
+    }
+    trouble.map_or(Ok(()), Err)
 }
 
 #[derive(PartialEq)]
@@ -106,6 +163,9 @@ struct Window {
     title: adw::WindowTitle,
     tools: gtk::Box,
     banner: adw::Banner,
+    /// Shown while the page can't be refreshed.
+    stale: adw::Banner,
+    trouble: RefCell<Option<Trouble>>,
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
@@ -165,6 +225,8 @@ impl Window {
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
         detail.add_top_bar(&banner);
+        let stale = adw::Banner::new("Foldover isn’t answering. This page may be out of date.");
+        detail.add_top_bar(&stale);
         let actions = horizontal();
         actions.set_margin_start(18);
         actions.set_margin_end(18);
@@ -186,6 +248,8 @@ impl Window {
             title,
             tools,
             banner,
+            stale,
+            trouble: RefCell::default(),
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
@@ -280,7 +344,7 @@ impl Window {
                 return;
             }
         }
-        let result = call(load(selected)).await;
+        let result = current(selected).await;
         if epoch == self.epoch.get() {
             self.display(result);
         }
@@ -311,7 +375,7 @@ impl Window {
             self,
             async move {
                 let result = work.await;
-                ui.display(call(load(ui.selected.get())).await);
+                ui.display(current(ui.selected.get()).await);
                 if let Some(content) = content {
                     content.set_sensitive(true);
                 }
@@ -329,15 +393,27 @@ impl Window {
         ));
     }
 
-    fn display(self: &Rc<Self>, result: Result<Snapshot, String>) {
+    fn display(self: &Rc<Self>, result: Result<Snapshot, Trouble>) {
         let state = match result {
             Ok(state) => state,
-            Err(message) => {
+            // A busy agent, or one slow disk, must not take away a review.
+            Err(Trouble::Silent(_)) if self.snapshot.borrow().is_some() => {
+                self.stale.set_revealed(true);
+                return;
+            }
+            Err(trouble) => {
                 self.snapshot.replace(None);
-                self.offline(&message);
+                // The next poll often finds the same. Keep the page, and
+                // with it the focus on its buttons.
+                if self.trouble.borrow().as_ref() != Some(&trouble) {
+                    self.offline(&trouble);
+                    self.trouble.replace(Some(trouble));
+                }
                 return;
             }
         };
+        self.stale.set_revealed(false);
+        self.trouble.replace(None);
         // Restore the split view after reconnecting. Libadwaita 1.5
         // rejects even the current child if it already has a parent.
         if self.split.parent().is_none() {
@@ -358,38 +434,63 @@ impl Window {
         self.snapshot.replace(Some(state));
     }
 
-    fn offline(self: &Rc<Self>, message: &str) {
+    fn offline(self: &Rc<Self>, trouble: &Trouble) {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
-        let page = adw::StatusPage::builder().icon_name("network-offline-symbolic")
-            .title("Connect to Foldover")
-            .description(glib::markup_escape_text(&format!("{message}\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed."))).build();
+        let (title, text) = match trouble {
+            _ if sandboxed() => (
+                "Connect to Foldover",
+                "Close Foldover and open it again to restart the agent.".into(),
+            ),
+            Trouble::Stopped(reason) => (
+                "Connect to Foldover",
+                format!(
+                    "{reason}\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed."
+                ),
+            ),
+            Trouble::Outdated => (
+                "Restart the agent",
+                format!(
+                    "The background agent is from another version of Foldover. Restart it to use version {}. Running syncs stop and continue afterwards.",
+                    agent::version()
+                ),
+            ),
+            Trouble::Silent(reason) => (
+                "Foldover isn’t answering",
+                format!("{reason}\n\nYour folders are unchanged by this window."),
+            ),
+        };
+        let page = adw::StatusPage::builder()
+            .icon_name("network-offline-symbolic")
+            .title(title)
+            .description(glib::markup_escape_text(&text))
+            .build();
         let actions = horizontal();
         actions.set_halign(gtk::Align::Center);
         actions.append(&button("Try again", self, |ui| ui.refresh(None)));
         #[cfg(target_os = "linux")]
         if !sandboxed() {
-            actions.append(&primary(button("Start agent", self, |ui| {
-                ui.perform(async {
-                    tokio::task::spawn_blocking(foldover_host::start_user_agent)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?;
-                    // Type=simple can return before the agent has bound its socket.
-                    for _ in 0..30 {
-                        if call(agent::agent_status(&SOCKET)).await.is_ok() {
-                            break;
+            type Control = fn() -> std::io::Result<()>;
+            let control: Option<(&str, Control)> = match trouble {
+                Trouble::Stopped(_) => Some(("Start agent", foldover_host::start_user_agent)),
+                Trouble::Outdated => Some(("Restart agent", foldover_host::restart_user_agent)),
+                Trouble::Silent(_) => None,
+            };
+            if let Some((name, control)) = control {
+                actions.append(&primary(button(name, self, move |ui| {
+                    ui.perform(async move {
+                        tokio::task::spawn_blocking(control)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())?;
+                        match answered().await {
+                            Err(Trouble::Outdated) => Err("An agent from another version is still running. If you started it yourself, stop it and try again.".into()),
+                            // The refresh that follows shows anything else.
+                            _ => Ok(()),
                         }
-                        glib::timeout_future(Duration::from_millis(100)).await;
-                    }
-                    Ok(())
-                });
-            })));
-        }
-        if sandboxed() {
-            page.set_description(Some(
-                "Close Foldover and open it again to restart the agent.",
-            ));
+                    });
+                })));
+            }
         }
         page.set_child(Some(&actions));
         view.set_content(Some(&page));

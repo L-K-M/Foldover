@@ -24,6 +24,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- After an update, the Linux window offers **Restart agent** when an older
+  agent is still running. **Start agent** had no effect there.
+- On Linux, one slow answer from a busy agent no longer replaces your
+  preview with the connection screen. The window says that the page may be
+  out of date and keeps it.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

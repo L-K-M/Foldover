@@ -27,7 +27,7 @@ use foldover_proto::local::{
     SYNC_UNDO, SyncItemQuery, SyncKey, SyncResolve, SyncRun,
 };
 use foldover_proto::local::{
-    DAEMON_RESUME, DAEMON_STATUS, Hello, PROTOCOL_VERSION, Request, SESSION_HELLO,
+    DAEMON_RESUME, DAEMON_STATUS, Hello, PROTOCOL_VERSION, Request, SESSION_HELLO, VERSION_MISMATCH,
 };
 use foldover_proto::local::{ENDPOINT_BROWSE, EndpointBrowse, NETWORK_SERVERS, NetworkServers};
 pub use foldover_proto::local::{NetworkServer, ServerFolderList, ServerFolderRecord};
@@ -58,6 +58,15 @@ use std::net::SocketAddr;
 /// The workspace version expected from the agent handshake and exposed to clients.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+const OTHER_VERSION: &str = "Agent version mismatch; restart the background agent";
+
+/// Whether the agent that answered is another version than this client, as
+/// after an update while it kept running. Only restarting it helps.
+pub fn is_other_version(error: &Error) -> bool {
+    matches!(error, Error::Protocol(OTHER_VERSION))
+        || matches!(error, Error::Remote { code, .. } if *code == VERSION_MISMATCH)
 }
 
 pub async fn agent_status(location: &SocketLocation) -> Result<DaemonStatus, Error> {
@@ -749,9 +758,7 @@ async fn call(
             .await?,
     )?;
     if hello.protocol_version != PROTOCOL_VERSION || hello.core_version != version() {
-        return Err(Error::Protocol(
-            "Agent version mismatch; restart the background agent",
-        ));
+        return Err(Error::Protocol(OTHER_VERSION));
     }
     let request = Request::call(2, method, params);
     if SLOW_METHODS.contains(&method) {
@@ -856,6 +863,21 @@ mod tests {
         let mut invalid = record;
         invalid["revision"] = json!(0);
         assert!(decode_pair(invalid).is_err());
+    }
+
+    #[test]
+    fn only_a_version_mismatch_asks_for_another_agent() {
+        let remote = |code| Error::Remote {
+            code,
+            message: String::new(),
+        };
+        assert!(is_other_version(&Error::Protocol(OTHER_VERSION)));
+        assert!(is_other_version(&remote(VERSION_MISMATCH)));
+        assert!(!is_other_version(&Error::Timeout));
+        assert!(!is_other_version(&Error::Protocol(
+            "Another protocol error"
+        )));
+        assert!(!is_other_version(&remote(VERSION_MISMATCH + 1)));
     }
 
     #[test]
