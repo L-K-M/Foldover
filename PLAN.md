@@ -644,7 +644,8 @@ and the peer endpoint remain P5 work.
   directly. GTK owns the main thread and Tokio runs agent calls.
   `foldover-host` exposes the Linux driver for starting the user service.
   The Debian package uses `dpkg-deb` and `dpkg-shlibdeps` with an opt-in
-  systemd user unit. Flatpak and portal integration remain future work.
+  systemd user unit. The Flatpak reaches folders only through the document
+  portal and runs its agent while its window is open.
 
 ## 5. Quality
 
@@ -711,8 +712,8 @@ Foldover/
 ├── Cargo.toml  Cargo.lock  rust-toolchain.toml  deny.toml
 ├── crates/            # §4.4
 ├── apple/             # Xcode project: app, agent embedding, extensions, FoldoverCore package
-├── linux/             # GTK app, Debian package and systemd user unit
-├── packaging/         # entitlements, LaunchAgent plist, deb/systemd
+├── linux/             # GTK app, Debian and RPM packages, Flatpak, systemd user unit
+├── packaging/         # LaunchAgent plist
 ├── scripts/           # build.sh (multi-target orchestrator), release.sh (lkm-release stub)
 ├── docs/              # research, ADRs
 └── .github/           # ci.yml, release.yml, nightly.yml, dependabot.yml, zai-code-review.yml
