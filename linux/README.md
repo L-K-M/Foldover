@@ -73,8 +73,9 @@ This project does not yet host a Linux update repository.
    version. **Keep both** saves a copy of B immediately after confirmation.
 4. Choose **Sync now** and confirm. If the plan changes, Foldover asks for
    another review. Check the result and the history button for failures.
-   The pair menu offers **Undo last sync** after a sync that copied or
-   archived files. **Browse archive** lets you put individual items back.
+   Choose **Undo** beside the result to reverse a sync that copied, moved
+   or archived files. **Browse archive** in the pair menu lets you put
+   individual items back.
 
 Press Ctrl+R to refresh or Ctrl+W to close the window. The CLI uses the same
 agent. See the [pair options](../README.md#pair-configuration) for

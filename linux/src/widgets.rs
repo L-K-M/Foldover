@@ -151,6 +151,16 @@ pub(super) fn path(bytes: &[u8]) -> String {
     out
 }
 
+/// "3 copied · 1 failed", leaving out what didn't happen.
+pub(super) fn counted(counts: &[(u64, &str)]) -> Option<String> {
+    let parts: Vec<_> = counts
+        .iter()
+        .filter(|(number, _)| *number > 0)
+        .map(|(number, what)| format!("{number} {what}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub(super) fn size(bytes: u64) -> String {
     glib::format_size(bytes).to_string()
 }

@@ -50,16 +50,23 @@ pub(super) fn show(ui: &Window, id: PairId) {
                 HistoryOutcome::Failed => "Failed",
                 HistoryOutcome::NeedsApproval => "Needs approval",
             };
-            let mut details = format!(
-                "{trigger} · {outcome}\n{} copied · {} moved · {} updated · {} archived · {} recovered · {} conflicts · {} failed",
-                run.copied,
-                run.moved,
-                run.updated,
-                run.archived,
-                run.recovered,
-                run.conflicts,
-                run.failures
-            );
+            let (recovered, failed) = match run.trigger {
+                HistoryTrigger::Undo => ("restored", "left unchanged"),
+                _ => ("recovered from an interrupted sync", "failed"),
+            };
+            let mut details = format!("{trigger} · {outcome}");
+            if let Some(done) = counted(&[
+                (run.copied, "copied"),
+                (run.moved, "moved"),
+                (run.updated, "updated"),
+                (run.archived, "archived"),
+                (run.recovered, recovered),
+                (run.conflicts, "left in conflict"),
+                (run.failures, failed),
+            ]) {
+                details.push('\n');
+                details.push_str(&done);
+            }
             if let Some(message) = run.message {
                 details.push('\n');
                 details.push_str(&message);

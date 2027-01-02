@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    undo_from_the_result(&ui, &dir);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,42 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// A rename is carried over without copying. Its result offers Undo.
+fn undo_from_the_result(ui: &Rc<Window>, dir: &str) {
+    assert!(
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "Sync finished" && r.subtitle().as_deref() == Some("102 copied")
+        })
+        .is_some()
+    );
+    std::fs::rename(format!("{dir}/A/file-1"), format!("{dir}/A/renamed")).unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| {
+        ui.snapshot
+            .borrow()
+            .as_ref()
+            .and_then(|s| match &s.status {
+                SyncStatus::Previewed { preview } => Some(preview.counts.moves == 1),
+                _ => None,
+            })
+            .filter(|moved| *moved)
+    });
+    click(&ui.detail, "Sync now");
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Sync now");
+    click(&ui.detail, "Undo");
+    assert!(std::fs::exists(format!("{dir}/B/renamed")).unwrap());
+    let approval = wait(|| ui.win.visible_dialog());
+    click(&approval, "Undo sync");
+    wait(|| {
+        find(ui.detail.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "Undo finished"
+        })
+    });
+    assert!(std::fs::exists(format!("{dir}/B/file-1")).unwrap());
+    std::fs::rename(format!("{dir}/A/renamed"), format!("{dir}/A/file-1")).unwrap();
 }
 
 #[test]
