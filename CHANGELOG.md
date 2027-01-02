@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux archive browser explains its 30-day recovery role, restores a
+  whole archived run, keeps the file list open after putting back one item,
+  and says when an item went beside a newer file.
 
 ### Fixed
 
