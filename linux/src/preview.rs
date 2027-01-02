@@ -536,13 +536,7 @@ impl Window {
                                 Choice::Both => agent::keep_both(&SOCKET, review.id, &bytes, review.token).await,
                                 Choice::Skip => agent::skip_once(&SOCKET, review.id, &bytes, review.token).await,
                             }
-                        }).await?;
-                        call(async move { agent::start_preview(&SOCKET, review.id).await })
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| format!(
-                                "The choice was saved, but the preview could not be refreshed: {error} Preview again before syncing."
-                            ))
+                        }).await.map(|_| ())
                     });
                 }
             });
