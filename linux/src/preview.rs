@@ -46,6 +46,8 @@ impl Window {
         clear(&self.tools);
         clear(&self.actions);
         self.detail.set_reveal_bottom_bars(false);
+        // The button of a connection problem goes with its banner.
+        self.banner.set_button_label(None);
         self.banner.set_revealed(false);
         let Some(pair) = state
             .pairs

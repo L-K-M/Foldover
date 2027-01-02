@@ -2,9 +2,8 @@
 //! battery, Low Power Mode, metered networks and power assertions.
 //! Depends on foldover-os. See PLAN.md §4.4.
 
-#[cfg(target_os = "linux")]
-pub use foldover_os::start_user_agent;
 pub use foldover_os::{NetworkCost, PowerMode, ThreadEffort, computer_name, local_time};
+pub use foldover_os::{restart_user_agent, start_user_agent};
 
 use std::io;
 

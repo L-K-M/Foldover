@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The Linux window keeps showing its last preview while the agent is busy
+  or unavailable and explains the problem in a banner. After a package
+  update it offers to restart a background agent that still runs the
+  previous version.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

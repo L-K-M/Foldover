@@ -50,13 +50,228 @@ fn main() -> glib::ExitCode {
 async fn call<T: Send + 'static>(
     request: impl Future<Output = Result<T, agent::Error>> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::spawn(request).await.map_err(|e| e.to_string())?.map_err(|error| match error {
+    attempt(request).await.map_err(explain)
+}
+
+/// `call` with the error kept, for the window to tell why the agent did
+/// not answer.
+async fn attempt<T: Send + 'static>(
+    request: impl Future<Output = Result<T, agent::Error>> + Send + 'static,
+) -> Result<T, agent::Error> {
+    tokio::spawn(request).await.map_err(agent::Error::Io)?
+}
+
+/// What an error from the agent means for the person.
+fn explain(error: agent::Error) -> String {
+    match error {
         agent::Error::Remote { message, .. } => message,
-        agent::Error::Io(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) =>
-            "The background agent is unavailable.".into(),
+        agent::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            "The background agent is unavailable.".into()
+        }
         agent::Error::Timeout => "The agent took too long to reply. Refresh before retrying. Your last request may still finish.".into(),
         other => other.to_string(),
-    })
+    }
+}
+
+/// What the window can ask systemd to do for the agent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AgentAction {
+    /// Start it for this login.
+    Start,
+    /// Stop and start it again, as when it still runs the previous version.
+    Restart,
+}
+
+impl AgentAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start agent",
+            Self::Restart => "Restart agent",
+        }
+    }
+}
+
+/// Ask systemd for `action`.
+async fn ask_systemd(action: AgentAction) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || systemctl(action))
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+}
+
+/// `systemctl` for the agent's service.
+fn systemctl(action: AgentAction) -> std::io::Result<()> {
+    match action {
+        AgentAction::Start => foldover_host::start_user_agent(),
+        AgentAction::Restart => foldover_host::restart_user_agent(),
+    }
+}
+
+/// Which side an update left behind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Behind {
+    /// The agent: restarting it finishes the update.
+    Agent,
+    /// The window: reopening it finishes the update.
+    Window,
+    /// The versions do not order, or the agent would not say.
+    Unknown,
+}
+
+/// The numbers of a dotted version such as `0.3.1`; `None` for other text.
+fn version_numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// Which of the two an update left behind, by the agent's version.
+fn left_behind(agent: Option<&str>) -> Behind {
+    let Some(agent) = agent else {
+        return Behind::Unknown;
+    };
+    let (window, agent) = (version_numbers(agent::version()), version_numbers(agent));
+    match (window, agent) {
+        (Some(window), Some(agent)) if window > agent => Behind::Agent,
+        (Some(window), Some(agent)) if window < agent => Behind::Window,
+        _ => Behind::Unknown,
+    }
+}
+
+/// The page shown while the window has nothing else to display.
+#[derive(Debug, Eq, PartialEq)]
+struct Page {
+    icon: &'static str,
+    title: String,
+    description: String,
+    action: Option<AgentAction>,
+}
+
+/// Why the agent did not answer, and so what to show and offer for it.
+#[derive(Debug, Eq, PartialEq)]
+enum AgentProblem {
+    /// The window and the agent run different versions, as after an update
+    /// replaced one of them. The agent's version, when it would say.
+    Versions { agent: Option<String> },
+    /// Nothing listens on the socket.
+    Away,
+    /// The agent is busy and answered too slowly; the next check may succeed.
+    Slow,
+    /// Anything else, already worded for the person.
+    Other(String),
+}
+
+impl AgentProblem {
+    async fn of(error: agent::Error) -> Self {
+        if agent::is_version_mismatch(&error) {
+            // The one call an agent of another version still answers.
+            let agent = agent::agent_version(&SOCKET).await.ok();
+            return Self::Versions { agent };
+        }
+        match error {
+            agent::Error::Io(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Self::Away
+            }
+            agent::Error::Timeout => Self::Slow,
+            other => Self::Other(explain(other)),
+        }
+    }
+
+    /// What to say, and whether systemd can fix it. The title also serves
+    /// as the banner over a window that still shows its last answer.
+    fn page(&self) -> Page {
+        let (icon, title, description, action): (&'static str, String, String, Option<AgentAction>) =
+            match self {
+                Self::Versions { agent } => {
+                    let name = agent.as_deref().unwrap_or("another version");
+                    let restart = can_start_agent()
+                        && !matches!(left_behind(agent.as_deref()), Behind::Window);
+                    let (title, todo) = match (left_behind(agent.as_deref()), can_start_agent()) {
+                        (Behind::Agent, true) => (
+                            "Foldover was updated. Restart the agent to finish the update.",
+                            "Restart the agent to finish the update. A sync in progress stops and resumes by itself.",
+                        ),
+                        (Behind::Window, _) => (
+                            "Foldover was updated. Close this window and open it again.",
+                            "Close Foldover and open it again to finish the update.",
+                        ),
+                        (_, false) => (
+                            "Foldover was updated. Restart the agent to finish the update.",
+                            "Close Foldover and open it again to restart the agent.",
+                        ),
+                        (_, true) => (
+                            "Foldover and its background agent run different versions.",
+                            "Restart the agent to finish an update. A sync in progress stops and resumes by itself. If this message stays, close Foldover and open it again.",
+                        ),
+                    };
+                    (
+                        "software-update-available-symbolic",
+                        title.into(),
+                        format!("This window is version {} and the background agent runs {name}.\n\n{todo}", agent::version()),
+                        restart.then_some(AgentAction::Restart),
+                    )
+                }
+                Self::Away if can_start_agent() => (
+                    "network-offline-symbolic",
+                    "The background agent is unavailable.".into(),
+                    "The background agent is unavailable.\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed.".into(),
+                    Some(AgentAction::Start),
+                ),
+                Self::Away => (
+                    "network-offline-symbolic",
+                    "The background agent is unavailable.".into(),
+                    "Close Foldover and open it again to restart the agent.".into(),
+                    None,
+                ),
+                Self::Slow => (
+                    "content-loading-symbolic",
+                    "The agent took longer to reply. Trying again.".into(),
+                    "The agent took too long to reply. Foldover keeps checking. Your last request may still finish.".into(),
+                    None,
+                ),
+                Self::Other(message) => (
+                    "network-offline-symbolic",
+                    "Connect to Foldover".into(),
+                    format!("{message}\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed."),
+                    can_start_agent().then_some(AgentAction::Start),
+                ),
+            };
+        Page {
+            icon,
+            title,
+            description,
+            action,
+        }
+    }
+}
+
+/// Whether the window can ask systemd for the agent. The Flatpak's agent
+/// lives and dies with its window.
+fn can_start_agent() -> bool {
+    cfg!(target_os = "linux") && !sandboxed()
+}
+
+/// The main menu, on the header bar of every page.
+fn main_menu() -> gtk::MenuButton {
+    let items = gio::Menu::new();
+    if !sandboxed() {
+        items.append(Some("Devices"), Some("win.devices"));
+    }
+    items.append(Some("Refresh"), Some("win.refresh"));
+    items.append(Some("About Foldover"), Some("win.about"));
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Main menu")
+        .primary(true)
+        .menu_model(&items)
+        .build()
 }
 
 #[derive(PartialEq)]
@@ -109,6 +324,12 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    /// The page shown while no snapshot is there to show.
+    page: RefCell<Option<Page>>,
+    /// The last answer is on screen although the agent stopped answering.
+    stale: Cell<bool>,
+    /// What the banner's button does for the agent.
+    agent_fix: Cell<Option<AgentAction>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -138,20 +359,7 @@ impl Window {
         let new = icon("list-add-symbolic", "New pair (Ctrl+N)");
         new.set_action_name(Some("win.new"));
         bar.pack_start(&new);
-        let menu = gio::Menu::new();
-        if !sandboxed() {
-            menu.append(Some("Devices"), Some("win.devices"));
-        }
-        menu.append(Some("Refresh"), Some("win.refresh"));
-        menu.append(Some("About Foldover"), Some("win.about"));
-        bar.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
-                .tooltip_text("Main menu")
-                .primary(true)
-                .menu_model(&menu)
-                .build(),
-        );
+        bar.pack_end(&main_menu());
         sidebar.add_top_bar(&bar);
         split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Foldover")));
 
@@ -165,6 +373,16 @@ impl Window {
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
         detail.add_top_bar(&banner);
+        // The first answer takes a moment; say so rather than show an empty window.
+        detail.set_content(Some(
+            &gtk::Spinner::builder()
+                .spinning(true)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .hexpand(true)
+                .vexpand(true)
+                .build(),
+        ));
         let actions = horizontal();
         actions.set_margin_start(18);
         actions.set_margin_end(18);
@@ -189,6 +407,9 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            page: RefCell::default(),
+            stale: Cell::new(false),
+            agent_fix: Cell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
@@ -212,6 +433,14 @@ impl Window {
                 .license("Released into the public domain under the Unlicense.")
                 .build()
                 .present(Some(&ui.win));
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.banner.connect_button_clicked(move |_| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(action) = ui.agent_fix.get()
+            {
+                ui.fix_agent(action);
+            }
         });
         ui.win.present();
         // Keep the controller alive only for the visible window. Background
@@ -280,9 +509,9 @@ impl Window {
                 return;
             }
         }
-        let result = call(load(selected)).await;
+        let result = attempt(load(selected)).await;
         if epoch == self.epoch.get() {
-            self.display(result);
+            self.display(result).await;
         }
     }
 
@@ -311,7 +540,7 @@ impl Window {
             self,
             async move {
                 let result = work.await;
-                ui.display(call(load(ui.selected.get())).await);
+                ui.display(attempt(load(ui.selected.get())).await).await;
                 if let Some(content) = content {
                     content.set_sensitive(true);
                 }
@@ -329,15 +558,13 @@ impl Window {
         ));
     }
 
-    fn display(self: &Rc<Self>, result: Result<Snapshot, String>) {
+    async fn display(self: &Rc<Self>, result: Result<Snapshot, agent::Error>) {
         let state = match result {
             Ok(state) => state,
-            Err(message) => {
-                self.snapshot.replace(None);
-                self.offline(&message);
-                return;
-            }
+            Err(error) => return self.failed(AgentProblem::of(error).await),
         };
+        self.page.replace(None);
+        self.agent_fix.set(None);
         // Restore the split view after reconnecting. Libadwaita 1.5
         // rejects even the current child if it already has a parent.
         if self.split.parent().is_none() {
@@ -350,7 +577,9 @@ impl Window {
         if changed {
             self.show_sidebar(&state);
         }
-        if previous.as_ref() != Some(&state) {
+        // The banner over the last answer goes with the view it was over.
+        let stale = self.stale.replace(false);
+        if previous.as_ref() != Some(&state) || stale {
             self.selected.set(state.active);
             self.show_pair(&state);
         }
@@ -358,42 +587,82 @@ impl Window {
         self.snapshot.replace(Some(state));
     }
 
-    fn offline(self: &Rc<Self>, message: &str) {
+    /// The agent did not answer. Keep the last good view and say so in a
+    /// banner, so a slow reply does not throw the person off the preview
+    /// being read; show a page only while there is nothing else to show.
+    fn failed(self: &Rc<Self>, problem: AgentProblem) {
+        let page = problem.page();
+        self.agent_fix.set(page.action);
+        if self.snapshot.borrow().is_some() {
+            self.stale.set(true);
+            self.banner.set_title(&page.title);
+            self.banner
+                .set_button_label(page.action.map(AgentAction::label));
+            self.banner.set_revealed(true);
+            return;
+        }
+        // Rebuilding the page would drop the keyboard's focus about every
+        // five seconds, for as long as the agent is away.
+        if self.page.borrow().as_ref() == Some(&page) {
+            return;
+        }
+        self.page.replace(Some(page));
+        self.show_page();
+    }
+
+    /// Replace the window with the page, until the agent answers again.
+    fn show_page(self: &Rc<Self>) {
+        let page = self.page.borrow();
+        let Some(page) = page.as_ref() else {
+            return;
+        };
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        let page = adw::StatusPage::builder().icon_name("network-offline-symbolic")
-            .title("Connect to Foldover")
-            .description(glib::markup_escape_text(&format!("{message}\n\nStart the agent for this login to manage your folders. Scheduled pairs can sync while the window is closed."))).build();
+        let bar = adw::HeaderBar::new();
+        bar.pack_end(&main_menu());
+        view.add_top_bar(&bar);
+        let status = adw::StatusPage::builder()
+            .icon_name(page.icon)
+            .title(page.title.as_str())
+            .description(glib::markup_escape_text(&page.description))
+            .build();
         let actions = horizontal();
         actions.set_halign(gtk::Align::Center);
         actions.append(&button("Try again", self, |ui| ui.refresh(None)));
-        #[cfg(target_os = "linux")]
-        if !sandboxed() {
-            actions.append(&primary(button("Start agent", self, |ui| {
-                ui.perform(async {
-                    tokio::task::spawn_blocking(foldover_host::start_user_agent)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?;
-                    // Type=simple can return before the agent has bound its socket.
-                    for _ in 0..30 {
-                        if call(agent::agent_status(&SOCKET)).await.is_ok() {
-                            break;
-                        }
-                        glib::timeout_future(Duration::from_millis(100)).await;
-                    }
-                    Ok(())
-                });
+        if let Some(action) = page.action {
+            actions.append(&primary(button(action.label(), self, move |ui| {
+                ui.fix_agent(action)
             })));
         }
-        if sandboxed() {
-            page.set_description(Some(
-                "Close Foldover and open it again to restart the agent.",
-            ));
-        }
-        page.set_child(Some(&actions));
-        view.set_content(Some(&page));
+        status.set_child(Some(&actions));
+        view.set_content(Some(&status));
         self.win.set_content(Some(&view));
+    }
+
+    /// Start the agent for this login, or restart one that still runs the
+    /// previous version, then wait for it to answer.
+    fn fix_agent(self: &Rc<Self>, action: AgentAction) {
+        self.perform(async move {
+            ask_systemd(action).await.map_err(|e| e.to_string())?;
+            // Type=simple returns before the agent has bound its socket,
+            // and a restart closes the old one before the new one opens.
+            let mut last = None;
+            for _ in 0..50 {
+                match attempt(agent::agent_status(&SOCKET)).await {
+                    Ok(_) => return Ok(()),
+                    Err(error) => last = Some(error),
+                }
+                glib::timeout_future(Duration::from_millis(100)).await;
+            }
+            Err(match last {
+                Some(error) if agent::is_version_mismatch(&error) => {
+                    "The agent still runs the previous version. systemd restarts only an agent it started. Quit one started from a terminal, start it again, then choose Try again."
+                }
+                _ => {
+                    "The agent did not answer after starting. To see why, run systemctl --user status foldoverd.service in a terminal."
+                }
+            }
+            .to_owned())
+        });
     }
 
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {

@@ -230,3 +230,129 @@ fn paths_remain_unambiguous() {
     assert_ne!(path(b"/work/\xff"), path(b"/work/\\xff"));
     assert_eq!(path("A&B/ä".as_bytes()), "A&B/ä");
 }
+
+fn away(error: std::io::ErrorKind) -> agent::Error {
+    agent::Error::Io(std::io::Error::from(error))
+}
+
+#[test]
+fn a_window_newer_than_the_agent_offers_a_restart() {
+    let page = AgentProblem::Versions {
+        agent: Some("0.0.1".into()),
+    }
+    .page();
+    assert_eq!(
+        page.title,
+        "Foldover was updated. Restart the agent to finish the update."
+    );
+    assert_eq!(
+        page.action,
+        can_start_agent().then_some(AgentAction::Restart)
+    );
+    assert!(
+        page.description.starts_with(&format!(
+            "This window is version {} and the background agent runs 0.0.1.",
+            agent::version()
+        )),
+        "{}",
+        page.description
+    );
+    // A restart interrupts a sync, and says so.
+    assert_eq!(
+        page.description.contains("stops and resumes"),
+        can_start_agent()
+    );
+}
+
+#[test]
+fn a_window_older_than_the_agent_asks_to_be_reopened() {
+    let page = AgentProblem::Versions {
+        agent: Some("99.0.0".into()),
+    }
+    .page();
+    assert_eq!(
+        page.title,
+        "Foldover was updated. Close this window and open it again."
+    );
+    // Restarting cannot help, so nothing offers it.
+    assert_eq!(page.action, None);
+    assert!(
+        page.description
+            .contains("Close Foldover and open it again to finish the update.")
+    );
+}
+
+#[test]
+fn an_agent_that_would_not_say_its_version_still_offers_a_restart() {
+    let page = AgentProblem::Versions { agent: None }.page();
+    assert!(page.description.contains("runs another version."));
+    assert_eq!(
+        page.action,
+        can_start_agent().then_some(AgentAction::Restart)
+    );
+}
+
+#[test]
+fn a_busy_agent_is_not_mistaken_for_a_missing_one() {
+    assert_eq!(AgentProblem::Slow.page().action, None);
+    assert!(AgentProblem::Slow.page().title.contains("Trying again"));
+    let missing = AgentProblem::Away.page();
+    assert_eq!(missing.title, "The background agent is unavailable.");
+    assert_eq!(
+        missing.action,
+        can_start_agent().then_some(AgentAction::Start)
+    );
+    let other = AgentProblem::Other("Folder B. No space left on device".into()).page();
+    assert!(
+        other
+            .description
+            .starts_with("Folder B. No space left on device\n\n")
+    );
+}
+
+#[test]
+fn versions_order_by_their_numbers_not_their_text() {
+    assert!(version_numbers("0.3.10") > version_numbers("0.3.9"));
+    assert_eq!(version_numbers("0.3.1"), Some(vec![0, 3, 1]));
+    for text in ["0.3.x", "preview", ""] {
+        assert_eq!(version_numbers(text), None, "{text}");
+    }
+    assert_eq!(left_behind(Some("0.0.1")), Behind::Agent);
+    assert_eq!(left_behind(Some("99.0.0")), Behind::Window);
+    assert_eq!(left_behind(Some("preview")), Behind::Unknown);
+    assert_eq!(left_behind(None), Behind::Unknown);
+}
+
+#[test]
+fn errors_are_worded_for_the_person() {
+    assert_eq!(
+        explain(agent::Error::Timeout),
+        "The agent took too long to reply. Refresh before retrying. Your last request may still finish."
+    );
+    assert_eq!(
+        explain(away(std::io::ErrorKind::ConnectionRefused)),
+        "The background agent is unavailable."
+    );
+    assert_eq!(
+        explain(away(std::io::ErrorKind::PermissionDenied)),
+        "Agent I/O: permission denied"
+    );
+}
+
+/// What needs no socket: which problem each error names.
+#[test]
+fn errors_name_their_problem() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    assert_eq!(
+        runtime.block_on(AgentProblem::of(agent::Error::Timeout)),
+        AgentProblem::Slow
+    );
+    assert_eq!(
+        runtime.block_on(AgentProblem::of(away(std::io::ErrorKind::NotFound))),
+        AgentProblem::Away
+    );
+    assert_eq!(
+        runtime.block_on(AgentProblem::of(away(std::io::ErrorKind::PermissionDenied))),
+        AgentProblem::Other("Agent I/O: permission denied".into())
+    );
+}

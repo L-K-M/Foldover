@@ -642,7 +642,8 @@ and the peer endpoint remain P5 work.
 - **Platform code** lives only inside driver crates (`#[cfg(target_os)]`).
 - **The [Linux desktop preview](linux/README.md)** links `foldover-client`
   directly. GTK owns the main thread and Tokio runs agent calls.
-  `foldover-host` exposes the Linux driver for starting the user service.
+  `foldover-host` exposes the Linux driver for starting the user service and
+  for restarting it after an update.
   The Debian package uses `dpkg-deb` and `dpkg-shlibdeps` with an opt-in
   systemd user unit. Flatpak and portal integration remain future work.
 
