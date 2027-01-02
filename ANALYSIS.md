@@ -12,6 +12,30 @@ Resolved entries, obsolete PR result tables, findings implemented in open PRs
 209–211 and 213–228, and work merged through PR 212 are omitted. Feature PRs
 remain open for owner review unless already merged.
 
+Linux consolidation 2 January 2027: session 08 reviewed the native GTK port at
+`eba03750` and added the Linux desktop section below. Open PRs 334 and 335 are
+implementation evidence, not merged delivery. Their CI was still queued when
+this section was prepared; update that status from the PRs before release.
+
+A later pass (session 06) added the LIN-08-18–LIN-08-27 entries and marked the
+partial deliveries from open PRs 342, 367 and 368 in the relevant LIN
+entries. Findings already covered elsewhere are not repeated: the menu and
+shortcut help is covered by LIN-08-06, the archive run counts/bytes are covered
+by LIN-08-10, and the novel ideas are retained in their existing
+SOL/F-STEP/MIMO entries.
+
+A further pass (session 09) added an engine-level Linux section: findings on
+mounted shares and inotify that no earlier pass covered, and what running and
+rendering the real window showed. Its twelve open PRs are listed there as
+implementation evidence, not merged delivery; the entries they advance say so.
+
+Session 10 (r270102-10) added the final section below. Its eight PRs (336, 357,
+358 and 360–364) were open and unmerged at consolidation. Every final revision
+had aggregate CI success and zero actionable findings on its latest automated
+review. These are implementation alternatives, not merged delivery; several
+overlap earlier PRs, so the reconciliation notes are part of the backlog.
+
+
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
 files and interrupted large transfers. Linux source and CI evidence, simulations
 and microbenchmarks do not qualify physical NAS behavior, native frame time,
@@ -35,6 +59,696 @@ quarantine metadata issue below has independent native reproduction.
 Preserve the single-writer engine, review-token approvals, endpoint-local
 archives and layer boundaries. Automatic manual and scheduled runs are an
 explicit owner decision (PLAN.md §3.6); optional UI ideas do not override it.
+
+## Linux desktop review, 2027-01-02
+
+Baseline: `eba0375026490567c3e57823fede6599306a98f6`. The review read all of
+`linux/src`, Linux packaging and smoke scripts, Linux CI, the relevant
+protocol/client/service paths, and the UX review, platform, states/copy and
+LLM UI Smells guides. It used public source and synthetic data only. The
+macOS review host had no GTK4/libadwaita development files, Xvfb or running
+container runtime, so it did not render the Linux window. Treat visual and
+frame-time statements as source evidence until Linux CI and a human desktop
+check reproduce them.
+
+### LIN-08-02: Stable, cached preview pages
+
+Delivered in open PR 335, final reviewed commit `1cbee9d`, not merged at
+consolidation.
+
+Evidence: `widgets::pages` previously cleared rows for every request, had no
+response generation, and refetched Previous. A replaced filter could leave an
+obsolete request running. The pager now invalidates responses on navigation and
+when its controls are destroyed, ignores stale responses before widget access,
+and retains at most eight page widget trees. Previous/Next reuse cached pages.
+This bounds widget retention but does not cancel the agent RPC itself.
+
+Verification: the smoke test uses distinct synthetic pages, verifies cached
+Previous issues no second load for page one, checks that only one page's rows
+remain, and checks that a delayed response for a destroyed pager stays detached.
+Generation unit tests cover navigation and pager destruction. The reviewer found
+a real cache-hit defect: the current page was not cleared before appending the
+cached page. Commit `1cbee9d` fixes it and strengthens the regression. Linux CI
+and rendered verification remain required.
+
+Session 10 alternative: open PR 357, final `83bc2d4`, adds a text Retry control,
+preserves the failed cursor, disables Next after an error and rejects stale
+responses with a generation counter. Its corrected test-only revision first
+reproduced the missing Retry dead end; the final revision passed aggregate CI
+and had zero actionable review findings. It does not implement PR 335's bounded
+page cache or PR 372's below-row navigation. Reconcile all three. A delayed
+older response arriving after Retry, and closing the owner during a request,
+remain explicit acceptance cases.
+
+### LIN-08-03: Scope busy state instead of disabling the window
+
+usability and responsiveness — important
+
+Also advanced by open PR 393 (session 09): the pair editor keeps its dialog
+legible while it waits on the agent (spinner beside Save, a status line under
+the form). `Window::perform` still makes the whole window insensitive.
+
+Evidence: `Window::perform` makes the entire window content insensitive until
+its work and follow-up catalog load finish (`linux/src/main.rs`). Slow SFTP
+checks and confirmation dialogs therefore block reading, copying paths and
+navigation. This blocks input; it is not evidence that Tokio work blocks GTK's
+main loop.
+
+Fix: disable only conflicting controls for the active operation, preserve focus
+explicitly, and keep other pairs and paths readable. Show busy state beside the
+initiating action and prevent duplicate writes to the same pair.
+
+Acceptance: a delayed synthetic remote check leaves another pair and copyable
+paths usable; duplicate Save/Preview for one operation is prevented; keyboard
+focus returns to the initiating control.
+
+Session 11 evidence: selecting a pair also goes through `Window::perform`, so
+arrow keys pressed while the next pair loads are lost. `perform` ignores a
+request while another one runs. Keep the sidebar usable and load the last
+selection when the current request ends. Acceptance: press Down five times in
+quick succession with a delayed agent and land on the fifth pair.
+
+Session 11 also saw the window content grey out completely behind every
+confirmation, on top of the dialog's own dim.
+
+### LIN-08-04: Expose existing safety options in the Linux editor
+
+missing features — important
+
+Evidence: `linux/src/editor.rs` exposes mode, schedule, approval, three metadata
+policies and exclusions, but preserves without editing size/age limits,
+bandwidth, canary/gate and other engine options. The README redirects advanced
+configuration to the CLI.
+
+Fix: add grouped advanced rows backed by existing typed setters. Preserve
+options the UI does not expose and explain options that affect recovery or
+automatic execution.
+
+Acceptance: every exposed option round-trips through edit/save/reopen; hidden
+options remain byte-for-byte equivalent; invalid input stays in the form with an
+inline, focusable error.
+
+### LIN-08-05: Keep folder direction visible in every preview row
+
+usability and visual layout — important
+
+Evidence: rows and confirmations say Copy to A/B or Archive in A/B. The roots
+are above a long scrolling preview, so users must remember which physical folder
+each letter means, especially for reverse backup and mirror.
+
+Fix: use Source/Destination for one-way modes and pair compact A/B identifiers
+with the folder basename or a persistent route line. Keep filenames primary.
+
+Acceptance: at 380px and wide widths, every destructive row identifies the
+affected folder without hiding the filename; confirmation and completion use
+the same names.
+
+### LIN-08-06: Add preview search and keyboard guidance
+
+missing features and accessibility — important
+
+Evidence: Linux offers Previous/Next and Only conflicts, but no path search or
+shortcut legend. The protocol supports a path cursor and kind filter, not a path
+query. This is the Linux instance of SOL-04; retain that entry as the shared
+server-side search design rather than creating a second implementation plan.
+
+Fix: implement SOL-04's token-bound server-side path filter, then Ctrl+F and a
+compact shortcut section in the main menu. Until then, disclose loaded-page
+scope and never imply that an unseen page has no matches.
+
+Acceptance: find a synthetic match beyond row 10,000 without downloading prior
+pages; stale tokens fail; no-results and failed-search states remain distinct;
+the core review flow works by keyboard with visible, restored focus.
+
+Session 11: open PR 352 replaces Only conflicts with a filter for each kind of
+change. Path search is still open.
+
+### LIN-08-07: Make long previews an adaptive workspace
+
+visual issues and layout problems — nice-to-have
+
+Evidence: roots, summary, failures and the change pager share one vertically
+scrolled clamped box (`linux/src/preview.rs`). The persistent action bar is
+useful, but many failures can push changes far down. Editor/history dialogs use
+fixed content sizes. No screenshot established clipping on the review host.
+
+Fix: keep summary and primary action prominent, let the change list expand, and
+move roots/recovery detail into a compact disclosure or width-aware pane. Use
+libadwaita containers rather than nested cards.
+
+Acceptance: render 100 failures plus 100 changes at 380px, 1000px and large text;
+the current filter, primary action and recovery control remain reachable without
+losing the filename or outcome.
+
+### LIN-08-08: State evidence completeness and archive reachability
+
+usability and missing features — important
+
+Evidence: a preview can combine a bounded item/failure page with a much larger
+failure total. Linux says only Showing the most recent archives when the
+service's run cap is reached. This extends SOL-08 and SOL-10; use those entries
+for the protocol and recovery design.
+
+Fix: label evidence complete, partial or stale beside the summary; show bounded
+versus total failures; add archive date narrowing and run cursors. Keep filters
+and input on failed requests.
+
+Acceptance: a synthetic scan with more failures than the response bound states
+both numbers; an empty filtered result offers clear; an archive older than the
+first 1,000 runs is reachable without loading every run.
+
+### LIN-08-09: Preserve navigation context when the agent is offline
+
+usability and visual design — nice-to-have
+
+Status: partially delivered in open PR 368. The offline status now replaces only
+the detail content, so the split view, sidebar and window chrome remain. The
+remaining fix items (retain the last known sidebar, distinguish stopped,
+starting, unavailable and safe mode) stay open.
+
+Also advanced by open PR 370 (session 09): the last answer stays on screen
+under a banner with **Start agent**; a page replaces the window only when
+nothing is shown, and is rebuilt only when its content changes, so keyboard
+focus survives. Stopped, starting and safe-mode states stay open.
+
+Evidence: `Window::offline` replaces the whole split view with a status page,
+discarding the selected pair and sidebar. Native recovery offers Start agent;
+Flatpak asks the user to close and reopen.
+
+Fix: retain the last known sidebar in a clearly stale/offline state where safe,
+and place one contextual recovery action beside the error. State that folders
+are unchanged and distinguish stopped, starting, unavailable and safe mode.
+
+Acceptance: disconnecting the agent does not destroy navigation context;
+reconnection restores the selection; recovery is keyboard reachable; no stale
+status is presented as current.
+
+Session 11: open PR 351 keeps the page under a banner when a running agent
+doesn't answer. Keeping the sidebar while the agent is stopped is still open.
+
+### LIN-08-10: Make Linux history and archives scannable
+
+visual issues and usability — nice-to-have
+
+Status: partial delivery in open PR 342. The empty archive and history states
+now add explanatory lines.
+
+Evidence: each history row carries seven counters and an optional message in a
+long subtitle. Archive rows show a date while the run name is tooltip-only.
+This extends MUSE-05g's archive counts/bytes proposal to Linux.
+
+Fix: lead with outcome and time, show only relevant counters, keep full detail
+in an expander, and make archive run names/counts visible without hover.
+
+Acceptance: mixed completed, failed and needs-approval history is scannable at
+520px and large text; outcome and exact time are not ellipsized; archive runs
+can be distinguished by keyboard.
+
+Session 11: open PR 349 leaves zero counts out of history and names the counts
+of an undo correctly. Archive run names and counts are still open.
+
+### LIN-08-11: Pair destructive choices with accessible outcome labels
+
+usability and accessibility — nice-to-have
+
+Evidence: ordinary row actions use an icon-only Options button with a tooltip;
+conflicts use Resolve. Keep A/Keep B and Skip once share one response list.
+Confirmations otherwise name their actions well. This extends MIMO-19's
+folder-naming work.
+
+Fix: announce file and outcome, separate Skip from version choices, and name the
+affected folder in the confirmation. Preserve review-token binding and avoid
+adding confirmation to reversible navigation.
+
+Acceptance: a screen reader announces more than Options; confirmation repeats
+the selected action and folder; cancellation preserves the preview.
+
+Session 10: open PR 358, final `71c157e`, adds actual roots and Source/Destination
+roles to Sync and Undo confirmations, and the item plus roots to Keep both. The
+context is selectable inside a bounded scrolling details area. Aggregate CI
+passed and the latest review had zero actionable findings. Accessible row names
+and maximum-length/non-UTF-8 layout at 200% text remain unverified. Reconcile
+with PRs 346 and 347 and with LIN-09-15's conditional archive wording.
+
+### LIN-08-12: Qualify Linux accessibility and native appearance
+
+accessibility and aesthetics — important before release
+
+Evidence: status uses symbolic icons plus `accent`, `warning`, `error` and
+`dim-label`; text descriptions are present, which is good. The smoke test
+disables animations but does not check contrast, reduced motion, accessible
+names or large-text layout. SOL-14 remains the shared semantic-palette design.
+
+Fix: use libadwaita semantic colors, keep text cues for every state, and verify
+GNOME light/dark, high contrast and reduced motion. Avoid custom gradients,
+decorative pulsing status dots and a web-style card grid.
+
+Acceptance: rendered body text and essential controls meet WCAG AA; status is
+understandable without color; reduced motion keeps content and progress visible;
+keyboard and VoiceOver complete preview, approval, cancel and recovery.
+
+### LIN-08-13: Clarify Linux service and update recovery
+
+general issues and usability — nice-to-have
+
+Partly delivered by open PR 370 (session 09): an agent of another version
+gets a page with **Restart agent** (`systemctl --user try-restart`), the two
+versions named, and advice to reopen when the window is the older one;
+systemctl's complaints say what happened and what to do. A service status
+section and an in-app automatic-startup choice stay open (LIN-09-08).
+
+Evidence: native updates require finishing jobs, closing the app, installing
+and restarting the user service manually. The launcher is not D-Bus activatable;
+the offline view is the service-recovery entry point. Flatpak intentionally has
+no unattended service.
+
+Fix: add an Agent status section distinguishing not installed, stopped,
+starting, unavailable and safe mode. Offer restart only when idle and keep
+automatic startup an explicit choice. Put update interruption guidance in the
+app as well as the README.
+
+Acceptance: a user can identify the service state and safely recover; restart
+is unavailable during active jobs with an explanation; package upgrade, removal
+and Flatpak reopen preserve expected pair and archive behavior.
+
+Session 11: open PR 351 detects an agent from another version and offers Restart
+agent. It warns that running syncs stop and continue afterwards, but doesn't
+block the restart. The restart needs a check on an installed package.
+
+### LIN-08-14: Keep pairing decisions stable while polling
+
+usability and security communication — nice-to-have
+
+Evidence: the Devices dialog rebuilds its body on status changes and waits up
+to two seconds for an action while polling (`linux/src/devices.rs`). A user
+reading the six-digit code can miss that action window. Pending requests and
+paired-device sections have similar visual weight. The command channel holds
+one action during the status/shares fetch, and `command` ignores a failed
+`try_send`, so a click can disappear without feedback.
+
+Fix: preserve the pending section across unrelated refreshes, keep code and
+decisions together, and allow more time while the user interacts. A polling
+timeout must never reject a pairing request.
+
+Acceptance: reading for more than two seconds does not lose a pending request;
+the code comparison remains visible and keyboard reachable; long device names
+do not hide Pair or Forget. Delay the fetch, activate twice, expire a pending
+pairing and close during folder selection. Verify one visible outcome per
+accepted command, no action on a different device and no orphaned prompt.
+Disable the relevant control when a command queues and revalidate its target
+on receipt.
+
+### LIN-08-15: Offer a usable path for non-UTF-8 pairs
+
+bugs and internationalization — nice-to-have
+
+Evidence: Linux displays escaped non-UTF-8 paths but refuses to open their pair
+in the editor and redirects to the CLI. The engine preserves the bytes; this is
+a documented editor limitation, not evidence of data loss.
+
+Fix: add byte-preserving fields with separate display escaping, or explain the
+limitation before editing and offer a copyable CLI command.
+
+Acceptance: a synthetic non-UTF-8 pair opens without altering stored bytes or
+provides a usable migration path rather than a dead-end error.
+
+### LIN-08-16: Measure GTK responsiveness with synthetic large jobs
+
+performance and release readiness — important
+
+Evidence: `linux/smoke.sh` checks correctness at 1280x900 and the test resizes
+to 380x580, but neither measures frame time or a long-running operation. Shared
+engine microbenchmarks do not qualify GTK.
+
+Fix: add a deterministic synthetic-response benchmark for 100, 1,000 and
+10,000 visible rows, delayed page loads and frequent progress updates. Record
+input latency, frame gaps, main-context iterations, RSS, hardware and build SHA.
+
+Acceptance: retain before/after measurements for LIN-08-01 and LIN-08-02; no
+dropped input during a 10-second simulated slow operation; report measurements
+instead of inferring speed from code.
+
+### LIN-08-17: Restrained Linux visual signature and recovery affordance
+
+novel, delightful, or quirky ideas worth trying — nice-to-have
+
+Status: partial delivery in open PR 367. The no-pair detail now shows a
+first-run guide with steps for turning on the agent, creating a pair and
+previewing then syncing.
+
+Evidence: the empty state and completion already have clear actions and a
+result summary. There is no durable visual identity beyond the app icon and
+standard libadwaita styling.
+
+Optional ideas: use a restrained two-page fold motif only in empty/completion
+states; show a compact `Photos → NAS` route derived from the real pair; add a
+Browse archive affordance only when a run archived or replaced files. Do not
+animate while idle. A completion settle belongs with STEP-completion's
+Reduce-Motion contract, and Copy receipt belongs with SOL26-21; templates and
+dropped-file dry runs remain MUSE-06g and MIMO-25c rather than duplicate Linux
+entries.
+
+Acceptance: every flourish communicates identity, direction or a real recovery
+path; reduced motion removes animation without losing content; no decorative
+telemetry or second success surface competes with the result.
+
+Session 11: open PR 349 adds the result row that this affordance would join.
+
+### LIN-08-18: Name-clash conflict rows give no actionable guidance
+
+bugs and usability — nice-to-have
+
+Evidence: for `SyncAction::Conflict` with `SyncConflict::NameClash`, the choice
+list is empty so the row shows no menu, and the description only says
+"Name conflict · Rename one of these files" (`linux/src/preview.rs`).
+
+Fix: keep the row without a choice menu: the service rejects any choice for a
+name clash. Add a hint in the detail, for example "Name clashes need a
+rename in one folder; preview again after renaming."
+
+Acceptance: a preview containing a name clash shows the hint; the row still
+offers no Keep/Skip options.
+
+### LIN-08-19: The editor does not detect identical or nested folders before Save
+
+general issues — medium
+
+Evidence: the folder rows are plain entry rows, and `Fields::draft` only parses
+the roots with `PairRoot::from_bytes`; the identical/overlap checks run later
+in the engine's pair validation, so an invalid pair is discovered only after
+Save and then through a warning dialog (`linux/src/editor.rs`).
+
+Fix: compare the two roots locally for equality and containment (reuse the
+engine's pair validation where it is exposed) and show a live warning next to
+the folder rows, in the same style as the existing SFTP trust notice.
+
+Acceptance: picking the same folder twice (or a nested one) shows a warning
+before Save; the engine warning remains as a backstop.
+
+### LIN-08-20: The editor validates the schedule time only on Save
+
+general issues — nice-to-have
+
+Evidence: the schedule row parses its time only in `Fields::draft` at save time,
+so an invalid value in the "Local time (HH:MM)" row surfaces only after
+clicking Save, in the bottom problem label (`linux/src/editor.rs`).
+
+Fix: validate the time row when its text changes to a complete-but-invalid
+value or when the row loses focus, and show an inline error; keep the
+save-time check.
+
+Acceptance: typing an invalid time in that row shows an inline error
+without saving; the existing parse_time tests still pass.
+
+### LIN-08-21: An idle window reloads the whole catalog about every five seconds
+
+performance — medium
+
+Evidence: the poll loop sleeps in 350 ms steps and breaks only when a job is
+working or the window hides; `poll` calls `load` when nothing is working, and
+`load` fetches agent status, automation status, every pair (paged) and the
+selected pair's sync status (`linux/src/main.rs`).
+
+Fix: adaptive cadence (short while a job works, much longer when idle) or
+event-driven refresh. At minimum do not refetch all pairs when only the
+selected pair's status changed.
+
+Acceptance: with nothing running, the idle cadence is at least an order of
+magnitude longer than while a job works; no UI churn from equal snapshots.
+
+### LIN-08-22: The "Only conflicts" toggle is hidden when every listed item is a conflict, and the filtered scope is not stated
+
+visual/layout and aesthetics — low
+
+Evidence: the checkbox is added only when
+`counts.conflicts > 0 && counts.conflicts < total` (`linux/src/preview.rs`).
+
+Fix: show the toggle whenever `counts.conflicts > 0`; make its label state the
+result, for example "Only conflicts (3 of 7)".
+
+Acceptance: a plan with only conflicts shows the toggle; enabling it shows
+only the conflict rows and the count says so.
+
+Session 11: open PR 352 replaces the toggle with a filter that shows a count for
+each kind. It stays hidden when a plan has only one kind.
+
+Session 10 alternative: open PR 362, final `4c130f5`, uses a counted DropDown
+with All changes, a Clear filter action and an explicit empty-result row.
+Aggregate CI passed and the latest review had zero actionable findings. It keeps
+the filter visible with All changes even when only one kind exists. Reconcile
+with PR 352. Every kind across page boundaries, zero results and the 380px
+interaction still need explicit acceptance coverage.
+
+### LIN-08-23: Sidebar rows show only the mode or "Paused"
+
+visual/layout and aesthetics — low
+
+Evidence: `show_sidebar` sets the row subtitle to the mode or "Paused"
+(`linux/src/main.rs`).
+
+Fix: derive a short status word from the pair's automation and the selected
+pair's status (working / preview pending / needs review) and show it in the
+subtitle or as a status glyph.
+
+Acceptance: a working pair's row shows a working state without breaking the
+existing mode text.
+
+Session 11: open PR 350 implements this for every pair.
+
+### LIN-08-24: No search or filter for the pair list
+
+missing features — medium
+
+Evidence: `show_sidebar` appends one row per pair with no filter control
+(`linux/src/main.rs`).
+
+Fix: add a search entry at the top of the sidebar list and filter rows by
+name (case-insensitive substring); show "No pairs match" with a clear
+action.
+
+Acceptance: typing a name filters the list; clearing restores all.
+
+### LIN-08-25: No drag and drop of folders onto the window to create a pair
+
+missing features — medium
+
+Evidence: the macOS main window accepts dropping two folders
+(`apple/Foldover/Views/MainView.swift`); the Linux window has no drag-drop
+handlers.
+
+Fix: add GTK drag-drop handlers on the window accepting folder URIs, then
+open the pair editor with the picked roots.
+
+Acceptance: dropping two folders onto an empty detail creates a pair.
+
+Session 11: open PR 356 implements this. Tested through the drop signal only; a
+real drag from a file manager is still to be checked.
+
+### LIN-08-26: No "Sync all" command
+
+missing features — medium
+
+Evidence: the macOS app has a Sync All command; the Linux UI has no aggregate
+command.
+
+Fix: add a "Sync all" action (sidebar menu or header) that starts the runnable
+pairs, with aggregate progress.
+
+Acceptance: Sync all starts every runnable pair and shows aggregate progress.
+
+### LIN-08-27: Exclusion patterns have no tester
+
+missing features — medium
+
+Evidence: the "Exclude files" control is a free-text TextView with a one-line
+description (`linux/src/editor.rs`).
+
+Fix: add a "Try a path" control that matches a sample path with the engine
+matcher and reports the result.
+
+Acceptance: a sample path shows whether the pattern excludes it.
+
+## Linux desktop review, session 11, 2027-01-02
+
+Baseline: `eba03750`. This pass built the GTK app on Ubuntu 24.04 (arm64,
+GTK 4.14, libadwaita 1.5) and drove it under Xvfb with synthetic pairs, in
+light and dark style at 1000 and 400 pixels. It concentrated on preview
+accuracy, conflict decisions and safe syncs. Wayland, screen readers, large
+text and an installed systemd user service were not tested.
+
+The findings below are implemented in open PRs and were not merged when this
+was written. Check the PRs before working on any of these areas.
+
+| PR | What it changes |
+|---|---|
+| 345 | Conflict choices show on their rows; one Update preview covers any number of choices. Before, a choice had no visible effect and the next sync stopped for approval again |
+| 346 | Preview items carry what each folder holds (local protocol 26). Linux says which side deleted a file, whether a copy replaces something, and names choices by effect. "Keep B" used to archive a file that existed only in A |
+| 347 | Warning and red confirmation for removals the agent flags as large, with their share of the folder |
+| 348 | Running jobs update in place, with speed and time left; changes in other pairs no longer reset an open review. Overlaps PRs 334 and 359; merge one of the three |
+| 349 | Result row with Undo and nonzero counts; Undo after move-only syncs; truncated failure lists say how many are missing |
+| 350 | Sidebar status for every pair |
+| 351 | Restart agent after an update; a silent agent keeps the page under a stale banner. Delivers part of LIN-08-09 and LIN-08-13; PR 368 also changes the offline page |
+| 352 | Filter a preview by kind of change, with counts |
+| 353 | Remove pair was white on white in the pair menu |
+| 355 | Full sentences for what each mode copies, keeps and archives |
+| 356 | Drop one or two folders on the window to start a pair |
+
+Builds, tests and documentation checks passed in CI for all of them. The
+automated review of 345 and 348 failed twice with HTTP 429, so those two are
+unreviewed and show a failed review check. The restart in 351 and a real drag
+in 356 were not exercised.
+
+Most of these touch `linux/src/preview.rs` and add steps to the same GTK smoke
+test, so they conflict: 345 to 349 and 352 with most of each other, 350 with 348
+and 352, and 351 with 352. 353, 355 and 356 conflict only in the test and
+changelog. When 345 and 346 are both in, the outcome text on a decided row
+(`Choice::outcome`) should use 346's effect names: "You chose folder A’s
+version" is wrong for a side that holds nothing.
+
+### LX11-27: Say when a folder is too large to watch
+
+bugs, important
+
+Evidence: measured with 2,101 folders and **When files change**. With
+`fs.inotify.max_user_watches` at 1,000, a new file was still not synced after
+18 seconds; with the default limit it was. The agent wrote nothing to its log
+and the window showed no sign. `Scheduler::watch` in
+`crates/foldover-service/src/schedule.rs` keeps the failed pair in
+`unwatchable`, drops the error and relies on the hourly check. Retrying every
+five seconds is not a performance problem: 2 CPU ticks (10 ms each) in 8 seconds.
+
+Fix: keep the watch error per pair, log it once, and expose it with the pair's
+status. Explain on Linux that changes are noticed hourly, and name the setting
+to raise. Distinguish the limit from an unmounted folder, which also lands in
+`unwatchable`.
+
+Acceptance: in an isolated VM with a low limit, the pair says that changes are
+checked hourly and why; raising the limit clears the notice on the next tick and
+counts the pair as changed; an unmounted disk keeps its own message.
+
+### LX11-15: Count changes per direction
+
+usability, important
+
+Evidence: `SyncCounts` has one total per kind, so the summary says "15 to copy"
+for a two-way pair whether files go to A, to B or both. Someone who expects
+nothing to change in A can only find out by reading every row.
+
+Fix: add per-side counts for copies, moves, updates and archives to
+`SyncCounts`, filled in `preview()` in `crates/foldover-service/src/sync.rs`.
+Show them as "12 to B, 3 to A" and use them in the confirmation.
+
+Acceptance: a plan with changes in both directions beyond the first page reports
+exact counts per side; a one-way pair doesn't mention the source; the totals
+still match.
+
+### LX11-17: Decide many conflicts at once
+
+missing features, nice-to-have
+
+Evidence: with PR 345, several choices cost one scan, but each still takes a
+dialog. `sync.resolve` accepts one path per request.
+
+Fix: select several conflicts and choose Keep A, Keep B or Skip once for all of
+them, in one token-bound request that reports the paths it could not record. Show
+the number of files before applying. Share the request with the Mac selection
+work described under F-03 (MIMO-27).
+
+Acceptance: settle 200 synthetic conflicts with one decision and one scan; a
+file changed meanwhile is reported and stays in conflict; type mismatches and
+name clashes can't be included.
+
+### LX11-35: Conflict triage with the keyboard
+
+novel, delightful, or quirky ideas worth trying, nice-to-have
+
+Evidence: working through conflicts means aiming for Resolve, a dialog and a
+button for each file.
+
+Fix: after PR 345, offer a mode that shows one conflict at a time with what each
+folder holds. Use one key each for A, B, both, skip and back, show how many are
+left, and end in Update preview. SOL-13's sizes and dates belong on the same
+page.
+
+Acceptance: settle ten conflicts without the pointer; going back is possible
+until a choice is recorded; text stays readable at 380 pixels and in large text.
+
+### LX11-18: Make invisible characters in names visible
+
+bugs, nice-to-have
+
+Evidence: `path()` in `linux/src/widgets.rs` escapes control characters and
+bidirectional overrides and isolates. It passes U+200E, U+200F, U+061C,
+zero-width characters and U+FEFF, so two different files can look the same in a
+conflict or a confirmation.
+
+Fix: escape the remaining default-ignorable format characters. Keep U+200C and
+U+200D where they join letters or emoji, because Persian, Indic scripts and emoji
+need them.
+
+Acceptance: `a\u{200b}b` and `ab` look different; emoji sequences and Persian
+names with U+200C stay readable; actions still use the raw bytes.
+
+### LX11-24: Start at login from the app
+
+missing features, nice-to-have
+
+Evidence: the README asks for `systemctl --user enable --now foldoverd.service`.
+Without it, schedules stop after the next login and nothing says so.
+
+Fix: add a switch in the main menu or a preferences dialog, backed by functions
+beside `start_user_agent` in `foldover-os`. Read the actual unit state. Suggest it
+once when someone saves a scheduled pair while it is off. Leave it out of the
+Flatpak. LIN-08-13 covers the rest of the service status.
+
+Acceptance: the switch matches `systemctl --user is-enabled` after changes from
+outside; a failure leaves it at the real state with the reason; nothing enables
+the service without a click.
+
+### LX11-25: Respect power saver and metered networks on Linux
+
+missing features, nice-to-have
+
+Evidence: `power_mode` and `network_cost` in `crates/foldover-os/src/lib.rs`
+return Normal and Unrestricted on Linux, so automatic syncs run on a phone
+hotspot and with power saver on. The policy and its settings already exist for
+macOS (ADR 0036).
+
+Fix: read NetworkManager's `Metered` property and the active profile of
+power-profiles-daemon over D-Bus, and treat a missing service as no restriction.
+Show the reason an automatic sync waits (`AutomationStatus.held_by`).
+
+Acceptance: with mocked D-Bus services, a metered network holds only pairs that
+use the network; manual syncs still run; systems without these services behave as
+today.
+
+### LX11-28: Show the first page of a preview without a second request
+
+performance problems, stuttering, and jank, nice-to-have
+
+Evidence: a preview status already contains the first items, up to 100, but
+`Window::changes` requests the first page again. A spinner flashes each time the
+page is built. PR 335 caches pages that were loaded before, not this first one.
+
+Fix: seed the unfiltered first page from `SyncPreview.items` and continue after
+its last path. Failures share the 100-item limit, so the first page can be
+shorter.
+
+Acceptance: opening a preview issues no `sync.items` request; the next page
+starts right after the last seeded item, also when failures shortened the page.
+
+### LX11-30: Name what failed in error dialogs
+
+usability, nice-to-have
+
+Evidence: `error()` in `linux/src/widgets.rs` titles every dialog "Foldover".
+The body is often just the agent's message, without the action it belongs to.
+
+Fix: pass the failed action, for example "Couldn’t put the file back", and keep
+the reason as the body.
+
+Acceptance: every call names its action; an unknown outcome, such as a timeout,
+does not claim that the action failed.
 
 ### SOL-04: Searching a preview searches only downloaded rows
 
@@ -67,6 +781,10 @@ remain; say the search covers the changes loaded so far.
 
 Merged SOL26-12: Current source: `apple/Foldover/ViewModels/PairSyncViewModel.swift:618` and `Views/FoldSheet.swift:525`. Hidden-row counts disclose part of the scope; the empty search result still needs that context. Effort: one day.
 
+Linux evidence 2027-01-02: `linux/src/preview.rs` has paging and an Only
+conflicts filter but no path search. See LIN-08-06 for the shared acceptance
+case and keyboard follow-up.
+
 ### SOL-05: Large-file progress looks frozen
 
 performance problems, stuttering, and jank — important
@@ -97,6 +815,16 @@ duration formatting and tests over 164's agent-owned clock.
 
 Related optional ideas (MUSE-06c, MIMO-25a): a menu-bar progress ring or a filling arrow can reuse reliable byte progress after in-flight bytes exist; avoid adding another unverified progress clock.
 
+Linux evidence 2027-01-02: open PR 334 shows the existing measured rate and a
+rounded estimate in the GTK client and updates progress widgets in place. It
+does not add in-flight per-file bytes; the main finding above remains open.
+
+Session 10 alternative: open PR 361, final `02f47a4`, shows aggregate rate and
+an estimate using saturating remaining-byte arithmetic, with zero-rate and
+completed-byte guards and formatter tests. Aggregate CI passed and the latest
+review had zero actionable findings. It leaves whole-view rebuilds and in-flight
+per-file bytes unchanged. Reconcile with PRs 334, 359, 373 and 348.
+
 ### SOL-06: Profile cached preview rendering at scale
 
 performance problems, stuttering, and jank — important
@@ -117,6 +845,10 @@ mapping/grouping and search/selection paths. Cache by row revision only where
 measurements show material repeated work. If search is the measured bottleneck,
 cache results by `(searchText, rowsRevision)` or debounce input by roughly 100
 milliseconds, then verify typing against at least 10,000 loaded rows.
+
+Linux evidence 2027-01-02: open PRs 334 and 335 remove whole-page rebuilds on
+progress ticks and add generation-checked, bounded page caching. GTK frame time
+is still unmeasured; LIN-08-16 retains that qualification work.
 
 ### SOL-07: Pair-local copy limits do not protect a shared disk
 
@@ -165,6 +897,10 @@ are still present.
 Acceptance: Reach a version older than the first 1000 runs through
 both app and CLI; additions during paging must not duplicate rows.
 
+Linux evidence 2027-01-02: `linux/src/history.rs` discloses the recent-run cap
+but offers neither date narrowing nor an older-run cursor. LIN-08-08 retains
+the UI acceptance steps.
+
 Merged SOL26-13: Current source: `crates/foldover-service/src/archive.rs:33-34` and `apple/Foldover/ViewModels/ArchiveViewModel.swift:92`. The 1,000-run cap has a more flag and no run cursor. Effort: one day.
 
 PR 211 pages archived items while restoring one run. It does not page the
@@ -189,6 +925,14 @@ If skipped: A scheduled backup can remain stopped unnoticed.
 
 Acceptance: Quit the app, cause a scheduled failure, and receive one
 actionable alert. Restarting must not duplicate an acknowledged alert.
+
+Linux evidence 2027-01-02: the native user service can keep jobs running after
+the window closes, but `linux/src` has no notification boundary. Failures,
+approval requests and recovered interrupted runs are visible only in the app.
+
+Session 11: a notification from the GTK app would reach people only while its
+window is open. For unattended failures and approval requests the agent has to send
+it through `org.freedesktop.Notifications`, and open the pair when it is clicked.
 
 ### SOL-10: Recovery needs error details, not only a failure count
 
@@ -257,6 +1001,11 @@ without `vfs_fruit`.
 The retained checklist should automate Samba with and without `vfs_fruit`, NFS
 and OpenSSH where practical, and record the physical SFTP and HDD cases for
 each release candidate without weakening product budgets from one noisy run.
+
+Linux evidence 2027-01-02: the GTK smoke test covers correctness and narrow/wide
+layout, not frame time, long jobs, VoiceOver or rendered contrast. The review
+host could not run GTK. Linux CI package-install and Xvfb results must be recorded
+per build; LIN-08-16 defines the missing responsiveness measurement.
 
 ### F-01: `pairs update` re-asks for everything to change one option
 
@@ -408,6 +1157,18 @@ once, or refresh incrementally and show the re-scan's counters.
 Acceptance: Resolving several conflicts on a large plan performs
 at most one preview per batch and shows progress while it runs.
 
+Linux evidence, session 11: open PR 345 remembers the choices of the current
+review, shows them on the rows and scans once for all of them. The Mac app still
+scans after each choice and could use the same flow.
+
+Session 10 alternative: open PR 336, final `32058d5`, takes the simpler path of
+starting a fresh preview after each Keep, Keep both or Skip once. The corrected
+test-only revision failed at the fresh-token/count wait before the fix; the
+final revision passed aggregate CI and had zero actionable review findings.
+Reconcile it with PR 345's batched choices rather than merging both blindly.
+Inject a refresh failure after a saved choice: the UI must distinguish the saved
+choice from the failed refresh, and the old token must not approve the old plan.
+
 ### MIMO-11: Status is polled; the agent's events are unused
 
 performance problems, stuttering, and jank — important
@@ -521,6 +1282,10 @@ when the app already foregrounds the pair.
 
 ### F-06: Verify the Linux service on clean installations
 
+Packaging itself was delivered by PR 331; this entry now correctly retains only
+the clean-install lifecycle qualification. LIN-08-13 covers the related in-app
+service/update recovery UX.
+
 The earlier headless check covered pair creation through preview, approval
 and sync. The remaining question is the installed service lifecycle.
 
@@ -553,15 +1318,26 @@ a request ID persisted atomically with creation. Verify one logical save
 produces one pair and one schedule, including after reconnect. Do not
 identify a committed request by display name alone.
 
-#### Keep Cancel reachable during fast progress updates
+#### Keep Cancel reachable during fast progress updates (LIN-08-01)
 
-`Window::poll` can call `show_pair` every 350 ms with new progress.
-That clears the action strip, recreates Cancel and replaces the scroll view.
-Measure widget churn, focus and scroll position with changing counters
-and long paths. Press Cancel across a tick and repeat with the keyboard.
-If focus or input is lost, update counters and the bar in place within a
-job. Rebuild on a pair, revision or job transition. Verify one cancellation,
-a disabled control while stopping and an accurate final outcome.
+Delivered in open PR 334, commit `847a683`, not merged at consolidation.
+
+`Window::poll` could call `show_pair` every 350 ms with new progress. That
+cleared the action strip, recreated Cancel and replaced the scroll view. The
+working view now updates labels, fraction and cancel sensitivity in place;
+job or pair-context changes still rebuild. Linux also shows the existing
+agent-owned copy rate and a rounded estimate only while bytes remain and a
+measured rate exists. Scan progress keeps item counts and a spinner without an
+invented percentage. Accessibility progress values follow determinate counts.
+
+Formatting and doc checks passed locally. The GTK smoke test checks that
+counter-only updates retain the progress-label and scroll-adjustment objects.
+Pure tests cover scan, rate warm-up, waiting, completed bytes and rounding.
+Linux CI must compile and run them. Press Cancel across a tick and by keyboard,
+verify one cancellation, a disabled control while stopping and an accurate
+final outcome. Human focus, VoiceOver and long-copy visual checks remain.
+GoodPrompt found no actionable issue; its minor indeterminate-bar suggestion
+was declined because the spinner and live counts already communicate scanning.
 
 #### Show which archive a restored file came from
 
@@ -575,6 +1351,8 @@ large text. The destination must be identifiable before confirmation
 and the existing file must survive.
 
 #### Check device commands across a slow refresh
+
+Consolidated into LIN-08-14 below, including the command-channel failure modes.
 
 In `devices::show`, the command channel holds one action during the status
 and shares fetch. `command` ignores a failed `try_send`. Delay that fetch,
@@ -633,6 +1411,11 @@ imply which version is correct; every choice remains review-token-bound.
 
 Related proposals (MUSE-06, MIMO-25): two-pane local Quick Look and keyboard conflict triage with auto-advance. The fold already supports arrow-key steering, Return confirmation and Space Quick Look; any additional shortcuts must complement that flow. Acceptance: compare actual versions, retain Keep Both and avoid presenting a date as proof that one version is correct.
 
+Linux evidence, session 11: open PR 346 adds each side's kind, or its absence, to
+preview items. `EntryVersion` holds only digests, so sizes and times must come from
+the observation and need their own fields. For a local folder, Open A and Open B
+can hand the file to its default app and need no agent support.
+
 ### SOL-14: Quiet theming with a consistent semantic palette
 
 aesthetics and theming — nice-to-have
@@ -675,6 +1458,10 @@ ArchiveView and other surfaces. `MenuBarArrowAttention.imageset/arrow.svg`
 uses `#ff3b30` with original rendering intent, while window attention uses
 orange. Consolidate semantic attention/failure/working/connected colors and
 verify native light/dark and Increase Contrast rendering before recoloring.
+
+Linux evidence 2027-01-02: GTK status rows use semantic icon classes plus text,
+but high-contrast, reduced-motion and accessible-name coverage is absent from
+the smoke test. LIN-08-12 keeps the Linux qualification concrete.
 
 ### SOL-15: Make the editor's first three decisions obvious
 
@@ -968,6 +1755,12 @@ pair and its folders, so a reflex tap cannot hit the wrong pair.
 
 Suggested fix: name the pair and actual endpoint folders in approval and whole-run restore dialogs, while preserving captured review context.
 
+Linux evidence 2027-01-02: confirmations name their actions, but preview rows
+use A/B without a persistent destination name. LIN-08-05 and LIN-08-11 cover
+the direction and accessible-label work. Session 10's open PR 358 (`71c157e`)
+implements the folder/item context part with aggregate CI success; the remaining
+accessible and long-path acceptance stays in LIN-08-11.
+
 ### SOL2-34: A remote-folder error can follow selection to another Mac
 
 usability — nice-to-have
@@ -1101,6 +1894,9 @@ Suggested fix: show item count and total bytes per run. `ArchiveRun`
 (`crates/foldover-proto/src/local/archive.rs:24-31`) needs two more fields, which
 the agent can sum while it lists the run's folder.
 
+Linux evidence 2027-01-02: archive rows show only a date and keep the run name
+in a tooltip. LIN-08-10 adds visible names/counts and keyboard-scannable history.
+
 ### MUSE-06b: Offer a compact Undo completion toast
 
 novel, delightful, or quirky ideas worth trying — nice-to-have
@@ -1125,6 +1921,9 @@ Optional editor templates such as "Photos to NAS" could prefill mode, schedule a
 
 Suggested fix: preview the template's complete settings before saving and preserve explicit folder and safety choices.
 
+Linux evidence 2027-01-02: the GTK editor has no templates. Any Linux template
+must preserve hidden pair options and require explicit roots and safety choices.
+
 ### MUSE-06h: Filter pairs needing attention
 
 novel, delightful, or quirky ideas worth trying — nice-to-have
@@ -1148,6 +1947,9 @@ novel, delightful, or quirky ideas worth trying — nice-to-have
 The third pass proposed dropping one file on the detail to ask what the current pair would do with it.
 
 Suggested fix: reuse engine reconciliation evidence for a read-only explanation; do not create a new pair or write the file.
+
+Linux evidence 2027-01-02: the GTK client has no drop target. A Linux dry run
+must use the same read-only reconciliation contract and synthetic fixtures.
 
 ### MIMO-25d: Offer a fuzzy pair switcher
 
@@ -1194,6 +1996,9 @@ users get a static swap.
 
 Suggested fix: reuse MotionStore and the existing frames for one completion transition; Reduce Motion gets a static swap and no idle timer.
 
+Linux evidence 2027-01-02: no equivalent GTK animation exists. Prefer the static
+result unless a completion transition has a clear state-communication purpose.
+
 ### STEP-timeline: Show an archive-run timeline
 
 novel, delightful, or quirky ideas worth trying — nice-to-have
@@ -1220,6 +2025,9 @@ notification, would let a user paste an accurate description into a message to
 whoever else uses the folders.
 
 Suggested fix: offer Copy Summary over the existing plan text without changing its safety or schedule meaning.
+
+Linux evidence 2027-01-02: the GTK editor has no live plain-language pair summary
+or Copy Summary action. Add one only after direction labels use the same vocabulary.
 
 ### MIMO-26a: Cache pair ordering when catalog changes
 
@@ -1474,4 +2282,1464 @@ Impact: The completion imprint already has outcome counts. A plain-text receipt 
 
 Suggested fix: Offer Copy Receipt with pair name, counts, duration and failures; omit paths by default.
 
+Linux evidence 2027-01-02: GTK completion shows counts but offers no receipt.
+LIN-08-17 keeps the optional affordance subordinate to the existing result.
+
 Effort: half a day
+
+## Linux validation and platform follow-up, 2027-01-02 (r270102-02)
+
+Baseline: `eba03750`. This pass focused on Linux pair creation, editing,
+input validation, sharing dialogs and platform-specific wording, while
+also reading the rest of `linux/src` and the shared Rust validation and
+error paths. Synthetic data only. The macOS review host had no GTK
+development files or running container runtime, so all UI evidence is
+from source and CI; do not treat unrendered statements as visual proof.
+
+Implemented in open PRs, not merged at consolidation:
+
+- PR 337 (`linux/r270102-02-blocking-warnings`): overlap and unverified
+  warnings now block saving with a focused folder error instead of a
+  save confirmation that must fail, and the error clears on edit.
+- PR 338 (`linux/r270102-02-records-mode`): Backup pairs can keep no
+  Foldover records through a dedicated switch, changing a pair away from
+  Backup restores records to both sides, and `RecordsUnsupported` blocks
+  saving with an actionable focus target.
+- PR 339 (`linux/r270102-02-input-validation`): friendly path, name,
+  root and filter messages; trimmed fallback for pasted paths that keeps
+  picker paths exact; weekday expander opens and focuses; blank filter
+  lines are dropped; field focus and error clearing on edit.
+- PR 340 (`linux/r270102-02-undo-menu`): recorded pairs keep Undo in the
+  pair menu after Preview, restart or Undo, letting the agent report
+  when nothing is undoable.
+- PR 341 (`linux/r270102-02-device-dialogs`): Stop sharing names the
+  device and lost access, pairing codes show in two groups of three,
+  the local device ID is selectable, and paired devices share one group.
+  The folder picker parent was left unchanged: the adw dialog is an
+  in-window sheet and the stacking concern was not reproducible here.
+- PR 386 (`linux/r270102-02-linux-access-wording`): permission errors
+  keep the Full Disk Access text on macOS and explain folder and user
+  permissions on Linux; missing and unreachable roots say Folder A/B;
+  paired-device errors say device and the off-state hint points to
+  Devices on Linux.
+
+Session 10 alternative: open PR 360, final `88b503b`, independently classifies
+Overlap and Unverified as inline blocking errors, preserves all warning text and
+focuses the first named folder. Its test-only revision failed both blocking
+assertions while the advisory test passed; the final revision passed aggregate
+CI and had zero actionable review findings. Reconcile it with PR 337 and with
+the error margins/focus work in PRs 369 and 393.
+
+PRs 340 and 341 passed their Linux CI and smoke checks locally on GitHub
+at consolidation. PRs 337, 338 and 339 were pushed with compile and
+clippy fixes and PR 386 was newly opened; their CI was still pending.
+Recheck those PRs before treating them as verified.
+
+The following entries from this pass remain open. Findings that duplicate
+LIN-08-02, LIN-08-03, LIN-08-04, LIN-08-06, LIN-08-07, LIN-08-09,
+LIN-08-10, LIN-08-12, LIN-08-14 or LIN-08-16 are folded into those
+entries instead of repeated here; the remaining entries retain their
+own evidence and acceptance.
+
+### LIN-02-01: Linux editor mode hints and role labels are vague
+
+usability and copy — low
+
+Evidence: `linux/src/editor.rs` mode hints say only "Keep extra files in
+B" or "Archive extra files in A", and the folder rows stay "Folder A" and
+"Folder B" in every mode. The preview detail already derives role labels
+in `linux/src/preview.rs`.
+
+Fix: show one explicit line under the mode row: "Copy changes both ways.";
+"Copy A to B. Keep extra files in B."; "Copy B to A. Keep extra files in
+A."; "Make B identical to A. Extra files go to B's archive."; and its
+reverse for Mirror. Optionally title the folder rows "Source"/"Destination"
+with their Folder A/B identifier in one-way modes, restoring "Folder A" and
+"Folder B" in Two-way sync and keeping validation messages anchored to the
+identifier.
+
+Acceptance: every mode explains source, destination and the consequence for
+extra files; the selected mode labels still fit at 380px; the fixed-size
+dialog does not clip the longer hints; validation still names Folder A/B.
+
+Session 11: open PR 355 shows a full sentence for the selected mode. Source and
+Destination titles are still open.
+
+### LIN-02-02: Conflict resolution shows no version details
+
+missing features — low
+
+Evidence: `linux/src/preview.rs` resolve choices are Keep A, Keep B and Keep
+both, without sizes, modification times, hashes or a preview of either
+version. Users choose between two opaque names.
+
+Fix: add a compare view for a conflict row showing both sides' metadata and,
+for small text files, a side-by-side preview, with one action to choose the
+winner. Reuse the existing review-token path.
+
+Acceptance: a synthetic conflict exposes both sides' size and time without
+leaving the dialog; binary or oversized files remain clearly non-previewable;
+resolution still requires an explicit response and preserves the preview.
+
+Session 11: open PR 346 says what each side holds and names choices by effect.
+Sizes, times and a comparison are still open; SOL-13 has the design.
+
+### LIN-02-03: Linux editor lacks convenient folder arrangement tools
+
+missing features — low
+
+Evidence: `linux/src/editor.rs` has no swap A/B action, no drag-and-drop for
+a folder row, no pair-name suggestion from the first chosen folder and no
+templates or home-backup preset. Fields are typed or picked one at a time.
+
+Fix: add Swap folders, accept a dropped folder path on a row, suggest a pair
+name from the first folder until the user edits the name, and offer clear
+templates such as a Backup from a local folder to a mounted disk.
+
+Acceptance: swapping preserves both exact paths and their options; keyboard
+and pointer paths both work; suggestions never overwrite a typed name;
+templates fill ordinary editable fields rather than hiding them.
+
+### LIN-02-04: Pairing by address and pairing-window feedback are missing
+
+missing features — low
+
+Evidence: `linux/src/devices.rs` relies on local discovery and points users
+to the CLI when discovery is blocked; pending requests show no remaining
+pairing time and the code is now grouped by PR 341 but still small.
+
+Fix: add Pair by address using the existing device-ID entry path, show the
+pending pairing window and its expiry, and keep the code prominent and
+keyboard-copyable. A copy action for the local device ID complements the
+selectable ID delivered in PR 341.
+
+Acceptance: pairing succeeds with discovery off when both sides enter the
+address and confirm the code; an expired request is distinguishable from a
+rejected one; long device names do not hide Pair or Forget.
+
+### LIN-02-05: Background outcomes produce no desktop notification
+
+missing features — nice-to-have
+
+Evidence: Linux has no notification path when an automatic run finishes
+with failures, waits for approval or pauses because a folder is unmounted;
+the user must open the window and read the detail page.
+
+Fix: notify only for background or unattended outcomes, name the pair and
+the required action, and route activation to that pair. Do not notify for
+manual runs or duplicate an already visible failure.
+
+Acceptance: a synthetic scheduled failure produces one notification with
+actionable text; activating it selects the pair; repeated polling does not
+spam; manual runs stay quiet.
+
+Session 11: see SOL-09 for why the agent has to send these.
+
+### LIN-02-06: Sidebar lacks status, search and pair actions
+
+missing features — low
+
+Evidence: `linux/src/main.rs` sidebar rows show mode or a paused state but
+not syncing, attention, conflicts or last failure. There is no pair search,
+attention filter, context menu or keyboard edit/remove.
+
+Fix: add compact per-pair status indicators, search and an attention filter,
+and an accessible context menu for Preview, Edit, Undo and Remove. Keep
+destructive actions separated from ordinary ones.
+
+Acceptance: a pair needing attention is identifiable without opening it;
+search and filters work by keyboard; edit and remove act on the focused pair
+and use the existing confirmations; the rest of the window stays usable.
+
+Session 11: open PR 350 delivers the status of each pair. Search, the attention
+filter and the context menu are still open.
+
+### LIN-02-07: Preview actions are limited to the bottom bar
+
+missing features — low
+
+Evidence: `linux/src/preview.rs` offers no export or copy of the change
+list, no skip-once for a whole folder, and only the bottom bar exposes Sync
+now. Users cannot prepare a troubleshooting list or clear a folder in one
+step.
+
+Fix: add a Preview shortcut key, a copy/export action for the visible plan
+with paths and intended actions, and a clearly labelled skip-once action for
+a folder that still requires the normal review path.
+
+Acceptance: the copied list names changes and directions without implying
+unloaded rows are included; shortcuts are discoverable; skip-once never
+bypasses required confirmation or token binding.
+
+Session 11: suggested keys are Ctrl+P for Preview and Ctrl+Return for Sync now.
+Ctrl+Return must open the same confirmation as the button, both must do nothing
+while their button is absent or insensitive, and both belong in PR 387's list.
+
+### LIN-02-08: Archive restore has no selection or whole-run progress
+
+missing features — low
+
+Evidence: `linux/src/history.rs` offers individual Put back only, although
+the client and engine expose whole-run restore; large restores would run
+without visible counters or cancellation.
+
+Fix: add multi-select and restore-all in the archive dialog, backed by the
+existing engine operation or a cancellable job with progress and bounded
+failure detail.
+
+Acceptance: restoring a selected subset leaves other items untouched; a
+partial failure reports each failed item and keeps the dialog open; progress
+and cancel remain keyboard reachable.
+
+### LIN-02-09: Editor lacks inline checks, try-path and SFTP browsing
+
+missing features — low
+
+Evidence: folder existence and readability are checked only on Save;
+exclusion rules cannot be tested against a sample path in the editor; SFTP
+folders are typed by address only while the Mac offers a server browser.
+
+Fix: validate local folders inline where cheap, add a try-path field showing
+which exclusion rule matches, and offer SFTP directory browsing without
+removing manual address entry.
+
+Acceptance: inline checks never overwrite typed text or exact picker paths;
+a try-path reports the matching rule; browsing cannot escape the server root
+or lose a manually typed address.
+
+Session 11: `foldover_client::browse_server` already returns the folders of an
+address and its parent. Keep the SFTP trust notice visible, show connecting and
+failed states, and explain the next step for an unknown host key and for a
+refused login. Closing the browser during a slow connection must leave the form
+unchanged.
+
+### LIN-02-10: Flatpak permits paths the sandbox cannot read
+
+bugs and platform fit — low
+
+Evidence: the Linux editor accepts typed local paths, but inside the Flatpak
+sandbox arbitrary paths outside granted locations reach the agent and fail
+with permission errors instead of guiding the user.
+
+Fix: distinguish sandboxed builds and either validate against granted
+locations or offer a portal-based chooser, with wording that explains how to
+grant a folder.
+
+Acceptance: an ungranted path fails before a pair is created and offers the
+portal path; a granted folder round-trips unchanged; native package builds
+keep unrestricted path entry.
+
+### LIN-02-11: Zero counts and truncated paths weaken result summaries
+
+usability and visual layout — low
+
+Zero counts and the look of failed runs are delivered in open PR 390
+(session 09) for the pair page, the undo result and the history. Truncated
+change paths stay open.
+
+Evidence: preview completion and history rows print every counter, including
+zeros, in one verbose line, and long change paths ellipsize without a
+tooltip. A failure or conflict does not stand out from noise.
+
+Fix: build a nonzero outcome summary such as "12 copied · 2 archived · 1
+failed", style failures distinctly, keep full counts in history details, and
+put the escaped full path in a tooltip or copy action.
+
+Acceptance: a run with only copies omits zeros; failures are visible without
+reading every counter; a truncated path is readable or copyable by keyboard.
+
+Session 11: open PR 349 omits zero counts and adds a result row. Tooltips for
+truncated paths are still open.
+
+### LIN-02-12: Sidebar attention markers and menu grouping need polish
+
+visual and usability — low
+
+Evidence: sidebar rows have no icons for errors or conflicts, the paused
+banner has no Resume action, and the pair menu stacks all buttons flat with
+Remove pair directly beside ordinary actions and no menu icons.
+
+Fix: add semantic status icons, a Resume action in the paused banner, and
+separators and icons in the pair menu so destructive and navigational
+actions are distinct.
+
+Acceptance: status is understandable without color; Resume is reachable
+from the banner by keyboard; Remove pair is separated and still confirmed.
+
+Session 11: open PR 350 adds the status icons and open PR 353 makes Remove pair
+readable. Resume in the banner and menu separators are still open.
+
+### LIN-02-13: Editor errors and metadata warnings lack assistive context
+
+accessibility and copy — low
+
+Evidence: the bottom problem label has no live announcement or described-by
+relation to the fields (focus and clearing are improved by PRs 337 to 339),
+and the Metadata expander does not say that changing those options resets
+sync history until the confirmation appears.
+
+Fix: give the problem label an accessible relation and polite announcement,
+add an icon so errors are not color-only, and explain the reset consequence
+in the Metadata section before Save.
+
+Acceptance: a screen reader announces a validation failure when it appears;
+the metadata warning is readable before saving; visual and assistive states
+agree.
+
+Session 10's PR 360 adds focus and margins but no accessible error relation or
+polite live announcement. Those parts, a full UI assertion that blocking saves
+issue no create/update RPC, and the metadata reset explanation remain open.
+
+### LIN-02-14: Linux app identity and metainfo need final packaging polish
+
+visual and release readiness — low
+
+Releases and `<provides>` are delivered in open PR 376 (session 09), with
+a release hook that adds each version. Hosted screenshots stay open.
+
+Evidence: verify that the icon resolves from the packaged desktop file on
+X11 and Wayland, that About uses the application icon id, and that AppStream
+metainfo has hosted screenshots for GNOME Software. No packaged desktop was
+available here to confirm.
+
+Fix: check the packaged icon and About identity on both display servers and
+add hosted screenshot URLs to metainfo when available.
+
+Acceptance: installed packages show the Foldover icon in the dock, switcher
+and About; metainfo validates with its screenshots; Flatpak and native
+packages agree on identity.
+
+Session 10: open PR 363, final `d09f2e5`, stages the existing 16, 32, 64, 128,
+256 and 512 px icons in matching hicolor directories and updates the RPM
+manifest. A disposable GNU staging test compared all six files byte-for-byte;
+aggregate CI passed and the latest review had zero actionable findings. Small-
+size artwork legibility and the rendered dock/switcher/About checks above remain
+open; staging more sizes does not prove them.
+
+### LIN-02-15: Remaining Linux interaction and performance work
+
+performance and responsiveness — medium
+
+Evidence: `linux/src/main.rs` polls sync status every 350ms while working and
+`linux/src/preview.rs` clears and rebuilds the whole detail page whenever the
+status changes, resetting scroll position and focus; `linux/src/main.rs`
+reloads the whole catalog on every sidebar selection and flashes a disabled
+window. History and archive dialogs build one row per run in a single pass.
+LIN-08-14 already covers Devices rebuilds and dropped clicks, LIN-08-02 and
+LIN-08-06 cover preview page caching and search, and LIN-08-08 and LIN-08-10
+cover archive reachability and history scanning.
+
+Fix: update progress widgets in place and rebuild on job identity or
+completion; keep scroll and focus across updates; cache catalog metadata
+across navigation or keep content sensitive while loading; page or lazily
+append history rows. Measure with the synthetic job proposed in LIN-08-16.
+
+Acceptance: a working sync does not reset scroll or focus every tick;
+sidebar navigation does not disable the window; large history dialogs remain
+responsive; measurements are recorded rather than inferred.
+
+### LIN-02-16: Additional Linux delight ideas
+
+novel, delightful or quirky ideas — nice-to-have
+
+Evidence: the Linux client already has clear empty states and completion
+actions, but few identity or guidance touches. Receipt copy belongs to
+SOL26-21 and LIN-08-17, pairing card changes to LIN-02-04, archive restore
+to LIN-02-08 and templates to LIN-02-03 rather than new duplicates.
+
+Ideas: visual mode cards with compact direction diagrams for Two-way, Backup
+and Mirror; a three-step guided first-pair checklist that ticks Preview and
+Sync; a Ctrl+K pair switcher with recent and attention groups; a "Why is
+this here?" explainer for a preview row naming the deciding rule; open-folder
+and copy-path buttons beside Folder A/B; a next-run line when the agent can
+report due times; and a restrained archive timeline with relative dates.
+
+Acceptance: every addition communicates direction, a safe next step or a
+real recovery path; reduced motion keeps all content; keyboard completes the
+first-pair flow; no decorative telemetry or second success surface competes
+with the result.
+
+## Linux pairing and reconnect follow-up, 2027-01-02 (r270102-03)
+
+Baseline: `eba03750`. This pass reviewed Linux device pairing, discovery and
+reconnect paths across the GTK app, client, service, endpoint and peer layers.
+Synthetic data only. GTK4 4.24.2 and libadwaita 1.10.0 were available through
+Homebrew on this macOS host, so `cargo check`, clippy and the GTK feature tests
+ran; no Linux display, input method or screen reader was available, so visual
+and assistive behavior remains unrendered evidence. Full endpoint library tests
+passed (391 passed, 2 ignored); targeted peer and pairing tests also passed.
+
+Implemented in open PRs, not merged at consolidation:
+
+- PR 380 (`linux/r270102-03-pairing-dial`): outbound pairing dials from the
+  existing paired listener with a pairing-mode client instead of opening and
+  announcing an unrequested pairing window.
+- PR 382 (`linux/r270102-03-pending-pairing`): each pairing attempt has a
+  token, and an older attempt settling cannot remove a newer request for the
+  same device.
+- PR 383 (`linux/r270102-03-address-fallback`): reconnect tries every
+  advertised address before a remembered address, with a bounded attempt per
+  address. It intentionally leaves discovery-based pairing to one address.
+- PR 385 (`linux/r270102-03-devices-states`): Devices shows progress while a
+  slow action runs and keeps paired devices visible when the local device is
+  off. Paired-device grouping also appears in open PR 341; reconcile those
+  overlapping layout edits before merging either PR.
+
+All four PRs were still queued in GitHub Actions with no review at
+consolidation; recheck them before treating their changes as verified.
+
+The first two findings below deepen LIN-02-04 rather than asking for a second
+pairing-by-address UI. LIN-08-14 remains the polling and dropped-action entry;
+LIN-02-15 retains GTK rebuild and progress-update work.
+
+### LIN-03-01: Keep an explicitly entered pairing address usable after restart
+
+connectivity and pairing: important
+
+Evidence: the README and limitations guide tell users to pair by address when
+multicast is blocked. `foldover peers open` returns the pairing listener's
+ephemeral port, `PeerLink::pair` uses the supplied address only for that
+pairing dial, and neither side stores or reaches it afterward. The normal peer
+listener binds another port, and reconnect uses discovery sightings or a
+remembered address, not the address entered for pairing. With discovery
+unlisted, the next connection after pairing or restart has no route even
+though `linux/peer-smoke.py` proves the identities and shares survive restart.
+The smoke script only pairs over loopback and never reconnects or syncs.
+
+Fix: exchange each peer's normal listening endpoint during authenticated
+pairing and persist usable candidates on both sides, or provide a supported
+stable listener or rendezvous. Do not assume the entered pairing port accepts
+normal sync connections. Reuse the bounded candidate attempts delivered in PR
+383 and let the device UI replace a stale address.
+
+Acceptance: with mDNS blocked, two agents pair by explicit address, restart,
+and complete a real folder sync without discovery; a stale saved address falls
+through to another reachable one; a user can replace or remove the saved
+address; discovery remains optional throughout.
+
+### LIN-03-02: Try every advertised pairing address
+
+connectivity and pairing: important
+
+Evidence: discovery collects all IPv4 addresses for a device, but
+`PeerLink::nearby` retains only `seen.addresses.first()` and
+`seen.pairing.first()`, and `PeerLink::pair(device, None)` dials only that one
+pairing address. A device with several interfaces can advertise its pairing
+window on several addresses while the first is unreachable from the dialer.
+PR 383 fixes the same ordering hazard for paired reconnect only.
+
+Fix: carry all pairing addresses through `NearbyMac` or an endpoint helper and
+try them with the same bounded sequential policy as PR 383. Keep the
+explicit-address path unchanged.
+
+Acceptance: a synthetic sighting with an unreachable first pairing address
+and a live second address pairs within the bounded timeout; duplicate
+addresses dial once; a device without a pairing window still reports that it
+is not open for pairing.
+
+### LIN-03-03: Make peer discovery reversible without stopping the agent
+
+privacy and lifecycle: important
+
+Evidence: `PeerLink::start` chooses `Presence::Unlisted` or `Announced` once,
+and `Neighbourhood` has no runtime switch. The Linux Devices action starts
+peers and discovery, after which the UI offers only Allow pairing or Close
+pairing. Closing the pairing window removes the pairing-port advert but the
+agent continues advertising and browsing on the local network. A user who
+chose to start discovery cannot stop it without stopping the agent.
+
+Fix: add idempotent start and stop presence operations that withdraw the
+mDNS advert, stop browsing and update status. Keep existing paired connections
+and configured shares working; make the choice explicit in Devices and
+readable through the client API.
+
+Acceptance: after Stop discovery, a second agent no longer sees this device as
+nearby and cannot use discovery to pair; already paired connections continue
+and a sync still runs; Start discovery announces again; repeated start or stop
+is harmless; the control is keyboard reachable.
+
+### LIN-03-04: Report reachable addresses for a wildcard-bound listener
+
+correctness and pairing: important
+
+Evidence: the agent binds `0.0.0.0:0`, but `Node::address` returns
+`Endpoint::local_addr`, so `PeerLink::address` and `pairing_address` report
+`0.0.0.0:port` in `PeerStatus`. The CLI prints those values and the GUI has no
+reachable local address that LIN-02-04 could show. `peer-smoke.py` binds
+loopback, so its assertions do not expose the wildcard result on real hosts.
+
+Fix: separate the bind address from advertised or displayed endpoints. Report
+usable interface IPv4 addresses and the listening port, or a clearly labelled
+primary reachable address, while keeping wildcard binds and loopback tests.
+Never present `0.0.0.0` as a connect target.
+
+Acceptance: a default-bound agent on a host with a LAN interface reports at
+least one routable IPv4 address in peer status, not `0.0.0.0`; the pairing
+window reports a reachable address and port; CLI and GUI present the same
+usable endpoint; a loopback-only test still gets `127.0.0.1`.
+
+### LIN-03-05: Keep a pair-code confirmation wait cancellable and time-bound
+
+usability and security communication: nice-to-have
+
+Evidence: after Codes match, `linux/src/devices.rs` replaces the pending
+request with only "Waiting for confirmation on the other device…" while the
+endpoint waits up to five minutes. No Cancel, expiry time or countdown is
+shown. Reopening the Devices dialog restores the code and Cancel because the
+pending record still exists, but the waiting user is not told that.
+
+Fix: keep the code and Cancel available during the confirmation wait, expose
+the pending expiry or a countdown without needless timer churn, and announce
+the waiting and expired states accessibly. Do not let a UI refresh cancel the
+agent-side pairing.
+
+Acceptance: a user can confirm and then cancel the waiting state by keyboard;
+the other device receives cancellation and the pending request disappears;
+the dialog distinguishes expiry from rejection and from the other device
+cancelling; reopening the dialog shows the same wait state while it is valid.
+
+### LIN-03-06: Qualify paired reconnect and pairing races in Linux peer smoke
+
+release readiness: important
+
+Evidence: `linux/peer-smoke.py` pairs two local agents by loopback address,
+restarts them and checks identities, devices and shares, but does not connect
+or sync, does not disable discovery, and covers neither stale addresses nor
+overlapping pairing attempts. The GTK `review_and_sync` smoke test is ignored,
+and the remaining GTK tests use synthetic agent responses.
+
+Fix: extend the peer smoke setup with deterministic synthetic folders and
+failure injection, or add a focused Linux integration test, once the explicit
+reconnect path exists. Exercise real agent-to-agent sync rather than a second
+unit test of candidate ordering.
+
+Acceptance: Linux CI pairs two isolated agents with discovery unlisted, syncs
+a file after restarting both using a saved reachable endpoint, falls back
+past a synthetic dead address, and keeps the newest of two overlapping pairing
+attempts; all agents and temporary archives are torn down on failure.
+
+---
+
+## Linux keyboard, focus and UX pass, 2027-01-02 (r270102-05)
+
+Baseline: `eba03750`; `origin/main` at consolidation (`af179850`) changed only
+ANALYSIS.md after that merge, so the Linux source line numbers below still
+match. This pass gave special attention to keyboard navigation, focus and
+accessible controls, while reviewing the whole GTK client. Synthetic data and
+public source only; no personal files or live sync roots.
+
+Verification note: GTK 4.24.2 and libadwaita 1.10.0 were available through
+Homebrew on this macOS host. Every PR below passed
+`cargo fmt -p foldover-gtk`,
+`cargo clippy --locked -p foldover-gtk --features desktop --all-targets -- -D warnings`
+and `cargo test --locked -p foldover-gtk --features desktop` locally (the two
+non-ignored unit tests plus new formatter tests where applicable). That is not
+a substitute for the Xvfb smoke; the `linux-desktop` GitHub job runs clippy,
+unit tests, packaging, `linux/smoke.sh` and `peer-smoke.py`. At consolidation
+PRs 354, 359 and 366 had passed the full `linux-desktop` job; 354 also passed
+`rust` and `linux-fedora`. GoodPrompt returned zero actionable findings on
+354, 359 and 366 (the one blocker it posted on 359 about
+`u64::from(bool)`/`is_multiple_of` was a false positive against the pinned
+Rust 1.99 toolchain and the green CI, answered on the PR). GoodPrompt timed
+out without findings on 369, 372 and 375; the remaining reviews and some
+`rust` jobs were still queued behind repo-wide CI congestion. Recheck every
+PR's checks and review state before release. All PRs were left open and
+unmerged per the session instruction.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 354 | `linux/r270102-05-sidebar-focus` | Stops sidebar rebuild selection from reloading the pair and stealing focus; same-id reselection is a no-op | LIN-02-15, LIN-08-03 |
+| 359 | `linux/r270102-05-live-progress` | Updates the Working view in place (Cancel/heading/bar/label persist), shows agent rate and ETA, adds formatter tests | LIN-08-01 (same ground as open PR 334) |
+| 366 | `linux/r270102-05-banner-resume` | Resume button on the paused banner, routed to global or pair resume | LIN-02-12 |
+| 369 | `linux/r270102-05-editor-keyboard` | Enter saves the pair dialog; error label gets margins and an ErrorMessage relation to the focused field | LIN-02-13 |
+| 372 | `linux/r270102-05-pager-retry` | Pager controls move below the rows; failed pages get a Retry control that stays reachable on page 1 | LIN-08-02/08 follow-up |
+| 375 | `linux/r270102-05-close-guard` | Window close dismisses an open AdwDialog first instead of quitting over it | new LIN-05-01 |
+| 377 | `linux/r270102-05-a11y-names` | Accessible names for the two icon menu buttons; Ctrl+D registered only outside Flatpak | LIN-08-12 |
+| 378 | `linux/r270102-05-empty-sidebar` | Placeholder hint in the empty pair list | new LIN-05-03 |
+| 379 | `linux/r270102-05-about-license` | About Legal shows the full Unlicense via `include_str!` | new LIN-05-04 |
+| 381 | `linux/r270102-05-selectable-details` | Selectable failure/history subtitles; archive run name shown as subtitle | LIN-08-10, LIN-02-11 |
+| 384 | `linux/r270102-05-restore-all` | Restore every file from one archive run through existing `put_back_all` | LIN-02-08 (partial) |
+| 387 | `linux/r270102-05-shortcuts-dialog` | F1/menu Keyboard Shortcuts dialog listing real bindings and navigation keys | LIN-08-06, LIN-02-07 |
+
+Overlap warning: PR 359 and open PR 334 both implement LIN-08-01's in-place
+progress and rate/ETA; PR 372 and open PR 335 both touch `widgets::pages`
+(PR 335 adds response caching; PR 372 moves the nav and adds retry). Reconcile
+the overlapping hunks before merging either pair. Do not merge both blindly.
+
+### LIN-05-01: Window close bypasses open in-window dialogs
+
+keyboard safety — important — delivered in open PR 375
+
+Evidence: Ctrl+W and Ctrl+Q are both bound to `window.close`
+(`linux/src/main.rs:44`) and there was no `close-request` handler. Editor,
+Devices, History, Archive and confirmation surfaces are in-window
+`AdwDialog`s, not separate windows, so closing the window while the New/Edit
+pair form is open quits the app and discards typed input.
+
+Fix (PR 375): handle `GtkWindow::close-request`; when
+`visible_dialog()` is `Some`, call `dialog.close()` (AlertDialog close maps to
+its cancel response; a save in flight has `can-close = false` and is left
+alone) and return `Propagation::Stop`; otherwise `Proceed`. A manual weak
+reference is required because the `glib::clone!` weak-upgrade failure path
+emits a bare `return;`, which cannot satisfy a `Propagation` return type.
+
+Acceptance: with the editor open, Ctrl+W closes only the dialog; a second
+Ctrl+W closes the window; an unanswered Sync confirmation cancels; the
+smoke's final `ui.win.close()` with no dialog still exits. Ctrl+Q currently
+shares `window.close`; a dedicated `app.quit` action is a later refinement.
+Dirty-form confirmation for the dialog's own Esc/close button remains open
+as LIN-05-07.
+
+### LIN-05-02: Icon-only menu buttons lack accessible names; Flatpak Ctrl+D is dead
+
+accessibility — important — delivered in open PR 377
+
+Evidence: the sidebar main `MenuButton` (`linux/src/main.rs:147-154`) and the
+pair-options `MenuButton` (`linux/src/preview.rs:334-337`) set only a tooltip,
+which GTK exposes as a description rather than a reliable name. Ctrl+D is
+registered unconditionally (`main.rs:42`) although the `devices` action and
+menu item are omitted in the Flatpak sandbox (`main.rs:142-144,201-203`), so
+the accelerator does nothing there.
+
+Fix (PR 377): set an explicit accessible `Label` on both menu buttons matching
+their tooltips, and register the Ctrl+D accelerator only when
+`!sandboxed()`.
+
+Acceptance: AT announces "Main menu" and "Pair options"; Flatpak has no
+Devices accelerator; pointer layout is unchanged.
+
+### LIN-05-03: Empty pair sidebar is a blank panel
+
+visual/onboarding — low — delivered in open PR 378
+
+Alternative in open PR 391 (session 09): with no pair the split view stays
+collapsed and the sidebar page is detached, so the start page takes the
+whole window and the main menu moves to its header. Take this or PR 378.
+
+Evidence: with no pairs, `show_sidebar` builds an empty `GtkListBox` under
+the header (`main.rs:399-487`); only the detail pane has an empty state.
+`GtkListBox::set_placeholder` exists in the pinned GTK.
+
+Fix (PR 378): add a centered, wrapping, `dim-label` placeholder
+("No pairs yet. Use New pair to compare two folders."). The placeholder is not
+a row, so the `ids[row.index()]` mapping is unchanged.
+
+Acceptance: first launch in a wide window no longer shows an empty bordered
+list; creating the first pair removes the placeholder; smoke row indexing is
+unaffected.
+
+### LIN-05-04: About Legal shows one sentence instead of the Unlicense
+
+polish/licensing — low — delivered in open PR 379
+
+Evidence: the About dialog set `.license("Released into the public domain
+under the Unlicense.")` with no `license-type` (`main.rs:204-215`). Setting
+`license` flips the type to `CUSTOM`, but the Legal page then contains only
+that summary; the full text lives in the repository `LICENSE` and packaged
+`copyright`.
+
+Fix (PR 379): `include_str!("../../LICENSE")`,
+`license_type(gtk::License::Custom)` and the full text.
+
+Acceptance: About → Legal shows the complete Unlicense; packaged notices are
+unchanged; the include path resolves from `linux/src/main.rs`.
+
+### LIN-05-05: Pager controls sit above the rows and a failed first page has no retry
+
+keyboard/UX — medium — delivered in open PR 372
+
+Evidence: `widgets::pages` appends the navigation row before the content
+(`widgets.rs:168-178`); a page holds up to `SYNC_ITEM_LIMIT` rows, so after
+scrolling to the end the Previous/Next controls are off-screen above. On load
+error the content gets a plain label (`widgets.rs:212`) and the nav visibility
+expression (`index > 0 || next sensitive || cursors.len() > 1`) hides the nav
+for a failed first page, leaving no recovery control.
+
+Fix (PR 372): append content then nav so controls follow the rows; add an
+icon-only "Reload this page" button (tooltip + accessible label) that reruns
+the current index; keep the nav visible when the last load failed. The Next
+handler now clones the shared index cell like the other handlers.
+
+Acceptance: smoke Next/Previous still work by label lookup; a failed page
+shows Retry and reissues the same cursor; keyboard focus stays on the pager
+controls across pages. A future improvement can show the loaded item range
+beside "Page N" (the server does not return a total for filtered pages).
+
+### LIN-05-06: Pair editor cannot be submitted with Enter; error text is unlinked and flush
+
+keyboard/accessibility — medium — delivered in open PR 369
+
+Evidence: the New/Edit `AdwDialog` creates Save but never sets it as the
+default widget (`editor.rs:38-107`), so Enter in the name, folder or time
+entries does not submit. The bottom error label is added directly to the
+`ToolbarView` bottom bar with no margins (`editor.rs:50-53`), and although
+validation focuses the offending field (`editor.rs:315,320,339`), the message
+has no accessible relation to it.
+
+Fix (PR 369): `dialog.set_default_widget(Some(&save))`; give the error label
+18 px side margins; on validation failure attach the label to
+`dialog.focus()` via `AccessibleRelation::ErrorMessage`. The multi-line
+exclusion `TextView` consumes Enter for newlines.
+
+Acceptance: Enter in a single-line field saves; invalid time keeps the dialog
+open with the message and focus; a screen reader can associate the error with
+the field. This overlaps LIN-02-13 and the focus/error-clearing work in open
+PR 339; reconcile if both merge.
+
+### LIN-05-07: Sidebar restore selection reloads the pair and steals focus
+
+keyboard/perf — important — delivered in open PR 354
+
+Evidence: rebuilding the sidebar calls `list.select_row` for the active pair
+(`main.rs:427-429`); the `row_selected` handler unconditionally calls
+`row.grab_focus()` and `ui.refresh(Some(id))` (`main.rs:433-438`). On startup
+the first poll already loaded the active pair, so the programmatic selection
+triggers a second full `load()` and a window-wide sensitivity cycle. A
+background poll that rebuilds the sidebar (pair or global-pause change) also
+moves focus from the detail to the list.
+
+Fix (PR 354): a `restoring` guard around population/selection makes those
+signals restore-only; outside restore the handler focuses and reloads only
+when the id differs from `selected`. The narrow `row_activated` path is
+unchanged.
+
+Acceptance: startup performs one catalog load for the initial selection;
+background sidebar rebuilds do not move focus; the smoke's programmatic
+selection of the second pair still focuses its row and updates the title
+(`linux/src/tests.rs:187-200`). This is a narrow part of the broader
+focus-preservation work in LIN-02-15 and LIN-08-03.
+
+### LIN-05-08: Working view rebuilds several times a second; speed and ETA are hidden
+
+performance/keyboard — important — delivered in open PR 359; same ground as LIN-08-01/PR 334
+
+Same ground in open PR 373 (session 09), which ports the Mac's speed and
+time-left formatting as tested pure functions and leaves the rebuild as it
+is.
+
+Evidence: while a job runs, the poll loop fetches status about every 350 ms
+and calls the full `show_pair` whenever progress changes (`main.rs:262-287`).
+`show_pair` clears and rebuilds the action strip and tools
+(`preview.rs:46-47,157-167`) and replaces the scrolled content
+(`preview.rs:315-319`), so a keyboard user tabbing to Cancel can lose the
+focused button within a tick. `SyncProgress.rate` already exists
+(`foldover-proto/src/local/sync.rs:292-295`) and the Mac client shows
+throughput and ETA, but the GTK status line ignored it.
+
+Fix (PR 359): retain heading/Cancel/bar/detail widgets in a `ProgressView`;
+the poll path calls `update_progress` instead of rebuilding, with a
+full-rebuild fallback when handles are absent; show decimal throughput and a
+ceil-rounded ETA using the Mac client's thresholds, hidden while rate is zero
+or the job waits for a peer; add unit tests for units, ETA rounding and
+hiding. The full `linux-desktop` job passed on this commit.
+
+Acceptance: focus on Cancel survives progress ticks; Cancel stays one
+control; rate/ETA appear only after the agent reports a measured rate and
+bytes remain. Use LIN-08-01's broader acceptance (keyboard Cancel across a
+tick, one cancellation, accurate outcome) when reconciling with PR 334.
+
+Session 11: open PR 348 covers the same ground as 334 and 359. It also keeps an
+open review in place when other pairs change.
+
+Session 10: open PR 361 (`02f47a4`) is a smaller rate/ETA-only alternative with
+aggregate CI success. It does not retain the Working widgets or solve focus and
+scroll stability; those acceptance items remain here and in LIN-08-01/LIN-02-15.
+
+### LIN-05-09: Paused banner offers no Resume, especially in narrow windows
+
+keyboard/UX — medium — delivered in open PR 366; implements LIN-02-12 banner acceptance
+
+Evidence: the pause banner is text-only (`preview.rs:113-120`). The global
+Resume control is the button at the bottom of the sidebar
+(`main.rs:453-485`); in collapsed navigation the sidebar is hidden while a
+pair is open, so a narrow-window user reading "Automatic syncs paused for all
+pairs" must navigate back to find Resume. Pair-level pause otherwise needs
+the pair menu's "Resume schedule".
+
+Fix (PR 366): give the banner a Resume button; the handler chooses
+`resume_automation` for global pause or `resume_pair(active)` for a
+pair-only pause, through the existing `perform` guard.
+
+Acceptance: banner Resume is keyboard reachable in both widths; the correct
+RPC fires for global vs pair pause; the banner clears after reload.
+
+### LIN-05-10: Failure, history and archive text cannot be copied; run name is tooltip-only
+
+accessibility/copy — low — delivered in open PR 381; advances LIN-08-10 and LIN-02-11
+
+Evidence: failure rows (`preview.rs:650-658`) and history rows
+(`history.rs:53-69`) use non-selectable subtitles even though root path rows
+already set `subtitle_selectable`. Archive run rows show the localized date
+as title and the UTC run folder only in a tooltip (`history.rs:129-131`),
+which keyboard and touch users cannot reach.
+
+Fix (PR 381): selectable subtitles for failures and history; archive run name
+moves into a selectable subtitle (tooltip removed as redundant).
+
+Acceptance: long messages and run ids are selectable/copyable; rows still
+wrap with the default unlimited subtitle lines.
+
+### LIN-05-11: Restore an entire archive run is missing from the GTK UI
+
+missing feature — medium — delivered in open PR 384; partial LIN-02-08
+
+Evidence: the archive items dialog only restores one file
+(`history.rs:141-237`), while the client already exposes `put_back_all`
+(`foldover-client/src/lib.rs:337-357`) and the service implements
+`ARCHIVE_PUT_BACK_ALL`.
+
+Fix (PR 384): a footer "Restore all" action in the Archived files dialog with
+a scope/policy confirmation, the bulk RPC, and a
+"restored · placed beside newer files · failed" summary alert, followed by a
+window refresh.
+
+Acceptance for the delivered slice: cancel does nothing; success closes the
+items dialog and reports counts; errors use the existing dialog path.
+Remaining LIN-02-08 scope: multi-select subset restore, progress and
+cancellation for very large runs, and an inline list of partial failures
+(the bulk result carries `failures` but the alert shows only the count).
+
+Session 11: the bulk confirmation should name the folder and the number of items,
+and each failed item should be listed with its reason.
+
+### LIN-05-12: No in-app keyboard shortcuts overview
+
+keyboard discoverability — medium — delivered in open PR 387; advances LIN-08-06 and LIN-02-07
+
+Evidence: bindings exist only in code and the README (`main.rs:41-44`); the
+main menu lists commands but not their accelerators in a dedicated overview.
+
+Fix (PR 387): `linux/src/shortcuts.rs` builds an AdwDialog with the real
+bindings (Ctrl+N/D/R/F5/F1/Ctrl+W/Ctrl+Q; Ctrl+D row omitted in Flatpak) and
+the GTK navigation model (Tab, arrows, Enter/Space, Esc), opened from the
+main menu and F1. Key labels use static Pango `<tt>` markup.
+
+Acceptance: every listed shortcut is actually bound; the dialog scrolls at
+520 px height and closes with Esc; no invented Ctrl+P/Ctrl+K bindings.
+Path search itself remains SOL-04/LIN-08-06 and is not solved by this dialog.
+
+### LIN-05-13: Pair-options popover lacks menu keyboard semantics
+
+keyboard/accessibility — medium — open
+
+Open PR 388 (session 09) makes the **Remove pair** entry visible in the
+light style (it was the popover's own color and still took clicks) and gives
+the entries the normal weight. The keyboard semantics stay open.
+
+Evidence: the pair menu is a plain `GtkPopover` containing a vertical `Box` of
+flat `Button`s (`preview.rs:334-430`). Tab reaches every button, but GTK does
+not provide arrow-key menu navigation inside a generic box, and AT sees a
+generic group rather than a menu. The main window menu already uses
+`gio::Menu` + `MenuButton`.
+
+Fix: model pair actions as window actions scoped to the displayed pair (or
+replace the box with a `GtkListBox` that implements roving focus and set the
+popover/container accessible role to menu). Keep the existing confirmations
+and review-token flows; do not move destructive Remove beside ordinary
+actions without a separator (LIN-02-12).
+
+Acceptance: Up/Down move between items, Enter activates, Esc closes and
+returns focus to the Pair options button; a screen reader announces a menu
+and item position; pointer layout stays compact.
+
+### LIN-05-14: Window geometry and last selected pair are not remembered
+
+missing feature/polish — low — open
+
+Evidence: the window always opens at 1000x700 with a 380x380 request
+(`main.rs:122-130`), and `selected` starts as `None`, so launch always
+selects the first sorted pair (`main.rs:85-87,110`).
+
+Fix: persist width/height/maximized and the selected `PairId` in a small
+XDG state file under `XDG_STATE_HOME/foldover/` (or GSettings if the project
+adopts a schema), written on close and selection change; restore only when
+the id still exists.
+
+Acceptance: resize, select a non-first pair, close and reopen; geometry and
+selection return; a removed saved id falls back to the first pair without an
+error.
+
+### LIN-05-15: The offline "Start agent" action assumes systemd
+
+general issue — medium — open
+
+Partly delivered by open PR 370 (session 09): without a user manager,
+without systemd installed and with the unit missing, the message says which
+and what to do instead of raw systemctl output. The button is still offered
+on every non-Flatpak build.
+
+Evidence: `foldover_os::start_user_agent` runs
+`/usr/bin/systemctl --user --no-ask-password start foldoverd.service` and
+returns its stderr on failure (`crates/foldover-os/src/lib.rs:54-67`). The
+GTK offline view shows Start agent for every non-Flatpak build
+(`main.rs:370-388`), including source builds and non-systemd Linux, where the
+click yields a raw "Could not start foldoverd.service" error. The README
+already tells source users to run `dist/foldoverd` themselves.
+
+Fix: detect a usable user systemd (for example the user runtime unit path or
+`systemctl --user is-system-running`); when absent, replace or augment Start
+agent with guidance and a copyable `foldoverd` command (and a link to the
+README service section). Keep the 30x100 ms socket wait after a successful
+start.
+
+Acceptance: with `systemctl` absent from PATH the offline screen offers the
+manual command instead of a dead-end error; on a systemd host the existing
+start-and-wait flow is unchanged.
+
+### LIN-05-16: Waiting-for-remount state offers no Cancel
+
+correctness/UX — low — open, needs an engine test first
+
+Evidence: `SyncStatus::Waiting` renders only "Reconnect folder X to
+continue." (`preview.rs:296-299`), while `Interrupted` renders a Cancel
+button (`preview.rs:300-313`). `wait_for` inserts a Job carrying a cancel
+flag (`crates/foldover-service/src/sync.rs:676-712`), and `cancel()` calls
+`jobs.cancel(id)` for a non-interrupted job
+(`crates/foldover-service/src/lib.rs:354-370`), but it is unverified whether
+the watcher that resumes an unattended run when the folder returns honors
+that flag and leaves the Waiting state.
+
+Fix: add a service/engine test that puts a pair into Waiting, cancels it,
+restores the root and asserts the run does not resume and status leaves
+Waiting; then expose Cancel in the Waiting branch using the existing
+`cancel_sync` path. If cancellation cannot stop the remount watcher, add
+that guard first.
+
+Acceptance: cancel a waiting pair; remount the folder; no sync starts and the
+UI no longer shows Waiting; the cancel is audited like other cancellations.
+
+### LIN-05-17: The pair editor can be closed with Esc/X without a dirty check
+
+data-entry safety — medium — open
+
+Evidence: PR 375 guards closing the whole window while a dialog is open, but
+the editor `AdwDialog`'s own close button and Esc call `dialog.close()`
+directly; `can_close` is only set false while Save is in flight
+(`editor.rs:81-82,90`). A half-filled New Pair form is discarded immediately.
+
+Fix: track whether any field differs from `original` (name, roots, mode,
+schedule, options, exclusions); on the dialog's close attempt show
+Save / Discard / Cancel, reusing the existing validation and save path; keep
+`can_close = false` during the save RPC. An untouched form closes without a
+prompt.
+
+Acceptance: Esc on an untouched form closes; a dirty form asks; Cancel
+returns focus to the form with input intact; a save in flight cannot be
+interrupted by Esc.
+
+### LIN-05-18: Extend the GTK smoke for focus retention and close behavior
+
+test gap — medium — open; feeds LIN-08-16
+
+Evidence: the ignored `review_and_sync` smoke asserts one row-focus case
+(`linux/src/tests.rs:187-200`) but not focus survival across progress ticks,
+Tab order, the Ctrl+W dialog-first behavior from PR 375, banner Resume (PR
+366) or Enter-to-save (PR 369). The smoke already runs under Xvfb in
+`linux-desktop`.
+
+Fix: add assertions to the existing fixture rather than a second agent:
+focused Cancel/action survives a synthetic progress update; Ctrl+W closes
+the open confirmation/editor but not the window; Enter in the name field
+submits; the paused banner action calls the resume RPC (or assert the button
+is present and sensitive with a paused fixture).
+
+Acceptance: CI fails if a progress rebuild removes the focused action or if
+Ctrl+W closes the window over a dialog; keep the test deterministic with
+`GTK_A11Y=none`, `GSK_RENDERER=cairo` and animations disabled as in
+`linux/smoke.sh`.
+
+## Linux mounts, agent connection and rendered-window pass, 2027-01-02 (r270102-09)
+
+Baseline: `eba03750`, reviewed against a moving `origin/main`. This pass read
+all of `linux/src`, Linux packaging and CI, the client, IPC, host, OS,
+watcher, endpoint (watch, share, pair, identity), scheduler, poll, readiness
+and SFTP transport code, and checked `notify` 8.2.2 and libadwaita 1.5.0
+sources where a finding depended on them. Unlike the earlier Linux passes it
+also ran the real agent and GTK window: a private Linux container with GTK
+4.14.5 and libadwaita 1.5.0, Xvfb, Openbox and xcompmgr, on synthetic
+folders. Twenty-one screenshots of `origin/main` at `bee4a7fe` and more of
+each change were inspected. They confirm LIN-08-03, LIN-08-10, LIN-08-13,
+LIN-02-11, LIN-05-03 and LIN-05-06 as stated. The container lacked Adwaita
+Sans (DejaVu Sans was used), so typography and text metrics are not
+qualified. The dark style was only seen through a forced `GTK_THEME`, which
+is GTK's theme and not libadwaita's own dark rendering. One suspected bug
+was refuted against upstream source: `AdwAlertDialog` does not parse Pango
+markup (`heading-use-markup` and `body-use-markup` default to false in
+1.5.0), so file names in its dialogs are safe.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+Each was checked in the Linux container before pushing (clippy with
+`-D warnings`, unit tests, and `linux/smoke.sh`'s flow with debug binaries
+for every PR that touches `linux/src`), and its change was rendered and
+inspected. CI and review states were read from the PRs when this section was
+written; read them again before relying on them.
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 365 | `linux/r270102-09-share-detection` | Linux `Root::network_source()` reads the mount's type and source from `/proc/self/fdinfo` and `/proc/self/mountinfo`, so mounted shares are polled for other computers' changes every five minutes and copy in parallel; GVFS places are read from their mount spec | new ground; see the note under this table |
+| 370 | `linux/r270102-09-agent-connection` | The last answer stays on screen under a banner while the agent is busy or away; a page replaces the window only when nothing is shown and is rebuilt only when its content changes; an agent of another version gets a page with **Restart agent** (`systemctl --user try-restart`), the two versions named; systemctl's complaints worded for the person and asked in English; a spinner until the first answer | LIN-08-09, LIN-08-13, LIN-05-15 |
+| 371 | `linux/r270102-09-folder-access-guidance` | An unreadable folder no longer sends Linux users to Full Disk Access; `foldover_os::folder_access_guidance()` answers per platform, with the macOS message unchanged byte for byte | new ground |
+| 373 | `linux/r270102-09-transfer-rate` | Speed and time left on the progress line, ported from the Mac with tested rounding | LIN-05-08 (same ground as PR 359) |
+| 374 | `linux/r270102-09-linux-docs` | `linux/` and its commands in AGENTS.md; two stale PLAN.md statements corrected | none (documentation) |
+| 376 | `linux/r270102-09-appstream-releases` | `scripts/release-metainfo.py` lists each release for Linux software centers from the post-bump hook and refuses a hand-bumped tag that forgot it; `<provides>` and `<supports>` in the metainfo; a regression test in CI | LIN-02-14 (releases and identity; screenshots stay open) |
+| 388 | `linux/r270102-09-remove-pair-visible` | **Remove pair** can be seen in the light style (it was the color of the popover, still clickable); menu entries take the normal weight; the smoke test refuses the class combination | LIN-05-13 (visibility only) |
+| 389 | `linux/r270102-09-sftp-error-once` | A failed SFTP connection quotes ssh's line once, not twice | new ground |
+| 390 | `linux/r270102-09-result-counts` | Only counts that are not zero, in the pair page, the undo result and the history; a run with failures reads "Finished with errors" in the error color, one waiting for approval takes the warning color | LIN-02-11 (zero counts and emphasis) |
+| 391 | `linux/r270102-09-first-launch` | With no pair to list, the split view stays collapsed and the sidebar page is detached: the start page takes the whole window and the menu moves to its header; the first pair attaches the sidebar again | LIN-05-03 (alternative to PR 378) |
+| 392 | `linux/r270102-09-schedule-line` | One sentence under the pair title says when it syncs on its own | none (new; the last-sync time is still open) |
+| 393 | `linux/r270102-09-editor-feedback` | While saving waits on the agent (up to a minute for an SFTP server that does not answer) the form and Save are disabled, a spinner turns beside Save and the line under the form says "Checking the folders…"; that line keeps the form's margins | LIN-08-03 (the editor only), LIN-05-06 (margins) |
+
+Why PR 365 matters and what it did not change: before it,
+`Root::network_source()` returned `None` on every non-macOS target, so
+`ChangePoll::check` (`crates/foldover-engine/src/poll.rs:73`) skipped every
+mounted share as "a local disk is watched". inotify reports nothing on CIFS
+and FUSE for changes made by other computers, so a **When files change** pair
+with a mounted share noticed such edits only through the hourly
+verification, although the guide promises a check every few minutes. GVFS
+and sshfs mounts also fell through `medium()` as unknown, which copies one
+file at a time. The procfs lookup reads no mounted filesystem, so a share
+whose server is gone cannot stall it. It was not exercised on a real SMB,
+NFS or GVFS mount: the fixtures follow procfs(5) and the gvfs 1.56.1 sources.
+Acceptance on a desktop with a GVFS SMB mount: the pair reports a network
+source and is polled every five minutes.
+
+Overlap warning: PR 391 and open PR 378 both address LIN-05-03, one by
+removing the empty sidebar, the other by giving it a placeholder; take one.
+PR 373 and open PR 359 both add speed and time left (PR 359 also keeps the
+Working view in place). PR 393 and open PR 369 both touch the editor's
+bottom line. PR 390 and open PR 381 both touch the history and failure rows.
+PR 370 and open PR 368 both change how the window shows an unavailable agent
+(PR 368 replaces the detail only; PR 370 keeps the detail under a banner).
+PR 370 and PR 391 both extract `Window::open`'s menu into `main_menu()` with
+the same text. Reconcile each pair before merging both.
+
+Session 10: open PR 364, final `e3b681a`, is another documentation alternative.
+It updates AGENTS.md, PLAN.md, README.md and ADR 0004, and its review caught and
+fixed an unqualified Flatpak background-sync claim. Doc checks and aggregate CI
+passed; the latest review had zero actionable findings. Reconcile its hunks with
+PR 374 rather than merging both documents independently.
+
+### LIN-09-01: Linux change watches die at unmount and are never re-armed
+
+correctness — important — needs Linux reproduction
+
+Evidence: the kernel removes inotify watches at unmount and sends
+`IN_UNMOUNT` and `IN_IGNORED`. `notify` 8.2.2 translates neither into an
+event (`inotify.rs:196-400`), so its path map goes stale without telling
+anyone. `RootWatcher::set_roots` keeps any path already in its map and never
+calls `watch()` on it again (`crates/foldover-endpoint/src/watch.rs:115`),
+and `Scheduler::watch` returns early while the folder list and the
+unwatchable set are unchanged
+(`crates/foldover-service/src/schedule.rs:537-574`). A root that goes away
+and comes back at the same mount point (external disks, fstab and systemd
+mount units, autofs) is therefore watched no longer, and the pair keeps
+working through the hourly verification only. macOS is covered by FSEvents
+and the volume cursor replay.
+
+Fix: record the identity of what a watch was armed on and re-arm when it
+changes, marking the pair changed because it may have changed while away.
+On Linux the mount ID from `/proc/self/mountinfo` for the containing mount
+answers without touching the mounted filesystem; PR 365's lookup in
+`foldover-fs` reads it. Roots that stay unwatched must be probed on each
+tick, not only when the pair list changes.
+
+Acceptance (Linux, root): bind-mount a tmpfs over a watched root, write a
+file and see the pair run within `QUIET`; unmount, mount again, write and
+see it run again. Without the fix the second run waits for the hourly
+verification.
+
+### LIN-09-02: An unwatchable Linux folder is re-walked every tick and the cause is dropped
+
+performance and diagnosability — important — needs Linux reproduction
+
+Evidence: a root whose `watch()` fails is retried on every scheduler tick
+(5 s) for as long as it is in `unwatchable` (`schedule.rs:537-574`). On
+Linux `watch()` walks the whole tree and adds one inotify watch per
+directory (`notify-8.2.2/src/inotify.rs:385-416`), so a tree beyond the
+per-user watch limit (`fs.inotify.max_user_watches`, shared with every other
+program that watches files) or on a filesystem that refuses inotify is
+re-walked every tick, for as long as the agent runs. `notify` maps `ENOSPC`
+to `ErrorKind::MaxFilesWatch`, which `set_roots` replaces with "Cannot watch
+this folder" (`watch.rs:115-118`), and `Scheduler::watch` drops even that
+(`schedule.rs:558-561`). The person is never told that **When files change**
+became hourly. The tick loop awaits each `run_due` before the next tick
+(`schedule.rs:676-690`), so a walk longer than 5 s runs back to back.
+
+Fix: keep the error kind. Distinguish a missing folder (a cheap `stat`,
+retried each tick, as now) from one that cannot be watched (retried at most
+once a minute). Surface the cause on the pair through a `#[serde(default)]`
+field so older agents still answer older clients, with the
+`fs.inotify.max_user_watches` guidance when the limit is the cause.
+
+Acceptance: with a folder beyond a lowered `max_user_watches`, the agent
+adds watches at most once a minute, the pair says it syncs hourly because
+of the watch limit, and other pairs keep their cadence.
+
+### LIN-09-03: A hung mount can stall the scheduler tick
+
+robustness — important — needs Linux reproduction
+
+Evidence: `run_due` calls `Scheduler::watch` inline (`schedule.rs:795`),
+and `set_roots` calls `canonicalize()` on every root whenever `watch()` is
+not short-circuited (`watch.rs:83`), which is so whenever any pair is
+unwatchable (LIN-09-02) or the folder list changes. On a hard NFS mount
+whose server is gone, that `stat` sleeps in the kernel until the server
+returns. The tick loop awaits `run_due` before the next tick, so every later
+tick waits behind it and no pair, local ones included, gets a scheduled run.
+Probes, replays and polls already run on the blocking pool; only the watcher
+path does not.
+
+Fix: move watcher reconfiguration off the tick (one reconfiguration at a
+time, with a bounded wait), or pre-check roots with
+`statx(AT_STATX_DONT_SYNC)` and skip those that would block.
+
+Acceptance: a hard NFS mount to an unreachable address with one pair on it;
+every other pair keeps its schedule for an hour, and the agent's blocking
+pool does not grow.
+
+### LIN-09-04: An SFTP pair cannot be saved while its server is unreachable
+
+usability — medium
+
+Evidence: on a real Linux agent,
+`foldover pairs add "Media server" C sftp://alice@127.0.0.1:9/srv/media sync`
+exits 1 with "The Right folder's server is unreachable: ...".
+`Engine::check_pair` yields no warning for a root that will not open
+("saving reports that itself", `crates/foldover-engine/src/readiness.rs`),
+and saving refuses. A person setting up a pair for a NAS that is switched
+off must switch it on first; the editor waits up to 150 s to say so.
+
+Fix: let a pair with an unreachable remote root be saved with a warning
+that names the folder, and show it in the waiting state
+(`SyncStatus::Waiting`), or offer "Save and check later". The first sync
+still verifies the folder.
+
+Acceptance: a pair with an unreachable SFTP root can be saved, reads
+"Reconnect folder B to continue", and syncs once the server answers; a wrong
+path on a reachable server is still refused.
+
+### LIN-09-05: SSH host-key failures give no guidance
+
+usability — medium
+
+Evidence: the agent runs `ssh` with `BatchMode=yes`
+(`crates/foldover-net/src/sftp.rs:175-196`), so an unknown or changed host
+key fails instead of prompting, and the editor shows ssh's "Host key
+verification failed." under the form. The editor's SFTP notice warns about
+trust but does not say that Foldover connects only to servers whose key is
+already in `~/.ssh/known_hosts`.
+
+Fix: when the failure is a host-key refusal, say how to proceed: connect
+once with `ssh user@host` in a terminal, check the fingerprint, then try
+again. Classify it in the transport rather than by matching text in the
+editor.
+
+Acceptance: an unknown host and a changed key both show the guidance in the
+editor and the CLI; a changed key also leads the person to ssh's own warning
+in the terminal.
+
+### LIN-09-06: The SFTP notice shifts the form mid-typing and speaks of resource forks
+
+visual and copy — low — verified by rendering
+
+Evidence: typing `sftp://` into a folder field inserts a three-line label
+between the folder rows and the settings (`linux/src/editor.rs:133-148`),
+pushing Mode, Schedule and everything below down by about 64 px on the sixth
+keystroke. The text ends "Files with resource forks cannot be copied", a
+macOS concept, in every Linux build.
+
+Fix: place the notice where nothing moves (the group's description, a row
+subtitle, or a notice shown after the field loses focus), and drop the
+resource-fork sentence on Linux.
+
+Acceptance: typing an SFTP address moves no row; a screenshot of the editor
+at 520 px shows the notice.
+
+### LIN-09-07: Messages name folders Left and Right, say "this Mac", and repeat themselves
+
+usability and copy — medium
+
+Evidence, from a real Linux agent: `PairRootError` says "The Right folder is
+missing; connect its disk or share" and "The Right folder's server is
+unreachable" (`crates/foldover-endpoint/src/pair.rs:13-16`) while both
+desktop apps say Folder A and Folder B. The CLI prints "Agent error -32005: "
+before the message. Peer, lease and engine messages say "this Mac" and "the
+other Mac" (`foldover-endpoint/src/lease.rs:28,82`,
+`remote/serve.rs:1056`, `foldover-service/src/peer.rs:177-180`,
+`foldover-engine/src/target_catalog.rs:156-163`). A write failure reads
+`Write failed at "another.txt": Write failed: Permission denied (os error
+13)`. `foldoverd` logs "Mac-to-Mac is unavailable" on Linux
+(`crates/foldoverd/src/main.rs:80`). Tests assert on several of these
+strings (`foldover-service/src/lib.rs:2628`, `history.rs:234`), so they
+change together.
+
+Fix: one vocabulary for messages people read ("Folder A" and "Folder B",
+"this computer" and "the other computer"); the CLI hides the JSON-RPC code
+unless asked for it; a failure is wrapped once.
+
+Acceptance: no string shown on Linux says Left, Right or Mac for a folder or
+a computer; `foldover pairs add` prints the message without a code.
+
+### LIN-09-08: Start the agent at login from the app; a Preferences window
+
+missing features — important
+
+Evidence: the user service ships disabled ("Choose **Start agent** to run it
+for this login", `linux/README.md`), so after a reboot nothing syncs until
+Foldover is opened and the button pressed; automatic startup needs
+`systemctl --user enable --now foldoverd.service` in a terminal. The GTK app
+has no settings at all: no place for the automatic effort, although
+`foldover_client::set_automatic_effort` exists, and no Ctrl+,.
+
+Fix: a small `AdwPreferencesWindow` with "Keep the background agent running
+from login" (`systemctl --user is-enabled` to read it, `enable --now` and
+`disable --now` to set it, through `foldover-host` as PR 370 does for start
+and restart), hidden where no user manager runs and in the Flatpak, and
+"Run automatic syncs at full speed". Enabling stays an explicit choice
+(LIN-08-13, PLAN.md §3.6).
+
+Acceptance: with the switch on, a scheduled pair runs after a reboot without
+the window being opened; the switch reads correctly after enabling from a
+terminal; the Flatpak shows no switch.
+
+### LIN-09-09: Gentle automatic syncs do not lower I/O priority on Linux
+
+performance — medium — needs an owner decision
+
+Evidence: automatic syncs default to gentle (ADR 0054: one at a time, at low
+priority). On Linux `ThreadEffort::enter` does nothing
+(`crates/foldover-os/src/lib.rs`), and rustix 1.1.6 has no `ioprio_set`. The
+scheduler still runs one automatic sync at a time, but at the person's own
+I/O and CPU priority, so a large automatic copy competes with foreground
+work.
+
+Fix: lower the I/O priority (`ioprio_set`, idle class) and the niceness of a
+gentle run's threads on Linux. Both need `unsafe` or a crate that wraps
+them, which the workspace forbids outside audited driver modules; record the
+decision in `foldover-os`.
+
+Acceptance: during a gentle automatic sync `ionice -p <pid>` reports idle
+and a foreground copy keeps its speed; a manual sync is unchanged.
+
+### LIN-09-10: Qualify the agent's environment under the user service
+
+risks — medium — not reproduced
+
+- `SSH_AUTH_SOCK`: the agent runs `ssh` with the user manager's environment.
+  If the session's agent socket is not imported there, a key with a
+  passphrase in the keyring's agent fails with "Permission denied
+  (publickey)"; unencrypted keys work either way. Check under GNOME on
+  Wayland with the agent started by systemd.
+- The Secret Service store makes blocking D-Bus calls
+  (`crates/foldover-os/src/peer_identity/secret_service.rs:31-45`), and
+  `foldoverd` awaits `start_peers()` before it serves the socket
+  (`crates/foldoverd/src/main.rs:78-81`). Without a provider, or with a hung
+  one, the socket appears late and the window reports the agent as
+  unavailable meanwhile. Load the identity off the startup path or give it
+  a deadline.
+
+Acceptance: a scheduled SFTP pair with a passphrase-protected key syncs
+when the agent was started by systemd; on a system without a Secret Service
+provider the socket answers within a second of startup.
+
+### LIN-09-11: Linux never reports what a filesystem can keep
+
+general issue — low — extends F-07
+
+Evidence: `FilesystemFeatures::from_reports` exists only for macOS
+(`crates/foldover-fs/src/features.rs`), so every feature is `NotReported` on
+Linux and `keeps_extended_attributes` warns for nobody. An exFAT or FAT
+target, or CIFS without xattrs, learns that it cannot store extended
+attributes from failures during the first sync. `statfs`'s `f_type` gives the
+filesystem type, and PR 365's mount lookup gives the source.
+
+Acceptance: a pair with an exFAT target and extended attributes switched on
+is warned before saving, as an SFTP target is.
+
+### LIN-09-12: Debian package removal leaves the agent running
+
+packaging — medium — extends F-06 and LIN-08-13
+
+Evidence: the RPM stops the agent on removal (`%systemd_user_preun`,
+`linux/package-rpm.sh:55-56`). The Debian package has no maintainer scripts
+(`linux/package.sh`), so removing it deletes the unit file while the process
+keeps the socket until logout. Neither package restarts a running agent
+after an update, by design; PR 370 moves that step into the app.
+
+Fix: a `prerm` that stops `foldoverd.service` for logged-in users (through
+`systemctl --user -M user@.host`), tested on Debian. Keep the choice not to
+restart on update.
+
+Acceptance: after `apt remove foldover`, `foldover status` fails and no
+`foldoverd` process remains.
+
+### LIN-09-13: The Flatpak cannot reach SFTP servers or pair devices
+
+owner decision — medium
+
+Evidence: `flatpak build-finish` grants no network
+(`linux/package-flatpak.sh:44-46`), so the edition a software center offers
+cannot do two of the things the README leads with. The sandbox is a
+deliberate choice (`linux/README.md`).
+
+Fix: decide between a Flatpak with `--share=network` (SFTP and pairing
+work, and the runtime must ship `ssh`) and keeping the sandbox while saying
+so in the AppStream description before installation.
+
+### LIN-09-14: The Linux app cannot be translated
+
+missing feature — medium
+
+Evidence: every string in `linux/src` is hard-coded English. There is no
+gettext setup and no `.pot` file, and the AppStream data declares no
+languages. The Mac app localizes its strings.
+
+Fix: extract the strings with `xtr` into `po/`, compile them at build time
+and ship the catalogs in both packages. About 250 strings.
+
+Acceptance: a German locale shows the window, the editor and the pair menu
+in German; a string without a translation falls back to English.
+
+### LIN-09-15: Smaller items seen in the rendered window
+
+usability and performance — low
+
+- The sync confirmation always ends "Replaced and removed files go to the
+  archive", for a plan of 102 copies that replaces and removes nothing, and
+  never says which way the copies go (`linux/src/preview.rs`, the `message`
+  built for **Sync now**). Say it only when the plan archives or removes,
+  and name the direction when all copies go one way. Session 10's PR 358 adds
+  roots and roles but does not make this sentence conditional or add per-side
+  counts, so this item remains open.
+- A run started by a schedule reads "Syncing" with no word about what
+  started it. A pair saved with a daily schedule began a 16,040-file copy
+  the moment it was saved; the editor warns beforehand, the page does not.
+- The sidebar tooltip repeats the row's title (`linux/src/main.rs:425`);
+  show the two folders, or nothing.
+- A pair name is checked for whitespace but saved untrimmed
+  (`linux/src/editor.rs:319`).
+- Every error dialog is titled "Foldover" (`linux/src/widgets.rs:90-95`);
+  the heading should name the failed action.
+- IPC reads frames in 4 KiB chunks and rescans from byte 0 after each
+  (`crates/foldover-ipc/src/local.rs:17,145-160`), about 256 reads per
+  maximum frame. Every client call opens a socket, authenticates and
+  handshakes (`crates/foldover-client/src/lib.rs:733-760`), so one resting
+  poll is 4 connections and 8 round trips, although the server accepts
+  batches. Both are small next to LIN-08-21, which asks for a slower
+  cadence.
+- `foldover_os::computer_name()` falls back to "Mac" on Linux
+  (`crates/foldover-os/src/lib.rs:81`).
+- No way to open a pair's folder, or a changed file's location, in the file
+  manager; the Mac has "Show in Finder". A `GtkFileLauncher` on the folder
+  rows is enough for local roots.
+- The change list offers only "Only conflicts" (`linux/src/preview.rs:443`);
+  the Mac also narrows by a search over the listed rows and by kind.
+- The pair page says when a pair syncs (PR 392) but not when it last did,
+  nor how long the last run took. The newest history record has both.
+- Endpoint health: the page does not say what kind of folder each side is
+  (disk, mounted share, SFTP, paired computer), and the waiting state names
+  the folder only as A or B (`linux/src/preview.rs:296-299`), without its path or a
+  hint to mount the share.
+- A folder field takes only a path that starts with `/`: `~/Photos`, a
+  pasted `file:///home/…` address and a dropped folder are all refused
+  (PR 339 covers pasted paths; LIN-08-25 covers dropping).
+- The desktop file has no actions (such as "New pair") and the window takes
+  no argument to open on a pair, which a notification would need
+  (LIN-02-05).
+- Idea: one "Mount and continue" action on the waiting state through
+  `gio::Mount`, using the mount source PR 365 now records; the engine's
+  `reconnect` hook exists and is unused on Linux.
+
+Covered by earlier entries and confirmed by this pass's screenshots, so not
+repeated here: the whole window made insensitive by `Window::perform`
+(LIN-08-03), the archive dialog and the fixed-height history dialog
+(LIN-08-10), sidebar rows without a status (LIN-08-23), the waiting state
+without Cancel (LIN-05-16), window geometry not remembered (LIN-05-14), and
+per-pair status, search and Sync all (LIN-02-06, LIN-08-24, LIN-08-26).
+
+## Linux visual hierarchy and recovery pass, 2027-01-02 (r270102-10)
+
+Baseline: initial review at `eba03750`, with each implementation branch cut
+from a freshly fetched main, most recently `bee4a7fe`. The pass read the GTK
+client, Linux packaging, shared client/protocol/service contracts and UX guides.
+The direction was native libadwaita, quiet normal rows, actual paths, the next
+safe action and small-window parity, not macOS chrome. It used public source and
+synthetic data only. The review host had no Linux GTK display, so local visual,
+contrast, frame-time and assistive-technology claims were not made. The UX slop
+scanner read zero Rust files and was not evidence either way. Formatting,
+shellcheck and documentation checks passed locally. Final GitHub Linux desktop,
+Fedora, Rust, deny, shellcheck, documentation and aggregate CI jobs passed for
+every PR below; Xvfb is not a human visual or accessibility qualification.
+
+### Open PRs and reconciliation
+
+Every PR was left open and unmerged. Every local session-10 branch was deleted
+after its remote branch and PR were confirmed to contain the final revision.
+The latest automated review of every final revision reported zero actionable
+findings.
+
+| PR | Final | Implementation | Existing work to reconcile |
+| --- | --- | --- | --- |
+| 336 | `32058d5` | Fresh preview after each review choice, with an honest saved-choice/refresh-failure distinction and one-run Skip coverage | MIMO-10; PR 345 batches choices instead |
+| 357 | `83bc2d4` | Retry with the same cursor, Next disabled on error, and generation-checked responses | LIN-08-02 and LIN-05-05; PRs 335 and 372 touch the same pager |
+| 358 | `71c157e` | Actual roots/roles and item context in selectable, bounded confirmation details | LIN-08-11, MIMO-19 and LIN-09-15; PRs 346 and 347 touch preview choices |
+| 360 | `88b503b` | Overlap/Unverified errors inline, complete warning text, folder focus and error margins | Session 02's PR 337; PRs 369 and 393 touch the same error area |
+| 361 | `02f47a4` | Aggregate copy rate and guarded ETA with saturating arithmetic and formatter tests | SOL-05 and LIN-05-08; PRs 334, 359, 373 and 348 |
+| 362 | `4c130f5` | Counted kind DropDown, All changes, Clear filter and explicit empty results | LIN-08-22; PR 352 implements the same existing API |
+| 363 | `d09f2e5` | Six purpose-sized hicolor icons and the corresponding RPM manifest | LIN-02-14; rendered artwork qualification remains |
+| 364 | `e3b681a` | Current GTK/peer/Flatpak documentation, preview-versus-qualification wording and Flatpak lifecycle clarification | Session 09's PR 374 covers overlapping documentation |
+
+Do not merge these sets blindly. In particular, choose or reconcile the choice
+flow (336/345), pager (335/357/372), progress (334/348/359/361/373), readiness
+and editor errors (337/360/369/393), kind filter (352/362), and documentation
+(364/374). The confirmation changes also share `preview.rs` and smoke coverage
+with several session-11 PRs.
+
+### Acceptance still needed after the open implementations
+
+- **Choice refresh:** inject a failure after the choice commits but before the
+  new preview answers. Preserve the saved choice, show that only the refresh
+  failed, and prove the old review token cannot approve the old plan.
+- **Pager:** delay an older response until after Retry and verify that it cannot
+  replace the newer page or cursors. Close the owning dialog during a request.
+  PR 357's synthetic test covers failure/retry/cursor reuse, not every race.
+- **Confirmations:** render maximum-length and non-UTF-8 roots at 380px and 200%
+  text. Verify selection, scrolling, Cancel and the original revision/token.
+  Keep LIN-09-15's conditional archive sentence and per-direction counts open.
+- **Readiness:** exercise the complete editor flow and assert that blocking
+  warnings issue no create/update RPC and preserve input. Add the accessible
+  error relation and live announcement retained in LIN-02-13.
+- **Rate and filters:** exercise real progress and every filter across pages at
+  narrow width, including zero results and Clear filter. Keep the whole-plan
+  summary distinct from the filtered rows. Measure frame/focus behavior under
+  LIN-08-16 rather than inferring it from formatter tests.
+- **Icons and documents:** inspect small icons in the actual dock, switcher and
+  About dialog. Reconcile documentation hunks before merging, then rerun link,
+  anchor and lifecycle-wording checks.
+
+### Remaining ideas retained in their owner entries
+
+The following `tmp.md` findings are not lost and are not duplicated as new
+Linux-only wish-list items:
+
+| Idea | Owner entries and current boundary |
+| --- | --- |
+| L10-09 progress rebuilds, scroll and focus | LIN-08-01, LIN-02-15, LIN-05-08 and SOL-06. PR 361 adds text only; PRs 334/348/359 are the in-place alternatives. Measure with LIN-08-16. |
+| L10-10 adaptive polling, stale context and error taxonomy | LIN-08-21, LIN-08-09 and LIN-08-13. No implementation from this pass. PRs 351/368/370 are existing recovery alternatives; do not offer a no-op Start action for timeout or protocol errors. |
+| L10-11 catalog-wide attention | LIN-08-23 and LIN-02-06. PR 350 is the existing per-pair-status alternative. Evaluate its data cost before adding another API; never download every full preview for a badge. |
+| L10-12 Undo availability after Preview/restart | Session 02's open PR 340 already covers this ground. Keep one authoritative can-undo/why-not contract rather than a second status-derived menu. |
+| L10-13 complete path search | SOL-04 and LIN-08-06. PR 362 filters kind only and must not be described as path search. |
+| L10-14 older archive runs | SOL-08 and LIN-08-08. Item paging and Retry do not provide an archive-run cursor. |
+| L10-15 editor hierarchy and hidden nondefaults | LIN-08-04, LIN-02-01, LIN-09-06 and SOL-15. Preserve unexposed options and render long SFTP warnings at small sizes. |
+| L10-16 semantic status hierarchy | LIN-08-12, LIN-02-11 and SOL-14. PR 390 is an existing outcome-emphasis alternative; normal rows should stay quiet and every exception needs a noncolor cue. |
+| L10-17 small-window and keyboard qualification | LIN-08-12, LIN-08-16 and the LIN-05 keyboard entries. CI smoke does not replace rendered focus, contrast, large-text or screen-reader checks. |
+| L10-18 history and archive scanning | LIN-08-10, MUSE-05g, MUSE-25j, MIMO-23, SOL-18 and SOL26-11. Start/end/duration, counts, expiry, run details and cancellable restore remain separate work. |
+| L10-19 device hierarchy | LIN-08-14 and LIN-02-04; PR 341 groups paired devices. Preserve one confirmed code/target and explicit sharing scope during polling. |
+| L10-20 initial and non-page async states | LIN-08-09 and LIN-05-15; PR 370 is an existing loading/stale-state alternative. Avoid spinner flicker and layout jumps; every failed region needs local Retry without stale publication. |
+| L10-21 folder drag and drop | LIN-08-25; PR 356 is the open implementation. A real file-manager drag, identical/nested/non-UTF-8 roots, a third drop and Flatpak document-portal denial remain acceptance items. Do not broaden sandbox permissions without an owner decision. |
+| L10-22 rehearsal and receipts | SOL-17, SOL26-21 and LIN-08-17. Use disposable folders, never real roots; receipts come from agent facts, omit paths by default with explicit inclusion, and offer Undo only with authoritative availability. |
+| Shared performance, recovery and notifications | SOL-05, SOL-09, SOL-11, MIMO-08, MIMO-11 and SOL26-11 retain in-flight bytes, hardware measurement, durability measurement, events, native alerts and cancellable whole-run restore. |
+| Linux service and packaging qualification | F-06, LIN-08-13 and LIN-09-12 retain clean-install lifecycle, update/removal and restart checks. Packaging existence is not clean-host evidence, so F-06 was not removed. |
