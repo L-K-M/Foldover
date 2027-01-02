@@ -1,6 +1,8 @@
 use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
-use foldover_client::{self as agent, HistoryOutcome, HistoryTrigger, PairConfig, PairId, Side};
+use foldover_client::{
+    self as agent, HistoryOutcome, HistoryRecord, HistoryTrigger, PairConfig, PairId, Side,
+};
 use gtk::glib;
 use std::rc::Rc;
 
@@ -26,6 +28,20 @@ fn dialog(ui: &Window, title: &str) -> (adw::Dialog, gtk::Box) {
     (dialog, body)
 }
 
+/// How a recorded run reads: its outcome in the words the pair page uses,
+/// and the class that marks the runs a person should look at. A run that
+/// finished with failures counts as one of those, though the agent records
+/// it as completed.
+fn outcome(run: &HistoryRecord) -> (&'static str, Option<&'static str>) {
+    match (run.outcome, run.failures) {
+        (HistoryOutcome::Failed, _) => ("Failed", Some("error")),
+        (HistoryOutcome::NeedsApproval, _) => ("Waiting for approval", Some("warning")),
+        (HistoryOutcome::Cancelled, _) => ("Cancelled", None),
+        (HistoryOutcome::Completed, 1..) => ("Finished with errors", Some("error")),
+        (HistoryOutcome::Completed, _) => ("Completed", None),
+    }
+}
+
 pub(super) fn show(ui: &Window, id: PairId) {
     let (_, body) = dialog(ui, "Sync history");
     body.append(&gtk::Spinner::builder().spinning(true).build());
@@ -44,27 +60,28 @@ pub(super) fn show(ui: &Window, id: PairId) {
                 HistoryTrigger::Scheduled => "Scheduled sync",
                 HistoryTrigger::Undo => "Undo",
             };
-            let outcome = match run.outcome {
-                HistoryOutcome::Completed => "Completed",
-                HistoryOutcome::Cancelled => "Cancelled",
-                HistoryOutcome::Failed => "Failed",
-                HistoryOutcome::NeedsApproval => "Needs approval",
-            };
+            let (outcome, mark) = outcome(&run);
             let mut details = format!(
-                "{trigger} · {outcome}\n{} copied · {} moved · {} updated · {} archived · {} recovered · {} conflicts · {} failed",
-                run.copied,
-                run.moved,
-                run.updated,
-                run.archived,
-                run.recovered,
-                run.conflicts,
-                run.failures
+                "{trigger} · {outcome}\n{}",
+                counts(&[
+                    ("copied", run.copied),
+                    ("moved", run.moved),
+                    ("updated", run.updated),
+                    ("archived", run.archived),
+                    ("recovered", run.recovered),
+                    ("left in conflict", run.conflicts),
+                    ("failed", run.failures),
+                ])
             );
             if let Some(message) = run.message {
                 details.push('\n');
                 details.push_str(&message);
             }
-            rows.append(&row(&date(run.started_ms), &details));
+            let entry = row(&date(run.started_ms), &details);
+            if let Some(mark) = mark {
+                entry.add_css_class(mark);
+            }
+            rows.append(&entry);
         }
         body.append(&rows);
     });
