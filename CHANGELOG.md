@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, Ctrl+W and the window close button dismiss an open dialog
+  first instead of closing the whole window and discarding an unsaved pair
+  form.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
