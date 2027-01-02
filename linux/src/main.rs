@@ -10,6 +10,7 @@ use adw::prelude::*;
 use foldover_client::{self as agent, Automation, PairId, PairState, SocketLocation, SyncStatus};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use widgets::*;
@@ -59,13 +60,112 @@ async fn call<T: Send + 'static>(
     })
 }
 
-#[derive(PartialEq)]
 struct Snapshot {
     pairs: Vec<PairState>,
     active: Option<PairId>,
     status: SyncStatus,
+    /// What the pairs other than the active one are doing.
+    others: HashMap<PairId, Activity>,
     paused: bool,
     safe_mode: Option<agent::SafeMode>,
+}
+
+/// A pair's state as its sidebar row tells it. Healthy pairs are quiet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Activity {
+    #[default]
+    Quiet,
+    Working(agent::SyncJob),
+    NeedsApproval,
+    Conflicts(u64),
+    Failed,
+    FinishedWithErrors,
+    Waiting(agent::PairSide),
+    Interrupted {
+        resumes: bool,
+    },
+}
+
+impl From<&SyncStatus> for Activity {
+    fn from(status: &SyncStatus) -> Self {
+        match status {
+            SyncStatus::Working { job, .. } => Self::Working(*job),
+            SyncStatus::NeedsApproval { .. } => Self::NeedsApproval,
+            SyncStatus::Failed { .. } => Self::Failed,
+            SyncStatus::Waiting { side } => Self::Waiting(*side),
+            SyncStatus::Interrupted { resumes, .. } => Self::Interrupted { resumes: *resumes },
+            SyncStatus::Finished { result } if result.failure_count > 0 => Self::FinishedWithErrors,
+            SyncStatus::Finished { result } if result.conflicts > 0 => {
+                Self::Conflicts(result.conflicts)
+            }
+            SyncStatus::Previewed { preview } if preview.counts.conflicts > 0 => {
+                Self::Conflicts(preview.counts.conflicts)
+            }
+            SyncStatus::Idle
+            | SyncStatus::Previewed { .. }
+            | SyncStatus::Finished { .. }
+            | SyncStatus::Undone { .. } => Self::Quiet,
+        }
+    }
+}
+
+impl Activity {
+    /// The row's text; None leaves room for the pair's mode.
+    fn text(self) -> Option<String> {
+        Some(match self {
+            Self::Quiet => return None,
+            Self::Working(agent::SyncJob::Preview) => "Comparing folders".into(),
+            Self::Working(agent::SyncJob::Run) => "Syncing".into(),
+            Self::Working(agent::SyncJob::Undo) => "Undoing sync".into(),
+            Self::NeedsApproval => "Waiting for your approval".into(),
+            Self::Conflicts(1) => "1 conflict".into(),
+            Self::Conflicts(count) => format!("{count} conflicts"),
+            Self::Failed => "Stopped by an error".into(),
+            Self::FinishedWithErrors => "Finished with errors".into(),
+            Self::Waiting(missing) => format!("Waiting for folder {}", side(missing)),
+            Self::Interrupted { resumes: true } => "Interrupted, will resume".into(),
+            Self::Interrupted { resumes: false } => "Interrupted".into(),
+        })
+    }
+
+    /// An icon only where a person should look.
+    fn icon(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::NeedsApproval | Self::Conflicts(_) | Self::Interrupted { resumes: false } => {
+                Some(("dialog-warning-symbolic", "warning"))
+            }
+            Self::Failed | Self::FinishedWithErrors => Some(("dialog-error-symbolic", "error")),
+            Self::Quiet
+            | Self::Working(_)
+            | Self::Waiting(_)
+            | Self::Interrupted { resumes: true } => None,
+        }
+    }
+}
+
+/// Status reads at once, so many pairs don't delay a selection.
+const STATUS_READS: usize = 8;
+
+async fn activities(
+    pairs: &[PairState],
+    active: Option<PairId>,
+) -> Result<HashMap<PairId, Activity>, agent::Error> {
+    let others: Vec<_> = pairs
+        .iter()
+        .map(|pair| pair.config.id())
+        .filter(|id| Some(*id) != active)
+        .collect();
+    let mut found = HashMap::new();
+    for ids in others.chunks(STATUS_READS) {
+        let mut reads = tokio::task::JoinSet::new();
+        for id in ids.iter().copied() {
+            reads.spawn(async move { (id, agent::sync_status(&SOCKET, id).await) });
+        }
+        for (id, status) in reads.join_all().await {
+            found.insert(id, Activity::from(&status?));
+        }
+    }
+    Ok(found)
 }
 
 async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
@@ -89,13 +189,41 @@ async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
         Some(id) => agent::sync_status(&SOCKET, id).await?,
         None => SyncStatus::Idle,
     };
+    let others = activities(&pairs, active).await?;
     Ok(Snapshot {
+        others,
         pairs,
         active,
         status,
         paused,
         safe_mode: health.safe_mode,
     })
+}
+
+/// The parts of a sidebar row that follow its pair's activity.
+struct PairRow {
+    id: PairId,
+    row: adw::ActionRow,
+    /// Shown while nothing needs attention: the mode, or that it's paused.
+    resting: &'static str,
+    spinner: gtk::Spinner,
+    icon: gtk::Image,
+}
+
+impl PairRow {
+    fn show(&self, activity: Activity) {
+        let text = activity.text();
+        self.row
+            .set_subtitle(text.as_deref().unwrap_or(self.resting));
+        let working = matches!(activity, Activity::Working(_));
+        self.spinner.set_visible(working);
+        self.spinner.set_spinning(working);
+        self.icon.set_visible(activity.icon().is_some());
+        if let Some((name, style)) = activity.icon() {
+            self.icon.set_icon_name(Some(name));
+            self.icon.set_css_classes(&[style]);
+        }
+    }
 }
 
 struct Window {
@@ -109,6 +237,7 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    rows: RefCell<Vec<PairRow>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -189,6 +318,7 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            rows: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
@@ -276,6 +406,7 @@ impl Window {
                 {
                     state.status = status;
                     self.show_pair(state);
+                    self.show_activities(state);
                 }
                 return;
             }
@@ -350,7 +481,16 @@ impl Window {
         if changed {
             self.show_sidebar(&state);
         }
-        if previous.as_ref() != Some(&state) {
+        self.show_activities(&state);
+        // What other pairs do must not close the review someone is reading.
+        let same_page = previous.as_ref().is_some_and(|s| {
+            s.active == state.active
+                && s.pairs == state.pairs
+                && s.status == state.status
+                && s.paused == state.paused
+                && s.safe_mode == state.safe_mode
+        });
+        if !same_page {
             self.selected.set(state.active);
             self.show_pair(&state);
         }
@@ -396,12 +536,25 @@ impl Window {
         self.win.set_content(Some(&view));
     }
 
+    /// Update the rows in place: a pair that starts or stops working must
+    /// not disturb the list's focus or scroll position.
+    fn show_activities(&self, state: &Snapshot) {
+        for row in self.rows.borrow().iter() {
+            row.show(if Some(row.id) == state.active {
+                Activity::from(&state.status)
+            } else {
+                state.others.get(&row.id).copied().unwrap_or_default()
+            });
+        }
+    }
+
     fn show_sidebar(self: &Rc<Self>, state: &Snapshot) {
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Browse);
         list.add_css_class("navigation-sidebar");
         let mut ids = Vec::new();
+        let mut rows = Vec::new();
         for pair in &state.pairs {
             let draft = pair.config.draft();
             let subtitle = if pair.automation == Automation::Paused {
@@ -420,6 +573,16 @@ impl Window {
                 }
             };
             row.add_prefix(&gtk::Image::from_icon_name(glyph));
+            let (spinner, icon) = (gtk::Spinner::new(), gtk::Image::new());
+            row.add_suffix(&spinner);
+            row.add_suffix(&icon);
+            rows.push(PairRow {
+                id: pair.config.id(),
+                row: row.clone(),
+                resting: subtitle,
+                spinner,
+                icon,
+            });
             row.set_activatable(true);
             row.set_title_lines(1);
             row.set_tooltip_text(Some(draft.name()));
@@ -429,6 +592,7 @@ impl Window {
             }
             ids.push(pair.config.id());
         }
+        self.rows.replace(rows);
         let weak = Rc::downgrade(self);
         list.connect_row_selected(move |_, row| {
             if let (Some(ui), Some(row)) = (weak.upgrade(), row) {
