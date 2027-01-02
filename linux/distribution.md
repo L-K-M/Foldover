@@ -1,9 +1,11 @@
 # Linux packaging and updates
 
 Foldover delegates updates to the software manager. A standalone download
-does not register a Foldover repository. A distributor can offer a signed
-source for automatic checks. The user's policy determines when updates
-install. Foldover never downloads or replaces its own executable.
+does not register a Foldover repository. Each
+[release](https://github.com/L-K-M/Foldover/releases) offers the packages
+for x86-64. A distributor can offer a signed source for automatic checks.
+The user's policy determines when updates install. Foldover never downloads
+or replaces its own executable.
 
 ## Prepare a channel
 

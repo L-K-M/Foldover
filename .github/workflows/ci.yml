@@ -187,6 +187,9 @@ jobs:
       - name: Release notes regressions
         run: python3 scripts/test-release-notes.py
 
+      - name: Release asset regressions
+        run: python3 scripts/test-release-assets.py
+
       - name: Signed agent launch labels
         run: python3 scripts/test-agent-plist.py
 

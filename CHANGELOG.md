@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
 - Fedora 45, Debian 13 and Ubuntu 24.04 packages include the desktop app,
   CLI and an optional systemd user service. GNOME Software can show
   Foldover’s icon and description.
+- Each release also publishes the Fedora 45, Debian and Flatpak downloads
+  for x86-64, and its notes say which file to install. The Flatpak’s file
+  name now includes the version.
 - Pair Linux computers and Macs on the local network, compare the code on
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
