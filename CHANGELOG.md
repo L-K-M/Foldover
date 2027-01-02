@@ -21,9 +21,13 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- On Linux, the result of a sync has **Undo** beside it and lists only what
+  happened. It points out conflicts that still need a decision, and long
+  lists of failed files say how many more there are.
 
 ### Fixed
 
+- On Linux, **Undo** is available after a sync that only moved files.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

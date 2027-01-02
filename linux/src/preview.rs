@@ -4,9 +4,9 @@ use adw::{
     prelude::*,
 };
 use foldover_client::{
-    self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
-    Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    self as agent, Automation, PairConfig, PairDraft, PairId, PairSide, PairState, ReviewToken,
+    Schedule, Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode,
+    SyncPreview, SyncResult, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -260,7 +260,7 @@ impl Window {
                         run.add_css_class("pill");
                         actions.append(&run);
                     }
-                    failures(&body, &preview.failures);
+                    failures(&body, &preview.failures, preview.failure_count);
                     if !preview.items.is_empty() {
                         self.changes(&body, review, preview);
                     }
@@ -271,26 +271,60 @@ impl Window {
                 }
             }
             SyncStatus::Finished { result } => {
-                let outcome = if result.cancelled {
-                    "Sync cancelled"
+                let (title, glyph, style) = if result.cancelled {
+                    ("Sync cancelled", "process-stop-symbolic", "dim-label")
                 } else if result.failure_count > 0 {
-                    "Sync finished with errors"
+                    (
+                        "Sync finished with errors",
+                        "dialog-error-symbolic",
+                        "error",
+                    )
+                } else if result.conflicts > 0 {
+                    (
+                        "Conflicts need your decision",
+                        "dialog-warning-symbolic",
+                        "warning",
+                    )
                 } else {
-                    "Sync finished"
+                    ("Sync finished", "emblem-ok-symbolic", "success")
                 };
-                body.append(&label(&format!("{outcome}\n{} copied · {} moved · {} updated · {} archived · {} conflicts · {} failed",
-                    result.copied, result.moved, result.updated, result.archived, result.conflicts, result.failure_count)));
-                failures(&body, &result.failures);
+                let done = counted(&[
+                    (result.copied, "copied"),
+                    (result.moved, "moved"),
+                    (result.updated, "updated"),
+                    (result.archived, "archived"),
+                    (result.recovered, "recovered from an interrupted sync"),
+                    (result.conflicts, "left in conflict"),
+                    (result.failure_count, "failed"),
+                ]);
+                let done = done.unwrap_or_else(|| "No files changed".into());
+                let card = outcome(&body, title, &done, glyph, style);
+                if undoable(draft, result) {
+                    card.add_suffix(&self.undo_button("Undo", id, draft.name()));
+                }
+                failures(&body, &result.failures, result.failure_count);
             }
             SyncStatus::Undone { result } => {
-                let outcome = if result.cancelled {
-                    "Undo cancelled"
+                let (title, glyph, style) = if result.cancelled {
+                    ("Undo cancelled", "process-stop-symbolic", "dim-label")
+                } else if result.not_undone_count > 0 {
+                    (
+                        "Undo left some items unchanged",
+                        "dialog-warning-symbolic",
+                        "warning",
+                    )
                 } else {
-                    "Undo finished"
+                    ("Undo finished", "emblem-ok-symbolic", "success")
                 };
-                body.append(&label(&format!("{outcome}\n{} restored · {} archived · {} restored beside newer files · {} left unchanged",
-                    result.restored, result.removed, result.beside, result.not_undone_count)));
-                failures(&body, &result.not_undone);
+                let done = counted(&[
+                    (result.restored, "restored"),
+                    (result.removed, "archived"),
+                    (result.beside, "restored beside newer files"),
+                    (result.not_undone_count, "left unchanged"),
+                ]);
+                let done = done.unwrap_or_else(|| "No files changed".into());
+                outcome(&body, title, &done, glyph, style);
+                failures(&body, &result.not_undone, result.not_undone_count);
             }
             SyncStatus::Failed { message } => body.append(&label(message)),
             SyncStatus::Waiting { side: s } => body.append(&label(&format!(
@@ -391,24 +425,8 @@ impl Window {
         add(button("Browse archive", self, move |ui| {
             history::archive(ui, &config)
         }));
-        if draft.unrecorded().is_none()
-            && matches!(status, SyncStatus::Finished { result } if result.copied > 0 || result.archived > 0)
-        {
-            let name = draft.name().to_owned();
-            let undo = button("Undo last sync", self, move |ui| {
-                let message = format!(
-                    "Undo the newest sync that changed files in {name}. Created files move to the archive. Replaced files are restored."
-                );
-                let win = ui.win.clone();
-                ui.perform(async move {
-                    if confirm(&win, "Undo last sync?", &message, "Undo sync", Destructive).await {
-                        call(async move { agent::undo_sync(&SOCKET, id).await }).await?;
-                    }
-                    Ok(())
-                });
-            });
-            undo.set_sensitive(!working);
-            add(undo);
+        if matches!(status, SyncStatus::Finished { result } if undoable(draft, result)) {
+            add(self.undo_button("Undo last sync", id, draft.name()));
         }
         let name = draft.name().to_owned();
         let remove = button("Remove pair", self, move |ui| {
@@ -429,6 +447,22 @@ impl Window {
         popover.set_child(Some(&items));
         menu.set_popover(Some(&popover));
         self.tools.append(&menu);
+    }
+
+    fn undo_button(self: &Rc<Self>, title: &str, id: PairId, name: &str) -> gtk::Button {
+        let message = format!(
+            "Undo the newest sync that changed files in {name}. Created files move to the archive. Replaced and moved files go back."
+        );
+        button(title, self, move |ui| {
+            let message = message.clone();
+            let win = ui.win.clone();
+            ui.perform(async move {
+                if confirm(&win, "Undo last sync?", &message, "Undo sync", Destructive).await {
+                    call(async move { agent::undo_sync(&SOCKET, id).await }).await?;
+                }
+                Ok(())
+            });
+        })
     }
 
     fn changes(self: &Rc<Self>, body: &gtk::Box, review: Review, plan: &SyncPreview) {
@@ -647,7 +681,26 @@ fn summary(plan: &SyncPreview) -> String {
     }
 }
 
-pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
+/// Undo restores copies, moves and archived files. Earlier metadata isn't
+/// kept, so a sync that only updated it has nothing to undo.
+fn undoable(pair: &PairDraft, result: &SyncResult) -> bool {
+    pair.unrecorded().is_none() && result.copied + result.moved + result.archived > 0
+}
+
+fn outcome(body: &gtk::Box, title: &str, done: &str, glyph: &str, style: &str) -> adw::ActionRow {
+    let card = row(title, done);
+    let image = gtk::Image::from_icon_name(glyph);
+    image.set_pixel_size(24);
+    image.add_css_class(style);
+    card.add_prefix(&image);
+    let rows = list();
+    rows.append(&card);
+    body.append(&rows);
+    card
+}
+
+/// The first failures, and how many more the agent counted.
+fn failures(body: &gtk::Box, failures: &[SyncFailure], total: u64) {
     if failures.is_empty() {
         return;
     }
@@ -655,5 +708,34 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
     for failure in failures {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
+    let hidden = total.saturating_sub(failures.len() as u64);
+    if hidden > 0 {
+        rows.append(&row(&format!("{hidden} more not listed"), ""));
+    }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sync_that_only_moved_files_can_be_undone() {
+        let root = |path: &str| agent::PairRoot::from_bytes(path.into()).unwrap();
+        let pair = PairDraft::new("Notes".into(), root("/a"), root("/b"), SyncMode::Sync).unwrap();
+        let result = |moved, updated| SyncResult {
+            cancelled: false,
+            copied: 0,
+            moved,
+            updated,
+            archived: 0,
+            recovered: 0,
+            conflicts: 0,
+            failures: Vec::new(),
+            failure_count: 0,
+            archive: String::new(),
+        };
+        assert!(undoable(&pair, &result(1, 0)));
+        assert!(!undoable(&pair, &result(0, 1)), "metadata isn't kept");
+    }
 }
