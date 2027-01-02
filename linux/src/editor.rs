@@ -428,10 +428,11 @@ async fn save_pair(
 ) -> Result<Option<agent::PairState>, String> {
     let id = current.as_ref().map(PairConfig::id);
     let check = draft.clone();
-    let mut warnings = readiness_warnings(
+    let readiness = readiness_warnings(
         call(async move { agent::check_pair(&SOCKET, &check, id).await }).await?,
-    )
-    .messages;
+    );
+    let _blocking = readiness.blocking;
+    let mut warnings = readiness.messages;
     if let Some(config) = &current {
         let old = config.draft();
         if old.left() != draft.left()
