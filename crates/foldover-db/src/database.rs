@@ -73,12 +73,12 @@ const SNAPSHOT_PAGE: usize = 256;
 const PAIR_COLUMNS: &str = "id, revision, name, left_root, right_root, mode, modification_times, extended_attributes, permissions, durability, schedule, schedule_minutes, filters, size_limit, age_limit, canary, schedule_time, schedule_days, records, bandwidth_limit, review_policy, removal_protection, remote_stats";
 // Step N upgrades schema N-1 to N. Steps are append-only: never edit one
 // that has shipped, because existing databases already ran it.
-const MIGRATIONS: [&str; 36] = [
+const MIGRATIONS: [&str; 37] = [
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
     SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16,
     SCHEMA_V17, SCHEMA_V18, SCHEMA_V19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23, SCHEMA_V24,
     SCHEMA_V25, SCHEMA_V26, SCHEMA_V27, SCHEMA_V28, SCHEMA_V29, SCHEMA_V30, SCHEMA_V31, SCHEMA_V32,
-    SCHEMA_V33, SCHEMA_V34, SCHEMA_V35, SCHEMA_V36,
+    SCHEMA_V33, SCHEMA_V34, SCHEMA_V35, SCHEMA_V36, SCHEMA_V37,
 ];
 const SCHEMA_V1: &str = "
 CREATE TABLE state_meta (
@@ -574,6 +574,14 @@ const SCHEMA_V36: &str = "
 ALTER TABLE journal_identity ADD COLUMN write_order INTEGER CHECK(write_order > 0);
 CREATE UNIQUE INDEX journal_write_order ON journal_identity(pair_id, write_order);
 UPDATE state_meta SET minimum_reader=max(minimum_reader,36) WHERE singleton=1;
+";
+
+// What each finished run left in the two folders' archives. A run an older
+// agent recorded has NULL on both sides, which readers take as unknown.
+// Older readers ignore the columns, so the floor stays.
+const SCHEMA_V37: &str = "
+ALTER TABLE run_history ADD COLUMN archived_left INTEGER CHECK(archived_left IS NULL OR archived_left >= 0);
+ALTER TABLE run_history ADD COLUMN archived_right INTEGER CHECK(archived_right IS NULL OR archived_right >= 0);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -2397,9 +2405,14 @@ pub(super) mod tests {
                 }
             }
             if *table == "run_history" {
-                // V24's move count starts at zero.
+                // V24's move count starts at zero; V37's archive counts are
+                // unknown for a run an older agent recorded.
                 for row in &mut expected {
-                    row.push(rusqlite::types::Value::Integer(0));
+                    row.extend([
+                        rusqlite::types::Value::Integer(0),
+                        rusqlite::types::Value::Null,
+                        rusqlite::types::Value::Null,
+                    ]);
                 }
             }
             assert_eq!(
@@ -3293,11 +3306,12 @@ pub(super) mod tests {
         database
             .change_base(&pair.id, 1, &[put(b"kept", b"v")], JournalChange::None)
             .unwrap();
-        // Drop V35's table and floor, recreating a V34 state.
+        // Drop V35's table and floor, and V36's and V37's columns,
+        // recreating a V34 state.
         database
             .connection
             .execute_batch(
-                "DROP INDEX journal_write_order; ALTER TABLE journal_identity DROP COLUMN write_order; DROP TABLE target_catalog; UPDATE state_meta SET minimum_reader=28; \
+                "DROP INDEX journal_write_order; ALTER TABLE journal_identity DROP COLUMN write_order; DROP TABLE target_catalog; ALTER TABLE run_history DROP COLUMN archived_left; ALTER TABLE run_history DROP COLUMN archived_right; UPDATE state_meta SET minimum_reader=28; \
                  PRAGMA user_version=34;",
             )
             .unwrap();
@@ -3353,17 +3367,17 @@ pub(super) mod tests {
             )
             .unwrap();
         assert_eq!(floor, 36);
+        // A floor above the schema this reader knows refuses it.
+        let future = SCHEMA_VERSION + 1;
         database
             .connection
-            .execute("UPDATE state_meta SET minimum_reader=37", [])
+            .execute("UPDATE state_meta SET minimum_reader=?1", [future])
             .unwrap();
         drop(database);
         assert!(matches!(
             Database::open(&location),
-            Err(Error::UnsupportedReader {
-                found: 37,
-                supported: 36
-            })
+            Err(Error::UnsupportedReader { found, supported })
+                if found == future && supported == SCHEMA_VERSION
         ));
     }
 }

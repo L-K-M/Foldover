@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foldover_db::HistoryRow;
-use foldover_types::PairId;
+use foldover_types::{PairId, SideCounts};
 
 use super::{Error, PairStore};
 
@@ -55,6 +55,9 @@ pub struct HistoryEntry {
     pub failures: u64,
     /// The run's folder under `.foldover/archive`, when it archived anything.
     pub archive: Option<String>,
+    /// Entries the run left in each folder's archive; `None` for a run
+    /// recorded before they were counted.
+    pub archived_in: Option<SideCounts>,
     /// Why the run failed.
     pub message: Option<String>,
 }
@@ -88,6 +91,8 @@ impl PairStore {
             failures: count(entry.failures),
             archive: entry.archive.clone(),
             message: entry.message.clone(),
+            archived_left: entry.archived_in.map(|counts| count(counts.left)),
+            archived_right: entry.archived_in.map(|counts| count(counts.right)),
         };
         Ok(self
             .database
@@ -138,6 +143,15 @@ fn entry(row: HistoryRow) -> Result<HistoryEntry, Error> {
         failures: count(row.failures)?,
         archive: row.archive,
         message: row.message,
+        archived_in: match (row.archived_left, row.archived_right) {
+            (Some(left), Some(right)) => Some(SideCounts {
+                left: count(left)?,
+                right: count(right)?,
+            }),
+            (None, None) => None,
+            // An agent writes both counts or neither.
+            _ => return Err(invalid()),
+        },
     })
 }
 
@@ -180,10 +194,13 @@ mod tests {
             failures: 0,
             archive: Some("2026-10-18T09-30-00.000Z".into()),
             message: None,
+            // A run recorded before the archive counts existed.
+            archived_in: None,
         };
         let older = entry(10, HistoryOutcome::Completed);
         let newer = HistoryEntry {
             message: Some("Disk full".into()),
+            archived_in: Some(SideCounts { left: 0, right: 3 }),
             ..entry(20, HistoryOutcome::Failed)
         };
         store.record_history(pair.id(), &older).unwrap();

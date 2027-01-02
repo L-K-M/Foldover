@@ -554,6 +554,8 @@ mod tests {
                 "DROP INDEX journal_write_order;
              ALTER TABLE journal_identity DROP COLUMN write_order;
              DROP TABLE target_catalog;
+             ALTER TABLE run_history DROP COLUMN archived_left;
+             ALTER TABLE run_history DROP COLUMN archived_right;
              UPDATE state_meta SET minimum_reader=28;
              PRAGMA user_version=34;",
             )

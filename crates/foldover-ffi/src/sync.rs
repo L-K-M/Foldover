@@ -736,6 +736,7 @@ mod tests {
                 updated: 2,
                 archived: 3,
                 recovered: 4,
+                archived_in: foldover_client::SideCounts::default(),
                 conflicts: 5,
                 failures: vec![SyncFailure {
                     path: b"x".to_vec(),
@@ -764,6 +765,7 @@ mod tests {
                     message: "changed".into(),
                 }],
                 not_undone_count: 4,
+                archived_in: foldover_client::SideCounts::default(),
                 archive: "undo".into(),
             },
         }
