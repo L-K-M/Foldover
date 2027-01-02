@@ -2314,3 +2314,408 @@ Acceptance: Linux CI pairs two isolated agents with discovery unlisted, syncs
 a file after restarting both using a saved reachable endpoint, falls back
 past a synthetic dead address, and keeps the newest of two overlapping pairing
 attempts; all agents and temporary archives are torn down on failure.
+
+---
+
+## Linux keyboard, focus and UX pass, 2027-01-02 (r270102-05)
+
+Baseline: `eba03750`; `origin/main` at consolidation (`af179850`) changed only
+ANALYSIS.md after that merge, so the Linux source line numbers below still
+match. This pass gave special attention to keyboard navigation, focus and
+accessible controls, while reviewing the whole GTK client. Synthetic data and
+public source only; no personal files or live sync roots.
+
+Verification note: GTK 4.24.2 and libadwaita 1.10.0 were available through
+Homebrew on this macOS host. Every PR below passed
+`cargo fmt -p foldover-gtk`,
+`cargo clippy --locked -p foldover-gtk --features desktop --all-targets -- -D warnings`
+and `cargo test --locked -p foldover-gtk --features desktop` locally (the two
+non-ignored unit tests plus new formatter tests where applicable). That is not
+a substitute for the Xvfb smoke; the `linux-desktop` GitHub job runs clippy,
+unit tests, packaging, `linux/smoke.sh` and `peer-smoke.py`. At consolidation
+PRs 354, 359 and 366 had passed the full `linux-desktop` job; 354 also passed
+`rust` and `linux-fedora`. GoodPrompt returned zero actionable findings on
+354, 359 and 366 (the one blocker it posted on 359 about
+`u64::from(bool)`/`is_multiple_of` was a false positive against the pinned
+Rust 1.99 toolchain and the green CI, answered on the PR). GoodPrompt timed
+out without findings on 369, 372 and 375; the remaining reviews and some
+`rust` jobs were still queued behind repo-wide CI congestion. Recheck every
+PR's checks and review state before release. All PRs were left open and
+unmerged per the session instruction.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 354 | `linux/r270102-05-sidebar-focus` | Stops sidebar rebuild selection from reloading the pair and stealing focus; same-id reselection is a no-op | LIN-02-15, LIN-08-03 |
+| 359 | `linux/r270102-05-live-progress` | Updates the Working view in place (Cancel/heading/bar/label persist), shows agent rate and ETA, adds formatter tests | LIN-08-01 (same ground as open PR 334) |
+| 366 | `linux/r270102-05-banner-resume` | Resume button on the paused banner, routed to global or pair resume | LIN-02-12 |
+| 369 | `linux/r270102-05-editor-keyboard` | Enter saves the pair dialog; error label gets margins and an ErrorMessage relation to the focused field | LIN-02-13 |
+| 372 | `linux/r270102-05-pager-retry` | Pager controls move below the rows; failed pages get a Retry control that stays reachable on page 1 | LIN-08-02/08 follow-up |
+| 375 | `linux/r270102-05-close-guard` | Window close dismisses an open AdwDialog first instead of quitting over it | new LIN-05-01 |
+| 377 | `linux/r270102-05-a11y-names` | Accessible names for the two icon menu buttons; Ctrl+D registered only outside Flatpak | LIN-08-12 |
+| 378 | `linux/r270102-05-empty-sidebar` | Placeholder hint in the empty pair list | new LIN-05-03 |
+| 379 | `linux/r270102-05-about-license` | About Legal shows the full Unlicense via `include_str!` | new LIN-05-04 |
+| 381 | `linux/r270102-05-selectable-details` | Selectable failure/history subtitles; archive run name shown as subtitle | LIN-08-10, LIN-02-11 |
+| 384 | `linux/r270102-05-restore-all` | Restore every file from one archive run through existing `put_back_all` | LIN-02-08 (partial) |
+| 387 | `linux/r270102-05-shortcuts-dialog` | F1/menu Keyboard Shortcuts dialog listing real bindings and navigation keys | LIN-08-06, LIN-02-07 |
+
+Overlap warning: PR 359 and open PR 334 both implement LIN-08-01's in-place
+progress and rate/ETA; PR 372 and open PR 335 both touch `widgets::pages`
+(PR 335 adds response caching; PR 372 moves the nav and adds retry). Reconcile
+the overlapping hunks before merging either pair. Do not merge both blindly.
+
+### LIN-05-01: Window close bypasses open in-window dialogs
+
+keyboard safety — important — delivered in open PR 375
+
+Evidence: Ctrl+W and Ctrl+Q are both bound to `window.close`
+(`linux/src/main.rs:44`) and there was no `close-request` handler. Editor,
+Devices, History, Archive and confirmation surfaces are in-window
+`AdwDialog`s, not separate windows, so closing the window while the New/Edit
+pair form is open quits the app and discards typed input.
+
+Fix (PR 375): handle `GtkWindow::close-request`; when
+`visible_dialog()` is `Some`, call `dialog.close()` (AlertDialog close maps to
+its cancel response; a save in flight has `can-close = false` and is left
+alone) and return `Propagation::Stop`; otherwise `Proceed`. A manual weak
+reference is required because the `glib::clone!` weak-upgrade failure path
+emits a bare `return;`, which cannot satisfy a `Propagation` return type.
+
+Acceptance: with the editor open, Ctrl+W closes only the dialog; a second
+Ctrl+W closes the window; an unanswered Sync confirmation cancels; the
+smoke's final `ui.win.close()` with no dialog still exits. Ctrl+Q currently
+shares `window.close`; a dedicated `app.quit` action is a later refinement.
+Dirty-form confirmation for the dialog's own Esc/close button remains open
+as LIN-05-07.
+
+### LIN-05-02: Icon-only menu buttons lack accessible names; Flatpak Ctrl+D is dead
+
+accessibility — important — delivered in open PR 377
+
+Evidence: the sidebar main `MenuButton` (`linux/src/main.rs:147-154`) and the
+pair-options `MenuButton` (`linux/src/preview.rs:334-337`) set only a tooltip,
+which GTK exposes as a description rather than a reliable name. Ctrl+D is
+registered unconditionally (`main.rs:42`) although the `devices` action and
+menu item are omitted in the Flatpak sandbox (`main.rs:142-144,201-203`), so
+the accelerator does nothing there.
+
+Fix (PR 377): set an explicit accessible `Label` on both menu buttons matching
+their tooltips, and register the Ctrl+D accelerator only when
+`!sandboxed()`.
+
+Acceptance: AT announces "Main menu" and "Pair options"; Flatpak has no
+Devices accelerator; pointer layout is unchanged.
+
+### LIN-05-03: Empty pair sidebar is a blank panel
+
+visual/onboarding — low — delivered in open PR 378
+
+Evidence: with no pairs, `show_sidebar` builds an empty `GtkListBox` under
+the header (`main.rs:399-487`); only the detail pane has an empty state.
+`GtkListBox::set_placeholder` exists in the pinned GTK.
+
+Fix (PR 378): add a centered, wrapping, `dim-label` placeholder
+("No pairs yet. Use New pair to compare two folders."). The placeholder is not
+a row, so the `ids[row.index()]` mapping is unchanged.
+
+Acceptance: first launch in a wide window no longer shows an empty bordered
+list; creating the first pair removes the placeholder; smoke row indexing is
+unaffected.
+
+### LIN-05-04: About Legal shows one sentence instead of the Unlicense
+
+polish/licensing — low — delivered in open PR 379
+
+Evidence: the About dialog set `.license("Released into the public domain
+under the Unlicense.")` with no `license-type` (`main.rs:204-215`). Setting
+`license` flips the type to `CUSTOM`, but the Legal page then contains only
+that summary; the full text lives in the repository `LICENSE` and packaged
+`copyright`.
+
+Fix (PR 379): `include_str!("../../LICENSE")`,
+`license_type(gtk::License::Custom)` and the full text.
+
+Acceptance: About → Legal shows the complete Unlicense; packaged notices are
+unchanged; the include path resolves from `linux/src/main.rs`.
+
+### LIN-05-05: Pager controls sit above the rows and a failed first page has no retry
+
+keyboard/UX — medium — delivered in open PR 372
+
+Evidence: `widgets::pages` appends the navigation row before the content
+(`widgets.rs:168-178`); a page holds up to `SYNC_ITEM_LIMIT` rows, so after
+scrolling to the end the Previous/Next controls are off-screen above. On load
+error the content gets a plain label (`widgets.rs:212`) and the nav visibility
+expression (`index > 0 || next sensitive || cursors.len() > 1`) hides the nav
+for a failed first page, leaving no recovery control.
+
+Fix (PR 372): append content then nav so controls follow the rows; add an
+icon-only "Reload this page" button (tooltip + accessible label) that reruns
+the current index; keep the nav visible when the last load failed. The Next
+handler now clones the shared index cell like the other handlers.
+
+Acceptance: smoke Next/Previous still work by label lookup; a failed page
+shows Retry and reissues the same cursor; keyboard focus stays on the pager
+controls across pages. A future improvement can show the loaded item range
+beside "Page N" (the server does not return a total for filtered pages).
+
+### LIN-05-06: Pair editor cannot be submitted with Enter; error text is unlinked and flush
+
+keyboard/accessibility — medium — delivered in open PR 369
+
+Evidence: the New/Edit `AdwDialog` creates Save but never sets it as the
+default widget (`editor.rs:38-107`), so Enter in the name, folder or time
+entries does not submit. The bottom error label is added directly to the
+`ToolbarView` bottom bar with no margins (`editor.rs:50-53`), and although
+validation focuses the offending field (`editor.rs:315,320,339`), the message
+has no accessible relation to it.
+
+Fix (PR 369): `dialog.set_default_widget(Some(&save))`; give the error label
+18 px side margins; on validation failure attach the label to
+`dialog.focus()` via `AccessibleRelation::ErrorMessage`. The multi-line
+exclusion `TextView` consumes Enter for newlines.
+
+Acceptance: Enter in a single-line field saves; invalid time keeps the dialog
+open with the message and focus; a screen reader can associate the error with
+the field. This overlaps LIN-02-13 and the focus/error-clearing work in open
+PR 339; reconcile if both merge.
+
+### LIN-05-07: Sidebar restore selection reloads the pair and steals focus
+
+keyboard/perf — important — delivered in open PR 354
+
+Evidence: rebuilding the sidebar calls `list.select_row` for the active pair
+(`main.rs:427-429`); the `row_selected` handler unconditionally calls
+`row.grab_focus()` and `ui.refresh(Some(id))` (`main.rs:433-438`). On startup
+the first poll already loaded the active pair, so the programmatic selection
+triggers a second full `load()` and a window-wide sensitivity cycle. A
+background poll that rebuilds the sidebar (pair or global-pause change) also
+moves focus from the detail to the list.
+
+Fix (PR 354): a `restoring` guard around population/selection makes those
+signals restore-only; outside restore the handler focuses and reloads only
+when the id differs from `selected`. The narrow `row_activated` path is
+unchanged.
+
+Acceptance: startup performs one catalog load for the initial selection;
+background sidebar rebuilds do not move focus; the smoke's programmatic
+selection of the second pair still focuses its row and updates the title
+(`linux/src/tests.rs:187-200`). This is a narrow part of the broader
+focus-preservation work in LIN-02-15 and LIN-08-03.
+
+### LIN-05-08: Working view rebuilds several times a second; speed and ETA are hidden
+
+performance/keyboard — important — delivered in open PR 359; same ground as LIN-08-01/PR 334
+
+Evidence: while a job runs, the poll loop fetches status about every 350 ms
+and calls the full `show_pair` whenever progress changes (`main.rs:262-287`).
+`show_pair` clears and rebuilds the action strip and tools
+(`preview.rs:46-47,157-167`) and replaces the scrolled content
+(`preview.rs:315-319`), so a keyboard user tabbing to Cancel can lose the
+focused button within a tick. `SyncProgress.rate` already exists
+(`foldover-proto/src/local/sync.rs:292-295`) and the Mac client shows
+throughput and ETA, but the GTK status line ignored it.
+
+Fix (PR 359): retain heading/Cancel/bar/detail widgets in a `ProgressView`;
+the poll path calls `update_progress` instead of rebuilding, with a
+full-rebuild fallback when handles are absent; show decimal throughput and a
+ceil-rounded ETA using the Mac client's thresholds, hidden while rate is zero
+or the job waits for a peer; add unit tests for units, ETA rounding and
+hiding. The full `linux-desktop` job passed on this commit.
+
+Acceptance: focus on Cancel survives progress ticks; Cancel stays one
+control; rate/ETA appear only after the agent reports a measured rate and
+bytes remain. Use LIN-08-01's broader acceptance (keyboard Cancel across a
+tick, one cancellation, accurate outcome) when reconciling with PR 334.
+
+### LIN-05-09: Paused banner offers no Resume, especially in narrow windows
+
+keyboard/UX — medium — delivered in open PR 366; implements LIN-02-12 banner acceptance
+
+Evidence: the pause banner is text-only (`preview.rs:113-120`). The global
+Resume control is the button at the bottom of the sidebar
+(`main.rs:453-485`); in collapsed navigation the sidebar is hidden while a
+pair is open, so a narrow-window user reading "Automatic syncs paused for all
+pairs" must navigate back to find Resume. Pair-level pause otherwise needs
+the pair menu's "Resume schedule".
+
+Fix (PR 366): give the banner a Resume button; the handler chooses
+`resume_automation` for global pause or `resume_pair(active)` for a
+pair-only pause, through the existing `perform` guard.
+
+Acceptance: banner Resume is keyboard reachable in both widths; the correct
+RPC fires for global vs pair pause; the banner clears after reload.
+
+### LIN-05-10: Failure, history and archive text cannot be copied; run name is tooltip-only
+
+accessibility/copy — low — delivered in open PR 381; advances LIN-08-10 and LIN-02-11
+
+Evidence: failure rows (`preview.rs:650-658`) and history rows
+(`history.rs:53-69`) use non-selectable subtitles even though root path rows
+already set `subtitle_selectable`. Archive run rows show the localized date
+as title and the UTC run folder only in a tooltip (`history.rs:129-131`),
+which keyboard and touch users cannot reach.
+
+Fix (PR 381): selectable subtitles for failures and history; archive run name
+moves into a selectable subtitle (tooltip removed as redundant).
+
+Acceptance: long messages and run ids are selectable/copyable; rows still
+wrap with the default unlimited subtitle lines.
+
+### LIN-05-11: Restore an entire archive run is missing from the GTK UI
+
+missing feature — medium — delivered in open PR 384; partial LIN-02-08
+
+Evidence: the archive items dialog only restores one file
+(`history.rs:141-237`), while the client already exposes `put_back_all`
+(`foldover-client/src/lib.rs:337-357`) and the service implements
+`ARCHIVE_PUT_BACK_ALL`.
+
+Fix (PR 384): a footer "Restore all" action in the Archived files dialog with
+a scope/policy confirmation, the bulk RPC, and a
+"restored · placed beside newer files · failed" summary alert, followed by a
+window refresh.
+
+Acceptance for the delivered slice: cancel does nothing; success closes the
+items dialog and reports counts; errors use the existing dialog path.
+Remaining LIN-02-08 scope: multi-select subset restore, progress and
+cancellation for very large runs, and an inline list of partial failures
+(the bulk result carries `failures` but the alert shows only the count).
+
+### LIN-05-12: No in-app keyboard shortcuts overview
+
+keyboard discoverability — medium — delivered in open PR 387; advances LIN-08-06 and LIN-02-07
+
+Evidence: bindings exist only in code and the README (`main.rs:41-44`); the
+main menu lists commands but not their accelerators in a dedicated overview.
+
+Fix (PR 387): `linux/src/shortcuts.rs` builds an AdwDialog with the real
+bindings (Ctrl+N/D/R/F5/F1/Ctrl+W/Ctrl+Q; Ctrl+D row omitted in Flatpak) and
+the GTK navigation model (Tab, arrows, Enter/Space, Esc), opened from the
+main menu and F1. Key labels use static Pango `<tt>` markup.
+
+Acceptance: every listed shortcut is actually bound; the dialog scrolls at
+520 px height and closes with Esc; no invented Ctrl+P/Ctrl+K bindings.
+Path search itself remains SOL-04/LIN-08-06 and is not solved by this dialog.
+
+### LIN-05-13: Pair-options popover lacks menu keyboard semantics
+
+keyboard/accessibility — medium — open
+
+Evidence: the pair menu is a plain `GtkPopover` containing a vertical `Box` of
+flat `Button`s (`preview.rs:334-430`). Tab reaches every button, but GTK does
+not provide arrow-key menu navigation inside a generic box, and AT sees a
+generic group rather than a menu. The main window menu already uses
+`gio::Menu` + `MenuButton`.
+
+Fix: model pair actions as window actions scoped to the displayed pair (or
+replace the box with a `GtkListBox` that implements roving focus and set the
+popover/container accessible role to menu). Keep the existing confirmations
+and review-token flows; do not move destructive Remove beside ordinary
+actions without a separator (LIN-02-12).
+
+Acceptance: Up/Down move between items, Enter activates, Esc closes and
+returns focus to the Pair options button; a screen reader announces a menu
+and item position; pointer layout stays compact.
+
+### LIN-05-14: Window geometry and last selected pair are not remembered
+
+missing feature/polish — low — open
+
+Evidence: the window always opens at 1000x700 with a 380x380 request
+(`main.rs:122-130`), and `selected` starts as `None`, so launch always
+selects the first sorted pair (`main.rs:85-87,110`).
+
+Fix: persist width/height/maximized and the selected `PairId` in a small
+XDG state file under `XDG_STATE_HOME/foldover/` (or GSettings if the project
+adopts a schema), written on close and selection change; restore only when
+the id still exists.
+
+Acceptance: resize, select a non-first pair, close and reopen; geometry and
+selection return; a removed saved id falls back to the first pair without an
+error.
+
+### LIN-05-15: The offline "Start agent" action assumes systemd
+
+general issue — medium — open
+
+Evidence: `foldover_os::start_user_agent` runs
+`/usr/bin/systemctl --user --no-ask-password start foldoverd.service` and
+returns its stderr on failure (`crates/foldover-os/src/lib.rs:54-67`). The
+GTK offline view shows Start agent for every non-Flatpak build
+(`main.rs:370-388`), including source builds and non-systemd Linux, where the
+click yields a raw "Could not start foldoverd.service" error. The README
+already tells source users to run `dist/foldoverd` themselves.
+
+Fix: detect a usable user systemd (for example the user runtime unit path or
+`systemctl --user is-system-running`); when absent, replace or augment Start
+agent with guidance and a copyable `foldoverd` command (and a link to the
+README service section). Keep the 30x100 ms socket wait after a successful
+start.
+
+Acceptance: with `systemctl` absent from PATH the offline screen offers the
+manual command instead of a dead-end error; on a systemd host the existing
+start-and-wait flow is unchanged.
+
+### LIN-05-16: Waiting-for-remount state offers no Cancel
+
+correctness/UX — low — open, needs an engine test first
+
+Evidence: `SyncStatus::Waiting` renders only "Reconnect folder X to
+continue." (`preview.rs:296-299`), while `Interrupted` renders a Cancel
+button (`preview.rs:300-313`). `wait_for` inserts a Job carrying a cancel
+flag (`crates/foldover-service/src/sync.rs:676-712`), and `cancel()` calls
+`jobs.cancel(id)` for a non-interrupted job
+(`crates/foldover-service/src/lib.rs:354-370`), but it is unverified whether
+the watcher that resumes an unattended run when the folder returns honors
+that flag and leaves the Waiting state.
+
+Fix: add a service/engine test that puts a pair into Waiting, cancels it,
+restores the root and asserts the run does not resume and status leaves
+Waiting; then expose Cancel in the Waiting branch using the existing
+`cancel_sync` path. If cancellation cannot stop the remount watcher, add
+that guard first.
+
+Acceptance: cancel a waiting pair; remount the folder; no sync starts and the
+UI no longer shows Waiting; the cancel is audited like other cancellations.
+
+### LIN-05-17: The pair editor can be closed with Esc/X without a dirty check
+
+data-entry safety — medium — open
+
+Evidence: PR 375 guards closing the whole window while a dialog is open, but
+the editor `AdwDialog`'s own close button and Esc call `dialog.close()`
+directly; `can_close` is only set false while Save is in flight
+(`editor.rs:81-82,90`). A half-filled New Pair form is discarded immediately.
+
+Fix: track whether any field differs from `original` (name, roots, mode,
+schedule, options, exclusions); on the dialog's close attempt show
+Save / Discard / Cancel, reusing the existing validation and save path; keep
+`can_close = false` during the save RPC. An untouched form closes without a
+prompt.
+
+Acceptance: Esc on an untouched form closes; a dirty form asks; Cancel
+returns focus to the form with input intact; a save in flight cannot be
+interrupted by Esc.
+
+### LIN-05-18: Extend the GTK smoke for focus retention and close behavior
+
+test gap — medium — open; feeds LIN-08-16
+
+Evidence: the ignored `review_and_sync` smoke asserts one row-focus case
+(`linux/src/tests.rs:187-200`) but not focus survival across progress ticks,
+Tab order, the Ctrl+W dialog-first behavior from PR 375, banner Resume (PR
+366) or Enter-to-save (PR 369). The smoke already runs under Xvfb in
+`linux-desktop`.
+
+Fix: add assertions to the existing fixture rather than a second agent:
+focused Cancel/action survives a synthetic progress update; Ctrl+W closes
+the open confirmation/editor but not the window; Enter in the name field
+submits; the paused banner action calls the resume RPC (or assert the button
+is present and sensitive with a paused fixture).
+
+Acceptance: CI fails if a progress rebuild removes the focused action or if
+Ctrl+W closes the window over a dialog; keep the test deterministic with
+`GTK_A11Y=none`, `GSK_RENDERER=cairo` and animations disabled as in
+`linux/smoke.sh`.
