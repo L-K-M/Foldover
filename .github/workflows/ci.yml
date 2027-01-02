@@ -190,6 +190,9 @@ jobs:
       - name: Signed agent launch labels
         run: python3 scripts/test-agent-plist.py
 
+      - name: Flatpak edition regressions
+        run: python3 scripts/test-flatpak-edition.py
+
       - name: Agent registration fixture cleanup
         run: python3 scripts/test-agent-registration-cleanup.py
 
