@@ -85,13 +85,13 @@ pub fn folder_access_guidance() -> &'static str {
     }
 }
 
-/// The Flatpak reads what its file picker granted; a native install reads
-/// what the user account may.
+/// The Flatpak reads what it was granted, by its file picker or Flatseal; a
+/// native install reads what the user account may.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_folder_access_guidance(flatpak: bool) -> &'static str {
     if flatpak {
-        "Foldover's Flatpak reads only folders chosen with its file picker. Choose this folder \
-         again with the picker to grant access, or allow it with Flatseal."
+        "Foldover's Flatpak has access only to folders it was granted. Choose this folder \
+         again with the file picker to grant access, or allow it with Flatseal."
     } else {
         "Check that your user account may read the folder and every folder above it, or choose \
          the folder again with the file picker."
