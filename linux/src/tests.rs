@@ -222,6 +222,65 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+
+    let attempts = Rc::new(Cell::new(0));
+    let cursors = Rc::new(RefCell::new(Vec::new()));
+    let pager = pages({
+        let attempts = attempts.clone();
+        let cursors = cursors.clone();
+        move |after| {
+            let attempts = attempts.clone();
+            let cursors = cursors.clone();
+            async move {
+                cursors.borrow_mut().push(after);
+                attempts.set(attempts.get() + 1);
+                let rows = list();
+                match attempts.get() {
+                    1 => Err("Synthetic first-page failure".into()),
+                    2 => {
+                        rows.append(&super::widgets::row("First page", ""));
+                        Ok(Page {
+                            rows,
+                            next: Some(b"next-cursor".to_vec()),
+                        })
+                    }
+                    3 => Err("Synthetic later-page failure".into()),
+                    _ => {
+                        rows.append(&super::widgets::row("Second page", ""));
+                        Ok(Page { rows, next: None })
+                    }
+                }
+            }
+        }
+    });
+    let pager_window = gtk::Window::new();
+    pager_window.set_default_size(380, 240);
+    pager_window.set_child(Some(&pager));
+    pager_window.present();
+    click(&pager_window, "Retry");
+    wait(|| {
+        find(pager_window.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "First page" && r.is_mapped()
+        })
+    });
+    click(&pager_window, "Next");
+    click(&pager_window, "Retry");
+    wait(|| {
+        find(pager_window.as_ref(), &|r: &adw::ActionRow| {
+            r.title() == "Second page" && r.is_mapped()
+        })
+    });
+    assert_eq!(attempts.get(), 4);
+    assert_eq!(
+        cursors.borrow().as_slice(),
+        [
+            None,
+            None,
+            Some(b"next-cursor".to_vec()),
+            Some(b"next-cursor".to_vec())
+        ]
+    );
+    pager_window.close();
 }
 
 #[test]
