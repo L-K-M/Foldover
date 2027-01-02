@@ -59,13 +59,30 @@ async fn call<T: Send + 'static>(
     })
 }
 
-#[derive(PartialEq)]
 struct Snapshot {
     pairs: Vec<PairState>,
     active: Option<PairId>,
     status: SyncStatus,
     paused: bool,
     safe_mode: Option<agent::SafeMode>,
+}
+
+impl Snapshot {
+    fn pair(&self) -> Option<&PairState> {
+        self.pairs
+            .iter()
+            .find(|pair| Some(pair.config.id()) == self.active)
+    }
+
+    /// Whether the selected pair's page would look the same for `next`.
+    /// Another pair's change must not close a review someone is reading.
+    fn same_page(&self, next: &Self) -> bool {
+        self.active == next.active
+            && self.pair() == next.pair()
+            && self.status == next.status
+            && self.paused == next.paused
+            && self.safe_mode == next.safe_mode
+    }
 }
 
 async fn load(selected: Option<PairId>) -> Result<Snapshot, agent::Error> {
@@ -109,6 +126,8 @@ struct Window {
     actions: gtk::Box,
     selected: Cell<Option<PairId>>,
     snapshot: RefCell<Option<Snapshot>>,
+    /// The working job's widgets, updated in place while it runs.
+    job: RefCell<Option<preview::JobView>>,
     epoch: Cell<u64>,
     busy: Cell<bool>,
 }
@@ -189,6 +208,7 @@ impl Window {
             actions,
             selected: Cell::default(),
             snapshot: RefCell::default(),
+            job: RefCell::default(),
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
@@ -275,7 +295,9 @@ impl Window {
                     && status != state.status
                 {
                     state.status = status;
-                    self.show_pair(state);
+                    if !self.show_progress(state) {
+                        self.show_pair(state);
+                    }
                 }
                 return;
             }
@@ -350,8 +372,8 @@ impl Window {
         if changed {
             self.show_sidebar(&state);
         }
-        if previous.as_ref() != Some(&state) {
-            self.selected.set(state.active);
+        self.selected.set(state.active);
+        if previous.as_ref().is_none_or(|s| !s.same_page(&state)) && !self.show_progress(&state) {
             self.show_pair(&state);
         }
         drop(previous);

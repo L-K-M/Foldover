@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    keep_controls_while_working(&ui);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,57 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// Progress arrives several times a second. It must not replace the button
+/// someone is pressing, nor may another pair's change rebuild this page.
+fn keep_controls_while_working(ui: &Rc<Window>) {
+    wait(|| (!ui.busy.get()).then_some(()));
+    let snapshot = |applied, others: &[PairState]| {
+        let current = ui.snapshot.borrow();
+        let current = current.as_ref().unwrap();
+        let pair = current.pair().unwrap().clone();
+        Snapshot {
+            active: current.active,
+            status: SyncStatus::Working {
+                job: agent::SyncJob::Run,
+                cancelling: false,
+                progress: agent::SyncProgress {
+                    changes: 10,
+                    applied,
+                    ..Default::default()
+                },
+                pair: (&pair.config).into(),
+            },
+            pairs: [std::slice::from_ref(&pair), others].concat(),
+            paused: false,
+            safe_mode: None,
+        }
+    };
+    let cancel = || {
+        find(ui.detail.as_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Cancel")
+        })
+        .unwrap()
+    };
+    let shows = |text: &str| {
+        find(ui.detail.as_ref(), &|l: &gtk::Label| {
+            l.text().starts_with(text)
+        })
+        .is_some()
+    };
+    ui.display(Ok(snapshot(1, &[])));
+    let button = cancel();
+    assert!(shows("1 of 10 changes"));
+    ui.display(Ok(snapshot(2, &[])));
+    assert!(shows("2 of 10 changes"));
+    assert_eq!(cancel(), button);
+
+    let other = ui.snapshot.borrow().as_ref().unwrap().pairs[0].clone();
+    ui.display(Ok(snapshot(2, &[other])));
+    assert_eq!(cancel(), button, "another pair's change rebuilt the page");
+    ui.refresh(None);
+    wait(|| (!ui.busy.get()).then_some(()));
 }
 
 #[test]
