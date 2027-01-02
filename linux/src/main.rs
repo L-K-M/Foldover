@@ -58,7 +58,9 @@ async fn call<T: Send + 'static>(
 async fn attempt<T: Send + 'static>(
     request: impl Future<Output = Result<T, agent::Error>> + Send + 'static,
 ) -> Result<T, agent::Error> {
-    tokio::spawn(request).await.map_err(agent::Error::Io)?
+    tokio::spawn(request)
+        .await
+        .map_err(|error| agent::Error::Io(error.into()))?
 }
 
 /// What an error from the agent means for the person.
