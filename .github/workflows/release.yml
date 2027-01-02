@@ -1,7 +1,8 @@
 name: release
 
 # A version tag (vX.Y.Z, from scripts/release.sh --push) publishes the
-# ad-hoc-signed app as a GitHub release (ADR 0045).
+# ad-hoc-signed app and the Linux packages CI qualified as a GitHub
+# release (ADR 0045).
 on:
   push:
     tags: ["v*"]
@@ -55,8 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Release notes regressions
-        run: python3 scripts/test-release-notes.py
+      - name: Release tooling regressions
+        run: |
+          python3 scripts/test-release-notes.py
+          python3 scripts/test-release-assets.py
 
       # The tag, the app's MARKETING_VERSION and the Cargo workspace must agree.
       - name: Check the version
@@ -70,6 +73,28 @@ jobs:
           grep -Ex "    MARKETING_VERSION: \"?${version//./\\.}\"?" apple/project.yml
           grep -Fx "version = \"$version\"" Cargo.toml
           echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The called ci.yml uploaded these in this run, after its Linux jobs
+      # installed and verified the packages they built. Checked here, before
+      # the Mac build: nothing below can publish without them.
+      - name: Download the Debian package and the Flatpak
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Foldover-Linux-amd64
+          path: ${{ runner.temp }}/linux-desktop
+
+      - name: Download the Fedora package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Foldover-Fedora-x86_64
+          path: ${{ runner.temp }}/linux-fedora
+
+      # One package per format, each named after this release.
+      - name: Check the Linux downloads
+        run: |
+          python3 scripts/release-assets.py "$VERSION" \
+            "$RUNNER_TEMP/linux-desktop" "$RUNNER_TEMP/linux-fedora" \
+            > "$RUNNER_TEMP/linux-assets.txt"
 
       - name: Build the XCFramework
         run: cargo xtask ffi
@@ -92,10 +117,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/release-notes.py "$VERSION" > "$RUNNER_TEMP/notes.md"
+          # bash 3.2 on the Mac runner: no mapfile. The check step above
+          # wrote one absolute path per Linux package.
+          linux=()
+          while IFS= read -r asset; do linux+=("$asset"); done <"$RUNNER_TEMP/linux-assets.txt"
+          [[ ${#linux[@]} == 3 ]] || { echo "::error::Expected three Linux packages"; exit 1; }
+
+          python3 scripts/release-notes.py "$VERSION" "${linux[@]}" > "$RUNNER_TEMP/notes.md"
           flags=(--title "Foldover $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag)
           # A -suffix marks the tag a pre-release: `releases/latest` never
           # names one, so stable installs stay on the redirect check while
           # pre-release installs find them in the feed.
           [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Foldover-$VERSION.zip" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Foldover-$VERSION.zip" \
+            "${linux[@]}" "${flags[@]}"

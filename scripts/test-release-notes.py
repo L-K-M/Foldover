@@ -2,6 +2,8 @@
 """Exercise release notes with the same versions the publishing pipeline accepts."""
 
 import datetime
+import fnmatch
+import importlib.util
 import os
 import pathlib
 import re
@@ -12,6 +14,23 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The Linux downloads of one release, as ci.yml names them.
+LINUX_DOWNLOADS = (
+    "foldover_1.2.3_amd64.deb",
+    "Foldover-1.2.3-x86_64.flatpak",
+    "foldover-1.2.3-1.fc45.x86_64.rpm",
+)
+
+
+def guide_anchors(relative_path):
+    """The anchors GitHub gives the headings of one of the repository's guides."""
+    text = (ROOT / relative_path).read_text(encoding="utf-8")
+    anchors = []
+    for title in re.findall(r"^#+ (.+)$", text, re.M):
+        # Lower case, punctuation dropped, spaces to hyphens.
+        anchors.append(re.sub(r"[^\w\s-]", "", title.lower()).replace(" ", "-"))
+    return anchors
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -56,6 +75,51 @@ class ReleaseNotesTests(unittest.TestCase):
                 self.assertIn(f"Foldover-{version}.zip", result.stdout)
                 self.assertIn("See CHANGELOG.md.", result.stdout)
 
+    def test_notes_name_the_linux_downloads_the_release_attaches(self):
+        """The notes echo the attached files, so they never name one that is absent."""
+        spec = importlib.util.spec_from_file_location(
+            "release_assets", ROOT / "scripts" / "release-assets.py"
+        )
+        assets = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(assets)
+        version = "1.2.3"
+        result = self.notes(version, *LINUX_DOWNLOADS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        linux = result.stdout.split("### Linux (x86-64)")[1]
+        position = {}
+        for label, pattern in assets.NAMES:
+            named = [name for name in LINUX_DOWNLOADS
+                     if fnmatch.fnmatch(name, pattern.format(version=version))]
+            # The sample is what the release would accept for this package.
+            self.assertEqual(len(named), 1, pattern)
+            name = named[0]
+            self.assertRegex(linux, rf"download `{re.escape(name)}` and run")
+            self.assertIn(f" ./{name}`.", linux)
+            position[label] = linux.index(f"`{name}`")
+        # Fedora, then Debian, then the Flatpak, whatever order they came in.
+        order = ("Fedora package", "Debian package", "Flatpak bundle")
+        self.assertEqual(
+            [position[label] for label in order],
+            sorted(position[label] for label in order),
+        )
+        self.assertIn(f"blob/v{version}/linux/README.md#start-the-native-app", linux)
+
+    def test_notes_without_linux_downloads_keep_the_mac_steps_only(self):
+        result = self.notes("1.2.3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Foldover-1.2.3.zip", result.stdout)
+        self.assertNotIn("### Linux", result.stdout)
+        self.assertIn("## Changes", result.stdout)
+
+    def test_the_linux_guide_link_names_one_of_its_headings(self):
+        """GitHub builds the anchor from the heading; a renamed one breaks the link."""
+        notes = self.notes("1.2.3", *LINUX_DOWNLOADS).stdout
+        link = re.search(
+            r"\]\(https://github\.com/L-K-M/Foldover/blob/v1\.2\.3/([^)#]+)#([^)]+)\)", notes
+        )
+        self.assertIsNotNone(link, notes)
+        self.assertIn(link.group(2), guide_anchors(link.group(1)))
+
     def test_malformed_versions_produce_no_notes(self):
         for version in ("", "v1.2.3", "1.2", "01.2.3", "1.2.3-beta.01",
                         "1.2.3+build", "1.2.3-beta..1", "1.2.3\n"):
@@ -65,7 +129,7 @@ class ReleaseNotesTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_argument_count(self):
-        for arguments in ((), ("1.2.3", "extra")):
+        for arguments in ((), ("1.2.3", "extra"), ("1.2.3", "README.md")):
             with self.subTest(arguments=arguments):
                 result = self.notes(*arguments)
                 self.assertNotEqual(result.returncode, 0)

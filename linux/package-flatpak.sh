@@ -56,5 +56,8 @@ RuntimeRepo=$runtime
 GPGKey=$(base64 -w0 "$work/key")
 REF
 else
-  flatpak build-bundle --runtime-repo="$runtime" "$repo" "dist/Foldover-$arch.flatpak" "$id" stable
+  # The version tells a download apart from the one beside it in a
+  # Downloads folder, as it does for the packages.
+  version="$(dist/foldoverd --version | cut -d' ' -f2)"
+  flatpak build-bundle --runtime-repo="$runtime" "$repo" "dist/Foldover-$version-$arch.flatpak" "$id" stable
 fi

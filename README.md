@@ -59,8 +59,10 @@ the screenshot follows your light or dark appearance.
 
 ## Install
 
-**Linux** users can [build and install the desktop app](linux/README.md#build-from-source).
-Linux CI produces a Fedora 45 RPM, a Debian package and a Flatpak for x86-64.
+**Linux** (x86-64): each [release](https://github.com/L-K-M/Foldover/releases)
+offers a Fedora 45 RPM, a Debian 13 or Ubuntu 24.04 package and a Flatpak for
+local folders. [Foldover for Linux](linux/README.md) explains how to install
+one, or how to [build it from source](linux/README.md#build-from-source).
 
 **macOS**
 

@@ -6,8 +6,8 @@ your SSH keys. This is a preview build. Keep independent backups.
 
 ## Install on Fedora 45
 
-Choose the RPM for your architecture. In the directory containing the
-download, run the following command.
+Download the x86-64 RPM from [Releases](https://github.com/L-K-M/Foldover/releases).
+In the directory containing the download, run the following command.
 
 ```sh
 sudo dnf install ./foldover-*.fc45."$(uname -m)".rpm
@@ -15,7 +15,8 @@ sudo dnf install ./foldover-*.fc45."$(uname -m)".rpm
 
 ## Install on Debian 13 or Ubuntu 24.04
 
-Use a package built for your distribution and CPU architecture.
+Use the x86-64 package for your distribution, from
+[Releases](https://github.com/L-K-M/Foldover/releases).
 
 ```sh
 sudo apt install ./foldover_*.deb
@@ -46,8 +47,11 @@ picker to grant access. The sandbox has no network or general home
 directory access. Use a native package for SFTP, paired devices or
 unattended syncs. Avoid setting up the same folders in both editions.
 
+Download the x86-64 bundle from [Releases](https://github.com/L-K-M/Foldover/releases).
+In the directory containing the download, run the following commands.
+
 ```sh
-flatpak install --user ./Foldover-"$(uname -m)".flatpak
+flatpak install --user ./Foldover-*-"$(uname -m)".flatpak
 flatpak run ch.lkmc.foldover
 ```
 

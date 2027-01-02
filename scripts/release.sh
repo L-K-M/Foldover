@@ -20,7 +20,7 @@ export RELEASE_XCODE_PROJECT="apple/Foldover.xcodeproj"
 export RELEASE_XCODE_SCHEME="Foldover"
 export RELEASE_XCODEGEN_YML="apple/project.yml"
 export RELEASE_INVOKED_AS="scripts/release.sh"
-export RELEASE_CI_NOTE="Pushing <tag> runs .github/workflows/release.yml, which publishes the ad-hoc-signed app zip as a GitHub release."
+export RELEASE_CI_NOTE="Pushing <tag> runs .github/workflows/release.yml, which publishes the ad-hoc-signed app zip and the Linux packages as a GitHub release."
 # After the Cargo version follows, the changelog's Unreleased entries
 # move under the new version; the bump commit carries both, and
 # release-notes.py publishes that section with the release.
