@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The Linux archive browser can restore every file from an archive run at
+  once, with a confirmation and a restored/beside/failed summary.
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
