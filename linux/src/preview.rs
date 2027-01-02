@@ -6,7 +6,7 @@ use adw::{
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
     Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    SyncProgress, SyncStatus,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -178,13 +178,7 @@ impl Window {
                     let bar = gtk::ProgressBar::new();
                     bar.set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
                     body.append(&bar);
-                    body.append(&label(&format!(
-                        "{} of {} changes applied · {} of {} copied",
-                        progress.applied,
-                        progress.changes,
-                        size(progress.copied),
-                        size(progress.bytes)
-                    )));
+                    body.append(&label(&copy_progress(progress)));
                 } else {
                     body.append(&label(&format!(
                         "{} items found · {} checked",
@@ -621,6 +615,41 @@ fn describe(item: &SyncItem) -> String {
     }
 }
 
+fn copy_progress(progress: &SyncProgress) -> String {
+    let mut text = format!(
+        "{} of {} changes applied · {} of {} copied",
+        progress.applied,
+        progress.changes,
+        size(progress.copied),
+        size(progress.bytes)
+    );
+    if progress.rate > 0 && progress.bytes > 0 {
+        text.push_str(&format!(" · {}/s", size(progress.rate)));
+        let remaining = progress.bytes.saturating_sub(progress.copied);
+        if remaining > 0 {
+            let seconds = remaining.div_ceil(progress.rate);
+            text.push_str(&format!(" · about {} left", remaining_time(seconds)));
+        }
+    }
+    text
+}
+
+fn remaining_time(seconds: u64) -> String {
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    let minutes = seconds.div_ceil(60);
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    let hours = seconds / 3600;
+    match (seconds % 3600).div_ceil(60) {
+        0 => format!("{hours} h"),
+        60 => format!("{} h", hours + 1),
+        minutes => format!("{hours} h {minutes} min"),
+    }
+}
+
 fn summary(plan: &SyncPreview) -> String {
     let c = plan.counts;
     let mut parts = Vec::new();
@@ -656,4 +685,50 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn progress(rate: u64, copied: u64) -> SyncProgress {
+        SyncProgress {
+            changes: 10,
+            applied: 4,
+            bytes: 1_000,
+            copied,
+            rate,
+            ..SyncProgress::default()
+        }
+    }
+
+    #[test]
+    fn copy_progress_shows_rate_and_a_conservative_estimate() {
+        let text = copy_progress(&progress(250, 250));
+        assert!(text.contains("4 of 10 changes applied"));
+        assert!(text.contains("/s"));
+        assert!(text.contains("about 3 s left"));
+    }
+
+    #[test]
+    fn copy_progress_hides_unavailable_estimates() {
+        let text = copy_progress(&progress(0, 250));
+        assert!(!text.contains("/s"));
+        assert!(!text.contains("left"));
+
+        let text = copy_progress(&progress(250, 2_000));
+        assert!(text.contains("/s"));
+        assert!(!text.contains("left"));
+    }
+
+    #[test]
+    fn remaining_time_rounds_up_without_overflowing() {
+        assert_eq!(remaining_time(0), "0 s");
+        assert_eq!(remaining_time(59), "59 s");
+        assert_eq!(remaining_time(60), "1 min");
+        assert_eq!(remaining_time(3_599), "1 h");
+        assert_eq!(remaining_time(3_600), "1 h");
+        assert_eq!(remaining_time(3_601), "1 h 1 min");
+        assert!(remaining_time(u64::MAX).contains(" h"));
+    }
 }
