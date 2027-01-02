@@ -56,7 +56,11 @@ impl Window {
             self.title.set_subtitle("");
             let page = adw::StatusPage::builder()
                 .title("Choose two folders")
-                .description("Set up a pair to see what will change before you sync.")
+                .description(if super::sandboxed() {
+                    "Set up a pair to see what will change before you sync."
+                } else {
+                    "Set up a pair to see what will change before you sync. You can also drop two folders here."
+                })
                 .icon_name("folder-symbolic")
                 .build();
             let add = primary(button("New pair", self, |ui| editor::edit(ui, None)));

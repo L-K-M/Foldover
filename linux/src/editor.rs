@@ -6,6 +6,7 @@ use foldover_client::{
     TimeOfDay, Weekday, Weekdays,
 };
 use gtk::glib;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const MODES: [SyncMode; 5] = [
@@ -25,10 +26,48 @@ pub(super) fn edit(ui: &Rc<Window>, editing: Option<PairConfig>) {
 }
 
 pub(super) fn from_device(ui: &Rc<Window>, name: &str, root: &str) {
-    present(ui, None, Some((name, root)));
+    let start = Start {
+        name: name.into(),
+        right: Some(root.into()),
+        ..Start::default()
+    };
+    present(ui, None, Some(start));
 }
 
-fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &str)>) {
+/// One or two dropped folders, in the order the file manager gave them.
+pub(super) fn from_folders(ui: &Rc<Window>, folders: &[PathBuf]) -> Result<(), &'static str> {
+    let (first, second) = match folders {
+        [first] => (first, None),
+        [first, second] => (first, Some(second)),
+        _ => return Err("Drop one or two folders to set up a pair."),
+    };
+    let text = |path: &PathBuf| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or("Choose folders with UTF-8 names.")
+    };
+    let start = Start {
+        name: first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .into(),
+        left: Some(text(first)?),
+        right: second.map(text).transpose()?,
+    };
+    present(ui, None, Some(start));
+    Ok(())
+}
+
+/// What a new pair starts with.
+#[derive(Default)]
+struct Start {
+    name: String,
+    left: Option<String>,
+    right: Option<String>,
+}
+
+fn present(ui: &Rc<Window>, editing: Option<PairConfig>, start: Option<Start>) {
     let original = editing.as_ref().map(PairConfig::draft);
     let title = if original.is_some() {
         "Edit pair"
@@ -53,10 +92,22 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
     dialog.set_child(Some(&view));
-    if let Some((name, root)) = remote {
-        fields.name.set_text(name);
-        fields.right.set_text(root);
-        dialog.set_focus(Some(&fields.left));
+    if let Some(start) = start {
+        fields.name.set_text(&start.name);
+        fields
+            .left
+            .set_text(start.left.as_deref().unwrap_or_default());
+        fields
+            .right
+            .set_text(start.right.as_deref().unwrap_or_default());
+        // Go on with the folder that is still missing.
+        dialog.set_focus(Some(if start.left.is_none() {
+            &fields.left
+        } else if start.right.is_none() {
+            &fields.right
+        } else {
+            &fields.name
+        }));
     } else if original.is_none() {
         dialog.set_focus(Some(&fields.name));
     }

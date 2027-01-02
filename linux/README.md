@@ -60,7 +60,8 @@ This project does not yet host a Linux update repository.
 ## Sync your first pair
 
 1. Choose **New pair** (Ctrl+N). Name the pair and select two existing
-   folders. For SFTP, enter an address such as `sftp://user@host/~/Photos`.
+   folders. The native package also lets you drop two folders on the
+   window. For SFTP, enter an address such as `sftp://user@host/~/Photos`.
    Use a trusted server and verify its SSH host key first. Server-side
    link changes can redirect access outside the selected folder.
    [SFTP limits](../docs/guide/nas-and-sftp.md) also apply on Linux.

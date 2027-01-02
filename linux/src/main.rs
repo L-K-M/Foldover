@@ -8,7 +8,7 @@ mod widgets;
 
 use adw::prelude::*;
 use foldover_client::{self as agent, Automation, PairId, PairState, SocketLocation, SyncStatus};
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -213,6 +213,10 @@ impl Window {
                 .build()
                 .present(Some(&ui.win));
         });
+        // The sandbox gets access to a folder only through the file picker.
+        if !sandboxed() {
+            ui.accept_folders();
+        }
         ui.win.present();
         // Keep the controller alive only for the visible window. Background
         // refreshes never replace an open dialog or outrun a user's command.
@@ -250,6 +254,31 @@ impl Window {
             }
         });
         self.win.add_action(&action);
+    }
+
+    /// Folders dropped anywhere on the window start a new pair. The agent
+    /// checks them when the pair is saved, like typed ones.
+    fn accept_folders(self: &Rc<Self>) {
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let weak = Rc::downgrade(self);
+        target.connect_drop(move |_, value, _, _| {
+            let (Some(ui), Ok(files)) = (weak.upgrade(), value.get::<gdk::FileList>()) else {
+                return false;
+            };
+            if ui.busy.get() || ui.win.visible_dialog().is_some() || ui.snapshot.borrow().is_none()
+            {
+                return false;
+            }
+            let paths: Option<Vec<_>> = files.files().iter().map(|file| file.path()).collect();
+            let opened = paths
+                .ok_or("Drop folders from a disk or a mounted share.")
+                .and_then(|paths| editor::from_folders(&ui, &paths));
+            if let Err(reason) = opened {
+                error(&ui.win, reason);
+            }
+            true
+        });
+        self.win.add_controller(target);
     }
 
     fn working(&self) -> bool {
