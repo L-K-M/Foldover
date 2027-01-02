@@ -22,10 +22,17 @@ fn starting_address(text: &str) -> &str {
     if text.starts_with(SCHEME) { text } else { "" }
 }
 
-/// Why an address cannot be browsed, said before the agent is asked.
+/// Why an address cannot be browsed, said before the agent is asked: no
+/// `sftp://`, or no computer named after it.
 fn address_problem(address: &str) -> Option<&'static str> {
-    let address = address.trim();
-    if !address.starts_with(SCHEME) || address[SCHEME.len()..].is_empty() {
+    let Some(after) = address.trim().strip_prefix(SCHEME) else {
+        return Some("Enter an address such as sftp://user@host/path.");
+    };
+    let authority = after.split('/').next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host.is_empty() {
         Some("Enter an address such as sftp://user@host/path.")
     } else {
         None
@@ -418,6 +425,9 @@ mod tests {
             "  ",
             "sftp://",
             "sftp://   ",
+            "sftp:///srv/photos",
+            "sftp://alice@/srv/photos",
+            "sftp://alice@",
             "/home/alice",
             "alice@nas",
         ] {
@@ -428,6 +438,7 @@ mod tests {
             "sftp://nas.local",
             "sftp://alice@nas.local:2222/~/Photos",
             " sftp://[2001:db8::1]/srv ",
+            "sftp://alice@[2001:db8::1]:2222",
         ] {
             assert!(address_problem(address).is_none(), "{address:?}");
         }
