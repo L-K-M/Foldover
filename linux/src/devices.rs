@@ -24,6 +24,23 @@ enum Action {
     Browse(DeviceId),
 }
 
+impl Action {
+    fn busy(&self) -> &'static str {
+        match self {
+            Self::Start => "Starting discovery…",
+            Self::Open => "Opening pairing…",
+            Self::Close => "Closing pairing…",
+            Self::Request(_) => "Starting pairing…",
+            Self::Accept(..) => "Confirming the code…",
+            Self::Reject(_) => "Cancelling pairing…",
+            Self::Forget(..) => "Forgetting the device…",
+            Self::Share(..) => "Sharing the folder…",
+            Self::Remove(..) => "Stopping the share…",
+            Self::Browse(_) => "Looking up shared folders…",
+        }
+    }
+}
+
 type Sender = mpsc::Sender<Action>;
 
 pub(super) fn show(ui: &Rc<Window>) {
@@ -45,6 +62,7 @@ pub(super) fn show(ui: &Rc<Window>) {
     glib::spawn_future_local(async move {
         let mut previous = None;
         let mut confirmed = None;
+        let mut busy = None;
         while dialog.is_mapped() {
             let result = call(async {
                 let status = agent::peer_status(&SOCKET).await?;
@@ -58,11 +76,17 @@ pub(super) fn show(ui: &Rc<Window>) {
                 clear(&body);
                 match &result {
                     Ok((status, shares)) => {
-                        dialog.set_content_height(if status.device.is_some() { 580 } else { 340 });
+                        dialog.set_content_height(
+                            if status.device.is_some() || !status.devices.is_empty() {
+                                580
+                            } else {
+                                340
+                            },
+                        );
                         if status.pending.is_empty() {
                             confirmed = None;
                         }
-                        display(&body, &send, status, shares, confirmed);
+                        display(&body, &send, status, shares, confirmed, busy);
                     }
                     Err(reason) => body.append(&label(reason)),
                 }
@@ -76,19 +100,27 @@ pub(super) fn show(ui: &Rc<Window>) {
             if !dialog.is_mapped() {
                 break;
             }
-            body.set_sensitive(false);
             let accepted = match &action {
                 Action::Accept(id, code) => Some((*id, *code)),
                 _ => None,
             };
-            match perform(&ui, &dialog, action).await {
-                Ok(()) if accepted.is_some() => {
-                    confirmed = accepted;
-                    previous = None;
+            busy = Some(action.busy());
+            clear(&body);
+            match &previous {
+                Some(Ok((status, shares))) => {
+                    display(&body, &send, status, shares, confirmed, busy);
                 }
+                Some(Err(reason)) => body.append(&label(reason)),
+                None => (),
+            }
+            body.set_sensitive(false);
+            match perform(&ui, &dialog, action).await {
+                Ok(()) if accepted.is_some() => confirmed = accepted,
                 Err(message) if dialog.is_mapped() => error(&dialog, &message),
                 _ => (),
             }
+            busy = None;
+            previous = None;
             body.set_sensitive(true);
         }
     });
@@ -116,75 +148,87 @@ fn display(
     status: &PeerStatus,
     shares: &ShareList,
     confirmed: Option<(DeviceId, u32)>,
+    busy: Option<&str>,
 ) {
     let about = row(&path(status.name.as_bytes()), "This computer");
     about.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
     let here = list();
     here.append(&about);
     body.append(&here);
+    if let Some(text) = busy {
+        let working = horizontal();
+        working.set_halign(gtk::Align::Center);
+        working.set_margin_top(8);
+        working.set_margin_bottom(8);
+        working.append(&gtk::Spinner::builder().spinning(true).build());
+        let caption = label(text);
+        caption.add_css_class("dim-label");
+        working.append(&caption);
+        body.append(&working);
+    }
     if status.device.is_none() {
         body.append(&label("Discovery announces this computer on your local network. Only paired devices can sync folders you share with them."));
         let start = primary(command(send, "Start discovery", Action::Start));
         start.add_css_class("pill");
         start.set_halign(gtk::Align::Center);
         body.append(&start);
-        return;
-    }
-    if status.pairing.is_some() {
-        about.set_subtitle("Open for pairing");
-        about.add_suffix(&command(send, "Close pairing", Action::Close));
     } else {
-        about.add_suffix(&command(send, "Allow pairing", Action::Open));
-    }
-    if let Some(reason) = &status.discovery {
-        body.append(&label(reason));
-    }
-    for request in &status.pending {
-        let Ok(id) = request.device.parse() else {
-            continue;
-        };
-        if confirmed == Some((id, request.code)) {
-            body.append(&label("Waiting for confirmation on the other device…"));
-            continue;
+        if status.pairing.is_some() {
+            about.set_subtitle("Open for pairing");
+            about.add_suffix(&command(send, "Close pairing", Action::Close));
+        } else {
+            about.add_suffix(&command(send, "Allow pairing", Action::Open));
         }
-        let section = group(body, "Compare the code on both devices");
-        let entry = row(
-            &format!("{:06}", request.code),
-            &path(request.name.as_bytes()),
-        );
-        section.add(&entry);
-        let answers = horizontal();
-        answers.set_halign(gtk::Align::End);
-        answers.append(&command(send, "Cancel", Action::Reject(id)));
-        answers.append(&primary(command(
-            send,
-            "Codes match",
-            Action::Accept(id, request.code),
-        )));
-        body.append(&answers);
-    }
-    if status.pending.is_empty() {
-        let nearby = group(body, "Nearby");
-        nearby.set_description(Some(
-            "Allow pairing on one computer for 10 minutes, then choose Pair on the other.",
-        ));
-        for peer in status.nearby.iter().filter(|p| !p.paired) {
-            let Ok(id) = peer.device.parse() else {
+        if let Some(reason) = &status.discovery {
+            body.append(&label(reason));
+        }
+        for request in &status.pending {
+            let Ok(id) = request.device.parse() else {
                 continue;
             };
-            let entry = row(&path(peer.name.as_bytes()), &peer.address);
-            if peer.pairing.is_some() {
-                entry.add_suffix(&command(send, "Pair", Action::Request(id)));
-            } else {
-                entry.set_subtitle("Pairing closed");
+            if confirmed == Some((id, request.code)) {
+                body.append(&label("Waiting for confirmation on the other device…"));
+                continue;
             }
-            nearby.add(&entry);
+            let section = group(body, "Compare the code on both devices");
+            let entry = row(
+                &format!("{:03} {:03}", request.code / 1_000, request.code % 1_000),
+                &path(request.name.as_bytes()),
+            );
+            section.add(&entry);
+            let answers = horizontal();
+            answers.set_halign(gtk::Align::End);
+            answers.append(&command(send, "Cancel", Action::Reject(id)));
+            answers.append(&primary(command(
+                send,
+                "Codes match",
+                Action::Accept(id, request.code),
+            )));
+            body.append(&answers);
         }
-        if status.nearby.iter().all(|p| p.paired) {
-            nearby.add(&row(
-                "Looking for devices…",
-                "Open Foldover on the same network.",
+        if status.pending.is_empty() {
+            let nearby = group(body, "Nearby");
+            nearby.set_description(Some(
+                "Allow pairing on one computer for 10 minutes, then choose Pair on the other.",
             ));
+            for peer in status.nearby.iter().filter(|p| !p.paired) {
+                let Ok(id) = peer.device.parse() else {
+                    continue;
+                };
+                let entry = row(&path(peer.name.as_bytes()), &peer.address);
+                if peer.pairing.is_some() {
+                    entry.add_suffix(&command(send, "Pair", Action::Request(id)));
+                } else {
+                    entry.set_subtitle("Pairing closed");
+                }
+                nearby.add(&entry);
+            }
+            if status.nearby.iter().all(|p| p.paired) {
+                nearby.add(&row(
+                    "Looking for devices…",
+                    "Open Foldover on the same network.",
+                ));
+            }
         }
     }
     for peer in &status.devices {
@@ -193,8 +237,7 @@ fn display(
         };
         let name = path(peer.name.as_bytes());
         let section = group(body, "Paired device");
-        let entry = row(&name, &peer.device);
-        entry.set_subtitle_selectable(true);
+        let entry = row(&name, "Paired");
         entry.add_suffix(&command(send, "Forget", Action::Forget(id, name.clone())));
         section.add(&entry);
         for share in shares.shares.iter().filter(|s| s.device == peer.device) {
