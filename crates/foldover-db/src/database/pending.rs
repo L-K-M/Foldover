@@ -691,9 +691,9 @@ mod tests {
         database
             .change_base(&pair.id, 1, &[put(b"kept", b"v")], JournalChange::None)
             .unwrap();
-        // V27 to V35 added tables and two columns. Removing them and
+        // V27 to V37 added tables and four columns. Removing them and
         // restoring V26's metadata recreates a V26 state.
-        database.connection.execute_batch("DROP TABLE target_catalog; DROP TABLE journal_identity; ALTER TABLE pair DROP COLUMN remote_stats; DROP TABLE pending_skip; DROP TABLE interrupted_run; ALTER TABLE automation_setting DROP COLUMN automatic_effort; DROP TABLE pair_pause; DROP TABLE pair_removal; DROP TABLE pending_pair; UPDATE state_meta SET minimum_reader=26; PRAGMA user_version=26;").unwrap();
+        database.connection.execute_batch("DROP TABLE target_catalog; DROP TABLE journal_identity; ALTER TABLE pair DROP COLUMN remote_stats; ALTER TABLE run_history DROP COLUMN archived_left; ALTER TABLE run_history DROP COLUMN archived_right; DROP TABLE pending_skip; DROP TABLE interrupted_run; ALTER TABLE automation_setting DROP COLUMN automatic_effort; DROP TABLE pair_pause; DROP TABLE pair_removal; DROP TABLE pending_pair; UPDATE state_meta SET minimum_reader=26; PRAGMA user_version=26;").unwrap();
         drop(database);
 
         let mut database = Database::open(&location).unwrap();

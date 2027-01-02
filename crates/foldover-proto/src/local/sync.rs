@@ -233,6 +233,23 @@ pub struct SyncFailure {
     pub message: String,
 }
 
+/// A count for each side of a pair.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideCounts {
+    pub left: u64,
+    pub right: u64,
+}
+
+impl From<foldover_types::SideCounts> for SideCounts {
+    fn from(counts: foldover_types::SideCounts) -> Self {
+        Self {
+            left: counts.left,
+            right: counts.right,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncResult {
@@ -245,6 +262,10 @@ pub struct SyncResult {
     pub archived: u64,
     /// Leftovers of interrupted runs, moved to the archive.
     pub recovered: u64,
+    /// Entries the run left in each folder's archive: what it replaced or
+    /// removed there, and the leftovers it recovered.
+    #[serde(default)]
+    pub archived_in: SideCounts,
     pub conflicts: u64,
     /// The first failures; `failure_count` covers all of them.
     pub failures: Vec<SyncFailure>,
@@ -269,6 +290,10 @@ pub struct UndoResult {
     /// covers all of them.
     pub not_undone: Vec<SyncFailure>,
     pub not_undone_count: u64,
+    /// Entries the undo left in each folder's archive: what the undone run
+    /// created there, and what it replaced to put back an earlier version.
+    #[serde(default)]
+    pub archived_in: SideCounts,
     /// This undo's folder under `.foldover/archive` on each side.
     pub archive: String,
 }
@@ -496,6 +521,7 @@ mod tests {
                 updated: 0,
                 archived: 0,
                 recovered: 0,
+                archived_in: SideCounts::default(),
                 conflicts: 0,
                 failures: vec![
                     SyncFailure {

@@ -1572,6 +1572,7 @@ mod tests {
                 updated: 0,
                 archived: 0,
                 recovered: 0,
+                archived_in: foldover_client::SideCounts::default(),
                 conflicts,
                 failures: Vec::new(),
                 failure_count: failures,
