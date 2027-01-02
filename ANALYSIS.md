@@ -565,16 +565,17 @@ was written. Check the PRs before working on any of these areas.
 | 355 | Full sentences for what each mode copies, keeps and archives |
 | 356 | Drop one or two folders on the window to start a pair |
 
-CI passed for all of them, except that the last commit of 352 was still queued. The
-automated review of 345 and 348
-did not run (HTTP 429 twice), so those two are unreviewed. The restart in 351 and a
-real drag in 356 were not exercised.
+Builds, tests and documentation checks passed in CI for all of them. The
+automated review of 345 and 348 failed twice with HTTP 429, so those two are
+unreviewed and show a failed review check. The restart in 351 and a real drag
+in 356 were not exercised.
 
 Most of these touch `linux/src/preview.rs` and add steps to the same GTK smoke
 test, so they conflict: 345 to 349 and 352 with most of each other, 350 with 348
-and 352, and 351 with 352. 353, 355 and 356 conflict only in the test and changelog. When 345 and 346 are both in, the
-outcome text on a decided row (`Choice::outcome`) should use 346's effect
-names: "You chose folder A’s version" is wrong for a side that holds nothing.
+and 352, and 351 with 352. 353, 355 and 356 conflict only in the test and
+changelog. When 345 and 346 are both in, the outcome text on a decided row
+(`Choice::outcome`) should use 346's effect names: "You chose folder A’s
+version" is wrong for a side that holds nothing.
 
 ### LX11-27: Say when a folder is too large to watch
 
