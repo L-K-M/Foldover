@@ -54,16 +54,29 @@ impl Window {
         else {
             self.title.set_title("Foldover");
             self.title.set_subtitle("");
-            let page = adw::StatusPage::builder()
-                .title("Choose two folders")
-                .description("Set up a pair to see what will change before you sync.")
-                .icon_name("folder-symbolic")
-                .build();
+            let body = column();
+            body.append(&label("Foldover shows every change before it runs."));
+            let steps = list();
+            steps.append(&row(
+                "Turn on the background agent",
+                "It syncs your folders even when this window is closed.",
+            ));
+            steps.append(&row(
+                "Create a pair",
+                "Choose two folders and whether changes go both ways or one way.",
+            ));
+            steps.append(&row(
+                "Preview, then sync",
+                "Without a schedule, nothing changes until you sync.",
+            ));
+            body.append(&steps);
             let add = primary(button("New pair", self, |ui| editor::edit(ui, None)));
             add.add_css_class("pill");
             add.set_halign(gtk::Align::Center);
-            page.set_child(Some(&add));
-            self.detail.set_content(Some(&page));
+            body.append(&add);
+            self.detail.set_content(Some(&scroll(
+                &adw::Clamp::builder().maximum_size(900).child(&body).build(),
+            )));
             return;
         };
         let draft = pair.config.draft();
