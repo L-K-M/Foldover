@@ -644,8 +644,10 @@ fn explain(item: &SyncItem) -> String {
         } => text.push_str(
             "\n\nFoldover cannot combine them. Move or rename one of the two, then preview again.",
         ),
+        // "Keep both" explains itself in its own confirmation, so this
+        // sentence is about keeping one version.
         SyncAction::Conflict { .. } => text.push_str(
-            "\n\nThe other folder will match the version you keep. A file removed or replaced there goes to its archive.",
+            "\n\nKeep one version and the other folder will match it. A file removed or replaced there goes to its archive.",
         ),
         SyncAction::Blocked | SyncAction::Keep | SyncAction::Move { .. } => {}
     }
@@ -855,7 +857,7 @@ mod tests {
                 "{conflict:?}"
             );
             assert!(explain(&item(SyncAction::Conflict { conflict })).ends_with(
-                "\n\nThe other folder will match the version you keep. A file removed or replaced there goes to its archive."
+                "\n\nKeep one version and the other folder will match it. A file removed or replaced there goes to its archive."
             ));
         }
     }
