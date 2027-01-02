@@ -18,12 +18,13 @@ pub enum PairRootError {
     AccessDenied(Side),
 }
 
-/// What to do when macOS or file permissions refuse a folder.
+/// What to do when the system or file permissions refuse a folder. The
+/// guidance is the platform's, so it never sends a Linux user to a macOS
+/// setting: see [`foldover_os::folder_access_guidance`].
 pub fn access_denied(side: Side) -> String {
     format!(
-        "Foldover may not read the {side:?} folder. If it is in Desktop, Documents or Downloads, \
-         in iCloud Drive, or on an external or network volume, allow Foldover in System Settings \
-         › Privacy & Security › Full Disk Access, then try again."
+        "Foldover may not read the {side:?} folder. {}",
+        foldover_os::folder_access_guidance()
     )
 }
 
@@ -186,6 +187,23 @@ mod tests {
             matches!(error, PairRootError::AccessDenied(Side::Right)),
             "{error:?}"
         );
-        assert!(error.to_string().contains("Full Disk Access"));
+        let message = error.to_string();
+        assert!(
+            message.starts_with("Foldover may not read the Right folder."),
+            "{message}"
+        );
+        // Each system hears about its own way in. macOS keeps the message
+        // it has always shown.
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            message,
+            "Foldover may not read the Right folder. If it is in Desktop, Documents or Downloads, \
+             in iCloud Drive, or on an external or network volume, allow Foldover in System \
+             Settings › Privacy & Security › Full Disk Access, then try again."
+        );
+        #[cfg(target_os = "linux")]
+        assert!(message.contains("your user account"), "{message}");
+        #[cfg(target_os = "linux")]
+        assert!(!message.contains("Full Disk Access"), "{message}");
     }
 }

@@ -65,6 +65,39 @@ pub fn start_user_agent() -> io::Result<()> {
     )))
 }
 
+/// How a person lets Foldover read a folder the system keeps from it:
+/// a macOS privacy setting, or on Linux the file picker's grant inside a
+/// Flatpak and file permissions outside one.
+pub fn folder_access_guidance() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "If it is in Desktop, Documents or Downloads, in iCloud Drive, or on an external or \
+         network volume, allow Foldover in System Settings › Privacy & Security › Full Disk \
+         Access, then try again."
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_folder_access_guidance(std::env::var_os("FLATPAK_ID").is_some())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        "Check that your user account may read the folder and every folder above it."
+    }
+}
+
+/// The Flatpak reads what it was granted, by its file picker or Flatseal; a
+/// native install reads what the user account may.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_folder_access_guidance(flatpak: bool) -> &'static str {
+    if flatpak {
+        "Foldover's Flatpak has access only to folders it was granted. Choose this folder \
+         again with the file picker to grant access, or allow it with Flatseal."
+    } else {
+        "Check that your user account may read the folder and every folder above it, or choose \
+         the folder again with the file picker."
+    }
+}
+
 /// This computer's name for other Macs, e.g. "Studio-iMac" from
 /// `Studio-iMac.local`; "Mac" when the system reports none.
 pub fn computer_name() -> String {
@@ -192,5 +225,31 @@ pub fn mount_share(url: &str) -> io::Result<Vec<PathBuf>> {
             io::ErrorKind::Unsupported,
             "Mounting shares is not supported on this system",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux: a Flatpak and a native install are kept out of a folder by
+    /// different things, and neither is helped by a macOS setting.
+    #[test]
+    fn linux_guidance_names_what_keeps_the_folder() {
+        let flatpak = linux_folder_access_guidance(true);
+        assert!(flatpak.contains("file picker"), "{flatpak}");
+        assert!(flatpak.contains("Flatseal"), "{flatpak}");
+        let native = linux_folder_access_guidance(false);
+        assert!(native.contains("your user account"), "{native}");
+        assert!(native.contains("file picker"), "{native}");
+        for text in [flatpak, native] {
+            assert!(!text.contains("Full Disk Access"), "{text}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_guidance_points_at_full_disk_access() {
+        assert!(folder_access_guidance().contains("Full Disk Access"));
     }
 }
