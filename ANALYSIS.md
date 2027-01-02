@@ -3566,7 +3566,7 @@ usability and performance — low
   nor how long the last run took. The newest history record has both.
 - Endpoint health: the page does not say what kind of folder each side is
   (disk, mounted share, SFTP, paired computer), and the waiting state names
-  the folder only as A or B (`preview.rs:308-310`), without its path or a
+  the folder only as A or B (`linux/src/preview.rs:296-299`), without its path or a
   hint to mount the share.
 - A folder field takes only a path that starts with `/`: `~/Photos`, a
   pasted `file:///home/…` address and a dropped folder are all refused
