@@ -44,7 +44,7 @@ use foldover_types::{
     BaselineEntry, ChangeKind, ConflictKind, Durability, EndpointId, EntryContent, EntryDecision,
     EntryKind, EntryVersion, FolderRole, NameMatching, PairConfig, PairId, PairOptions, PathMap,
     PathMapBuilder, PathPrefixIndex, Propagation, RemoteStats, RemovalProtection, Resolution,
-    ReviewPolicy, ReviewToken, ScanControl, Side, Skip, SyncPath, UnicodeMatching,
+    ReviewPolicy, ReviewToken, ScanControl, Side, SideCounts, Skip, SyncPath, UnicodeMatching,
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -593,6 +593,7 @@ pub struct RunReport {
     moved: u64,
     updated: u64,
     archived: u64,
+    archived_in: SideCounts,
     recovered: u64,
     conflicts: Vec<(SyncPath, ConflictKind)>,
     failures: Vec<Failure>,
@@ -619,8 +620,16 @@ impl RunReport {
     pub fn updated(&self) -> u64 {
         self.updated
     }
+    /// Entries moved to the archive, and folders removed. A folder that
+    /// keeps no archive deletes them instead; `archived_in` counts what
+    /// each archive holds.
     pub fn archived(&self) -> u64 {
         self.archived
+    }
+    /// Entries the run left in each folder's archive: what it replaced or
+    /// removed there, and the leftovers it recovered.
+    pub fn archived_in(&self) -> SideCounts {
+        self.archived_in
     }
     /// Leftover temporaries from interrupted runs, moved to the archive.
     pub fn recovered(&self) -> u64 {
@@ -1525,7 +1534,12 @@ impl PairRun {
                     executor.scope(side),
                     control,
                 ) {
-                    Ok(()) => executor.report.recovered += 1,
+                    Ok(()) => {
+                        executor.report.recovered += 1;
+                        if self.keeps_archive(side) {
+                            executor.report.archived_in.add(side, 1);
+                        }
+                    }
                     Err(ApplyError::Scan(ScanError::Cancelled)) => {
                         recovery_cancelled = true;
                         break 'leftovers;
@@ -1815,6 +1829,12 @@ impl PairRun {
             Side::Left => &self.left,
             Side::Right => &self.right,
         }
+    }
+
+    /// Whether `side`'s folder keeps what a run replaces or removes there.
+    /// A folder without records keeps no archive (PLAN.md §3.6).
+    fn keeps_archive(&self, side: Side) -> bool {
+        self.pair.draft().unrecorded() != Some(side)
     }
 
     /// Whether a job that leases `leased` holds `side`'s lease.
@@ -2181,6 +2201,10 @@ impl<'a> Executor<'a> {
 
     fn record_archive(&mut self, path: &SyncPath, on: Side, version: EntryVersion) {
         self.report.archived += 1;
+        // A folder is only removed, and a folder without records deletes.
+        if version.kind() != EntryKind::Directory && self.run.keeps_archive(on) {
+            self.report.archived_in.add(on, 1);
+        }
         self.journal(path, on, JournalAction::Archive(version));
         self.pending.push(BaseUpdate::Forget(path.clone()));
         // Whatever appears at the path next is not what was stored.
@@ -2347,6 +2371,9 @@ impl<'a> Executor<'a> {
             ChangeKind::UpdateMetadata => JournalAction::Metadata(stored),
         };
         self.journal(path, target, action);
+        if change == ChangeKind::ReplaceContent && self.run.keeps_archive(target) {
+            self.report.archived_in.add(target, 1);
+        }
         if written.baseline_version().is_none() {
             // Both sides must be read and compared with the pre-write base.
             // The change reached the file; its metadata has no verified baseline.

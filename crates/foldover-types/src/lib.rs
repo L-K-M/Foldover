@@ -38,7 +38,7 @@ pub use share::{InvalidShareId, ShareId};
 
 pub use reconcile::{
     BaselineEntry, BaselineMismatch, ChangeKind, ConflictKind, Digest, EntryContent, EntryDecision,
-    EntryKind, EntryVersion, Resolution, Side, Skip, SyncMode,
+    EntryKind, EntryVersion, Resolution, Side, SideCounts, Skip, SyncMode,
 };
 pub use sync_path::{InvalidSyncPath, SyncPath};
 

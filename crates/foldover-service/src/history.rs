@@ -9,7 +9,7 @@ use foldover_proto::local::{
     History, HistoryRecord, HistoryTrigger, INTERNAL_ERROR, INVALID_PARAMS, Request, RpcError,
     SyncKey, SyncStatus,
 };
-use foldover_types::{PairId, SyncPath};
+use foldover_types::{PairId, SideCounts, SyncPath};
 use serde_json::Value;
 
 use crate::sync::Work;
@@ -75,6 +75,8 @@ pub(crate) fn record(
         conflicts: 0,
         failures: 0,
         archive: None,
+        // Nothing was written, so no archive holds anything.
+        archived_in: Some(SideCounts::default()),
         message,
     };
     let entry = match status {
@@ -92,6 +94,10 @@ pub(crate) fn record(
             conflicts: result.conflicts,
             failures: result.failure_count,
             archive: Some(result.archive.clone()),
+            archived_in: Some(SideCounts {
+                left: result.archived_in.left,
+                right: result.archived_in.right,
+            }),
             ..unwritten(HistoryOutcome::Completed, None)
         },
         SyncStatus::Undone { result } => HistoryEntry {
@@ -104,6 +110,10 @@ pub(crate) fn record(
             recovered: result.restored.saturating_add(result.beside),
             failures: result.not_undone_count,
             archive: Some(result.archive.clone()),
+            archived_in: Some(SideCounts {
+                left: result.archived_in.left,
+                right: result.archived_in.right,
+            }),
             ..unwritten(HistoryOutcome::Completed, None)
         },
         SyncStatus::NeedsApproval { .. } => unwritten(HistoryOutcome::NeedsApproval, None),
@@ -153,6 +163,9 @@ fn wire(entry: &HistoryEntry) -> HistoryRecord {
         conflicts: entry.conflicts,
         failures: entry.failures,
         archive: entry.archive.clone(),
+        archived_in: entry
+            .archived_in
+            .map(foldover_proto::local::SideCounts::from),
         message: entry.message.as_deref().map(readable_message),
     }
 }
@@ -204,6 +217,40 @@ fn legacy_path(message: &str) -> Option<(SyncPath, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_an_older_agent_recorded_has_no_archive_counts() {
+        let entry = |archived_in| HistoryEntry {
+            started: UNIX_EPOCH,
+            finished: UNIX_EPOCH,
+            trigger: RunTrigger::Manual,
+            outcome: HistoryOutcome::Completed,
+            copied: 1,
+            moved: 0,
+            updated: 0,
+            archived: 0,
+            recovered: 0,
+            conflicts: 0,
+            failures: 0,
+            archive: Some("run".into()),
+            archived_in,
+            message: None,
+        };
+        let unknown = wire(&entry(None));
+        assert_eq!(unknown.archived_in, None);
+        // Present and null, which a client takes as "not recorded".
+        assert_eq!(
+            serde_json::to_value(History {
+                runs: vec![unknown]
+            })
+            .unwrap()["runs"][0]["archived_in"],
+            Value::Null
+        );
+        assert_eq!(
+            wire(&entry(Some(SideCounts { left: 0, right: 2 }))).archived_in,
+            Some(foldover_proto::local::SideCounts { left: 0, right: 2 })
+        );
+    }
 
     #[test]
     fn legacy_paths_are_readable_and_escaped() {

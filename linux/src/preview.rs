@@ -119,6 +119,15 @@ impl Window {
             self.banner.set_revealed(true);
         }
         let actions = &self.actions;
+        // A result that left files in an archive links to them.
+        if let Some((run, folders)) =
+            history::archived_result(&state.status, pair.config.draft().unrecorded())
+        {
+            let config = pair.config.clone();
+            actions.append(&button("View archived files", self, move |ui| {
+                history::open_run(ui, &config, &run, &folders)
+            }));
+        }
         if !working && state.safe_mode.is_none() {
             let preview = button("Preview", self, move |ui| {
                 ui.perform(async move {
@@ -324,11 +333,12 @@ impl Window {
         let revision = pair.config.revision();
         let draft = pair.config.draft();
         let working = matches!(status, SyncStatus::Working { .. });
+        let config = pair.config.clone();
         let history = icon("document-open-recent-symbolic", "Sync history");
         history.connect_clicked(glib::clone!(
             #[weak(rename_to = ui)]
             self,
-            move |_| history::show(&ui, id)
+            move |_| history::show(&ui, &config)
         ));
         self.tools.append(&history);
         let menu = gtk::MenuButton::builder()

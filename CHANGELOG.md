@@ -18,9 +18,16 @@ All notable changes to this project are documented here. The format follows
 - Pair Linux computers and Macs on the local network, compare the code on
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
+- The Linux pair page and sync history open the files a sync archived
+  straight from its result or history row, also when it only replaced
+  files. They say which folder holds them, and history counts the replaced
+  versions as archived.
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- Sync results and history say how many files a sync left in each folder’s
+  archive, including the earlier versions it replaced. `foldover history`
+  prints them as `archived_in`. Runs recorded before this change have none.
 
 ### Fixed
 

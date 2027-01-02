@@ -31,6 +31,7 @@ pub struct UndoReport {
     completion: Completion,
     archive: String,
     removed: u64,
+    archived_in: SideCounts,
     restored: u64,
     beside: u64,
     not_undone: Vec<Failure>,
@@ -50,6 +51,12 @@ impl UndoReport {
     /// Entries the run created, now archived.
     pub fn removed(&self) -> u64 {
         self.removed
+    }
+
+    /// Entries the undo left in each folder's archive: what the undone run
+    /// created there, and what it replaced to put back an earlier version.
+    pub fn archived_in(&self) -> SideCounts {
+        self.archived_in
     }
 
     /// Entries the run replaced or archived, back at their paths.
@@ -194,17 +201,21 @@ impl PairRun {
                 for (entry, step, current) in steps {
                     let key = (entry.side, canonical(&entry.path, names));
                     // A second displacement of the same path cannot overwrite
-                    // the newest version in this Undo's archive.
-                    let destination = if chained
+                    // the newest version in this Undo's archive: it goes to one
+                    // of its own, which the report's archive does not list.
+                    let (destination, own_archive) = if chained
                         && matches!(step, Step::Remove | Step::Replace)
                         && !archived.insert(key.clone())
                     {
-                        extra_archives.entry(run).or_insert_with(|| {
+                        let archive = extra_archives.entry(run).or_insert_with(|| {
                             RunScope::new(started, self.pair.id(), options.clone())
-                        })
+                        });
+                        (archive as &RunScope, false)
                     } else {
-                        &scope
+                        (&scope, true)
                     };
+                    // Whether a step that succeeds leaves an entry there.
+                    let archives = matches!(step, Step::Remove | Step::Replace) && own_archive;
                     match self.undo_entry(
                         entry,
                         current.as_deref(),
@@ -218,6 +229,9 @@ impl PairRun {
                                 after.insert(key, Presence::Absent);
                             }
                             report.removed += 1;
+                            if archives {
+                                report.archived_in.add(entry.side, 1);
+                            }
                         }
                         Ok(Placed::AtPath) => {
                             if chained {
@@ -232,6 +246,9 @@ impl PairRun {
                                 }
                             }
                             report.restored += 1;
+                            if archives {
+                                report.archived_in.add(entry.side, 1);
+                            }
                             let restored = entry.moved_from.as_ref().unwrap_or(&entry.path);
                             let mut parent = canonical(restored, names).parent();
                             while let Some(path) = parent {
@@ -249,6 +266,9 @@ impl PairRun {
                                 blocked.insert(key.1);
                             }
                             report.beside += 1;
+                            if archives {
+                                report.archived_in.add(entry.side, 1);
+                            }
                         }
                         Err(message) => {
                             if chained {

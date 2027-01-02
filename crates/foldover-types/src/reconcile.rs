@@ -31,6 +31,36 @@ impl Side {
     }
 }
 
+/// A count for each side of a pair.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SideCounts {
+    pub left: u64,
+    pub right: u64,
+}
+
+impl SideCounts {
+    /// The count on `side`.
+    pub fn on(self, side: Side) -> u64 {
+        match side {
+            Side::Left => self.left,
+            Side::Right => self.right,
+        }
+    }
+
+    /// Add `count` on `side`.
+    pub fn add(&mut self, side: Side, count: u64) {
+        match side {
+            Side::Left => self.left = self.left.saturating_add(count),
+            Side::Right => self.right = self.right.saturating_add(count),
+        }
+    }
+
+    /// Both sides together.
+    pub fn total(self) -> u64 {
+        self.left.saturating_add(self.right)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncMode {
     Sync,
@@ -237,6 +267,24 @@ pub enum EntryDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_counts_keep_their_sides_apart_and_sum() {
+        let mut counts = SideCounts::default();
+        counts.add(Side::Left, 2);
+        counts.add(Side::Right, 5);
+        counts.add(Side::Left, 1);
+        assert_eq!(
+            (
+                counts.on(Side::Left),
+                counts.on(Side::Right),
+                counts.total()
+            ),
+            (3, 5, 8)
+        );
+        assert_eq!(SideCounts { left: 3, right: 5 }, counts);
+        assert_eq!(SideCounts::default().total(), 0);
+    }
 
     #[test]
     fn baseline_layout_is_smaller_than_two_versions() {
