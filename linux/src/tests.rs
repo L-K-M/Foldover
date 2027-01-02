@@ -1,4 +1,5 @@
 use super::*;
+use foldover_client::SyncJob;
 use std::time::Instant;
 
 #[track_caller]
@@ -221,6 +222,56 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    let working = |applied| {
+        let snapshot = ui.snapshot.borrow();
+        let snapshot = snapshot.as_ref().unwrap();
+        Snapshot {
+            pairs: snapshot.pairs.clone(),
+            active: snapshot.active,
+            status: SyncStatus::Working {
+                job: SyncJob::Preview,
+                cancelling: false,
+                progress: agent::SyncProgress {
+                    listed: 1000,
+                    checked: applied,
+                    ..Default::default()
+                },
+                pair: (&snapshot.pairs[0].config).into(),
+            },
+            paused: snapshot.paused,
+            safe_mode: snapshot.safe_mode,
+        }
+    };
+    // Keep the background poll loop from replacing this synthetic status.
+    ui.epoch.set(ui.epoch.get() + 1);
+    ui.busy.set(true);
+    ui.display(Ok(working(10)));
+    let detail = wait(|| {
+        ui.progress
+            .borrow()
+            .as_ref()
+            .map(|progress| progress.detail_label())
+    });
+    let scroll = wait(|| find(ui.detail.as_ref(), &|s: &gtk::ScrolledWindow| s.is_mapped()));
+    let adjustment = scroll.vadjustment();
+    ui.display(Ok(working(20)));
+    assert_eq!(
+        ui.progress
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .detail_label()
+            .as_ptr(),
+        detail.as_ptr()
+    );
+    assert_eq!(
+        find(ui.detail.as_ref(), &|s: &gtk::ScrolledWindow| s.is_mapped())
+            .unwrap()
+            .vadjustment()
+            .as_ptr(),
+        adjustment.as_ptr()
+    );
+    assert_eq!(detail.text(), "1,000 items found · 20 checked");
     ui.win.close();
 }
 
