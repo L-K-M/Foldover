@@ -164,6 +164,7 @@ impl Window {
         detail.add_top_bar(&bar);
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
+        banner.set_button_label(Some("Resume"));
         detail.add_top_bar(&banner);
         let actions = horizontal();
         actions.set_margin_start(18);
@@ -192,6 +193,11 @@ impl Window {
             epoch: Cell::new(0),
             busy: Cell::new(false),
         });
+        ui.banner.connect_button_clicked(glib::clone!(
+            #[weak(rename_to = this)]
+            ui,
+            move |_| this.resume_paused()
+        ));
         ui.action("new", |ui| {
             if ui.snapshot.borrow().is_some() {
                 editor::edit(ui, None);
@@ -292,6 +298,43 @@ impl Window {
             self.split.set_show_content(true);
         }
         self.perform(async { Ok(()) });
+    }
+
+    // The paused banner's Resume action. Global pause and a single pair's
+    // schedule pause use different RPCs; the banner title says which one is
+    // active, and the snapshot decides the call.
+    fn resume_paused(self: &Rc<Self>) {
+        let target = self.snapshot.borrow().as_ref().map(|state| {
+            (
+                state.paused,
+                state.active,
+                state
+                    .pairs
+                    .iter()
+                    .find(|pair| Some(pair.config.id()) == state.active)
+                    .map(|pair| pair.automation),
+            )
+        });
+        let Some((global, active, automation)) = target else {
+            return;
+        };
+        let pair_paused = automation == Some(Automation::Paused);
+        if !global && !pair_paused {
+            return;
+        }
+        self.perform(async move {
+            if global {
+                call(async move { agent::resume_automation(&SOCKET).await })
+                    .await
+                    .map(|_| ())
+            } else if let Some(id) = active {
+                call(async move { agent::resume_pair(&SOCKET, id).await })
+                    .await
+                    .map(|_| ())
+            } else {
+                Ok(())
+            }
+        });
     }
 
     fn perform(self: &Rc<Self>, work: impl Future<Output = Result<(), String>> + 'static) {

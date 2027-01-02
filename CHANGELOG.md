@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The paused-sync banner now has a Resume action, so a paused pair can be
+  resumed from the detail page in narrow windows where the sidebar control
+  is hidden.
 - The Linux desktop preview lets you set up local, mounted and SFTP folder
   pairs, review changes, resolve conflicts, sync, undo and restore archived
   files. The GNOME window shows which way each file will travel and keeps
