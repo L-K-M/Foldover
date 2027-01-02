@@ -76,7 +76,7 @@ fn user_agent_service(request: &str, action: &str) -> io::Result<()> {
         let result = std::process::Command::new(SYSTEMCTL)
             .args(["--user", "--no-ask-password", request, USER_AGENT])
             .output()?;
-        if result.success() {
+        if result.status.success() {
             return Ok(());
         }
         Err(io::Error::other(service_failure(
