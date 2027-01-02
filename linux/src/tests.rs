@@ -190,6 +190,18 @@ fn review_and_sync() {
         })
     });
     let row = sidebar.row_at_index(1).unwrap();
+    // The second pair fails out of sight. Its row has to say so, without
+    // a new list that would drop focus and scroll position.
+    let pair = row.clone().downcast::<adw::ActionRow>().unwrap();
+    assert_eq!(pair.subtitle().as_deref(), Some("Two-way sync"));
+    let page = ui.detail.content();
+    std::fs::rename(format!("{dir}/C"), format!("{dir}/away")).unwrap();
+    runtime
+        .block_on(agent::start_preview(&SOCKET, second.config.id()))
+        .unwrap();
+    wait(|| (pair.subtitle().as_deref() == Some("Stopped by an error")).then_some(()));
+    assert_eq!(ui.detail.content(), page, "the open page was rebuilt");
+    std::fs::rename(format!("{dir}/away"), format!("{dir}/C")).unwrap();
     assert!(
         row.is_activatable(),
         "reopen a selected pair in a narrow window"
