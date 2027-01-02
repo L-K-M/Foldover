@@ -651,6 +651,8 @@ mod tests {
                     action: SyncAction::Archive { on: PairSide::Left },
                     bytes: 0,
                     moved_from: None,
+                    left: None,
+                    right: None,
                 },
                 SyncItem {
                     path: b"b/moved".to_vec(),
@@ -659,6 +661,8 @@ mod tests {
                     },
                     bytes: 0,
                     moved_from: Some(b"a/moved".to_vec()),
+                    left: None,
+                    right: None,
                 },
             ],
             counts: SyncCounts {

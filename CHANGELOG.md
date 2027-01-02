@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Linux previews say which folder deleted a file the other one edited, and
+  whether a copy replaces a file or adds one. The choices for a file that
+  only one folder holds are named for what they do, such as **Archive in A**
+  or **Copy to B**. Choosing **Keep B** for a file that existed only in A
+  archived it.
+- On Linux, a change you skipped once no longer reads “Keep in backup”.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

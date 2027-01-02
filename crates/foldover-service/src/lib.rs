@@ -3203,6 +3203,19 @@ mod tests {
             .unwrap();
         let previewed = settled(&service, &key).await;
         let token = previewed["preview"]["review_token"].clone();
+        // What each folder held tells a person what "keep B" would do: bring
+        // the deleted file back, or archive the new one.
+        for (path, left_entry, right_entry) in [
+            ("gone", json!(null), json!("file")),
+            ("later", json!("file"), json!(null)),
+        ] {
+            let items = previewed["preview"]["items"].as_array().unwrap();
+            let item = items
+                .iter()
+                .find(|item| item["path"] == json!(path.as_bytes()))
+                .unwrap();
+            assert_eq!((&item["left"], &item["right"]), (&left_entry, &right_entry));
+        }
         let choose = |path: &[u8], keep: &str| json!({"id": created["id"], "path": path, "keep": keep, "review_token": token});
         // Keeping B's file copies it back to A instead of archiving it.
         service
