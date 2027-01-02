@@ -49,6 +49,10 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
     let fields = Fields::build(&body, original);
     let problem = label("");
     problem.add_css_class("error");
+    problem.set_margin_start(18);
+    problem.set_margin_end(18);
+    problem.set_margin_top(10);
+    problem.set_margin_bottom(12);
     problem.set_visible(false);
     view.add_bottom_bar(&problem);
     view.set_content(Some(&scroll(&body)));
@@ -81,6 +85,8 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
             view.set_sensitive(false);
             dialog.set_can_close(false);
             let current = editing.clone();
+            let left = fields.left.clone();
+            let right = fields.right.clone();
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 problem,
@@ -95,6 +101,11 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                         }
                         Ok(None) => (),
                         Err(message) => {
+                            if message.contains("Folder A") || message.contains("folder A") {
+                                left.grab_focus();
+                            } else if message.contains("Folder B") || message.contains("folder B") {
+                                right.grab_focus();
+                            }
                             problem.set_text(&message);
                             problem.set_visible(true);
                         }
@@ -431,7 +442,7 @@ async fn save_pair(
     let readiness = readiness_warnings(
         call(async move { agent::check_pair(&SOCKET, &check, id).await }).await?,
     );
-    let _blocking = readiness.blocking;
+    let blocking = readiness.blocking;
     let mut warnings = readiness.messages;
     if let Some(config) = &current {
         let old = config.draft();
@@ -455,6 +466,9 @@ async fn save_pair(
             "This schedule can start syncing as soon as you save, without asking for approval."
                 .into(),
         );
+    }
+    if blocking {
+        return Err(warnings.join("\n\n"));
     }
     if !warnings.is_empty()
         && !confirm(
@@ -484,9 +498,15 @@ struct ReadinessWarnings {
 }
 
 fn readiness_warnings(warnings: Vec<PairWarning>) -> ReadinessWarnings {
+    let blocking = warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            PairWarning::Overlap { .. } | PairWarning::Unverified { .. }
+        )
+    });
     ReadinessWarnings {
         messages: warnings.into_iter().map(warning).collect(),
-        blocking: false,
+        blocking,
     }
 }
 
