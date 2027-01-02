@@ -191,7 +191,10 @@ fn display(
                 continue;
             }
             let section = group(body, "Compare the code on both devices");
-            let entry = row(&format!("{:06}", request.code), &path(request.name.as_bytes()));
+            let entry = row(
+                &format!("{:06}", request.code),
+                &path(request.name.as_bytes()),
+            );
             section.add(&entry);
             let answers = horizontal();
             answers.set_halign(gtk::Align::End);
