@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the pair menu's **Remove pair** entry can be seen in the light
+  style, and the menu's entries read with the weight of other menus.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

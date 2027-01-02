@@ -1,4 +1,4 @@
-use super::{SOCKET, Snapshot, Window, call, editor, history, widgets::*};
+use super::{MENU_ENTRIES, SOCKET, Snapshot, Window, call, editor, history, widgets::*};
 use adw::{
     ResponseAppearance::{Destructive, Suggested},
     prelude::*,
@@ -337,6 +337,7 @@ impl Window {
             .build();
         let popover = gtk::Popover::new();
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        items.add_css_class(MENU_ENTRIES);
         let add = |b: gtk::Button| {
             b.add_css_class("flat");
             b.connect_clicked(glib::clone!(
@@ -424,7 +425,10 @@ impl Window {
             });
         });
         remove.set_sensitive(!working);
-        remove.add_css_class("destructive-action");
+        // A flat destructive-action button keeps the color it has on a red
+        // background and loses the background: in the light style its label
+        // then matches the popover and the entry cannot be seen.
+        remove.add_css_class("error");
         add(remove);
         popover.set_child(Some(&items));
         menu.set_popover(Some(&popover));
