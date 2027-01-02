@@ -396,9 +396,7 @@ impl Window {
         {
             let name = draft.name().to_owned();
             let undo = button("Undo last sync", self, move |ui| {
-                let message = format!(
-                    "Undo the newest sync that changed files in {name}. Created files move to the archive. Replaced files are restored."
-                );
+                let message = undo_message(&name);
                 let win = ui.win.clone();
                 ui.perform(async move {
                     if confirm(&win, "Undo last sync?", &message, "Undo sync", Destructive).await {
@@ -412,10 +410,8 @@ impl Window {
         }
         let name = draft.name().to_owned();
         let remove = button("Remove pair", self, move |ui| {
+            let message = remove_message(&name);
             let win = ui.win.clone();
-            let message = format!(
-                "Remove {name} and its sync history from Foldover. Both folders and their files stay in place."
-            );
             ui.perform(async move {
                 if confirm(&win, "Remove pair?", &message, "Remove pair", Destructive).await {
                     call(async move { agent::remove_pair(&SOCKET, id, revision).await }).await?;
@@ -556,6 +552,22 @@ impl Window {
     }
 }
 
+/// What Undo asks before it runs (ADR 0029): the newest sync that wrote
+/// anything is reversed where its files are untouched since.
+fn undo_message(name: &str) -> String {
+    format!(
+        "Undo the newest sync that changed files in {name}. Files it created move to the archive; files it replaced or removed come back. Files changed since then are left as they are. Automatic syncs then wait until you sync yourself."
+    )
+}
+
+/// What removing a pair asks. The folders keep everything Foldover wrote in
+/// them, the archives included, which Foldover then no longer lists.
+fn remove_message(name: &str) -> String {
+    format!(
+        "Remove {name} and its sync history from Foldover. Both folders and their files stay in place. The archives Foldover kept in them stay too, in the hidden .foldover folder, but Foldover no longer lists them."
+    )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
     Keep(Side),
@@ -656,4 +668,25 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{remove_message, undo_message};
+
+    #[test]
+    fn undo_says_what_comes_back_and_what_waits() {
+        assert_eq!(
+            undo_message("Notes & drafts"),
+            "Undo the newest sync that changed files in Notes & drafts. Files it created move to the archive; files it replaced or removed come back. Files changed since then are left as they are. Automatic syncs then wait until you sync yourself."
+        );
+    }
+
+    #[test]
+    fn removing_says_that_the_archives_stay() {
+        assert_eq!(
+            remove_message("Notes & drafts"),
+            "Remove Notes & drafts and its sync history from Foldover. Both folders and their files stay in place. The archives Foldover kept in them stay too, in the hidden .foldover folder, but Foldover no longer lists them."
+        );
+    }
 }
