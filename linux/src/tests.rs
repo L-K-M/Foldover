@@ -60,6 +60,25 @@ fn review_and_sync() {
     gtk::Settings::default()
         .unwrap()
         .set_gtk_enable_animations(false);
+    // GTK took its locale from the environment, and the clock follows it.
+    // CI's is twenty-four-hour. Run under en_US.UTF-8 or hi_IN.UTF-8 to
+    // cover the other branch.
+    let afternoon = glib::DateTime::from_local(2000, 1, 1, 15, 0, 0.).unwrap();
+    match history::hour_cycle() {
+        cycle @ history::HourCycle::Twelve => {
+            let meridian = afternoon.format("%p").unwrap();
+            assert_eq!(
+                history::clock(&afternoon, cycle),
+                format!("3:00 {meridian}")
+            );
+        }
+        history::HourCycle::TwentyFour => {
+            assert_eq!(
+                history::clock(&afternoon, history::HourCycle::TwentyFour),
+                "15:00"
+            );
+        }
+    }
     let app = adw::Application::builder()
         .application_id("ch.lkmc.foldover.tests")
         .build();

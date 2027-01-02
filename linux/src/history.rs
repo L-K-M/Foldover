@@ -32,19 +32,47 @@ fn when_it_was(start: glib::DateTime, now: glib::DateTime) -> String {
             .map(|date| format!("{date} "))
             .unwrap_or_default(),
     };
-    format!("{day}{}", clock(&start))
+    format!("{day}{}", clock(&start, hour_cycle()))
 }
 
-/// The time of day without seconds, in the locale's hour cycle: `%X` shows
-/// a meridian only where that cycle has twelve hours.
-fn clock(time: &glib::DateTime) -> String {
-    let pattern = if glib::DateTime::from_local(2000, 1, 1, 15, 0, 0.)
-        .and_then(|afternoon| afternoon.format("%X"))
-        .is_ok_and(|text| text.to_ascii_lowercase().contains("pm"))
-    {
-        "%I:%M %p"
-    } else {
-        "%H:%M"
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HourCycle {
+    /// 3:00 PM, as the platform writes it
+    Twelve,
+    /// 15:00
+    TwentyFour,
+}
+
+/// The locale's hour cycle.
+pub(super) fn hour_cycle() -> HourCycle {
+    let clock_text = |hour: i32| {
+        glib::DateTime::from_local(2000, 1, 1, hour, 0, 0.).and_then(|time| time.format("%X"))
+    };
+    match (clock_text(15), clock_text(3)) {
+        (Ok(afternoon), Ok(morning)) => cycle_of(&afternoon, &morning),
+        _ => HourCycle::TwentyFour,
+    }
+}
+
+/// A locale's `%X` differs between three in the afternoon and three in
+/// the morning only where its day has twelve hours.
+fn cycle_of(afternoon: &str, morning: &str) -> HourCycle {
+    let skeleton = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_numeric() && !c.is_whitespace())
+            .collect()
+    };
+    match skeleton(afternoon) == skeleton(morning) {
+        true => HourCycle::TwentyFour,
+        false => HourCycle::Twelve,
+    }
+}
+
+/// The time of day without seconds.
+pub(super) fn clock(time: &glib::DateTime, cycle: HourCycle) -> String {
+    let pattern = match cycle {
+        HourCycle::Twelve => "%-I:%M %p",
+        HourCycle::TwentyFour => "%H:%M",
     };
     time.format(pattern)
         .map(|s| s.to_string())
@@ -295,7 +323,7 @@ impl Archive {
 
 #[cfg(test)]
 mod tests {
-    use super::{clock, duration, when_it_was};
+    use super::{HourCycle, clock, cycle_of, duration, hour_cycle, when_it_was};
     use gtk::glib::DateTime;
 
     fn ago(now: &DateTime, days: i32) -> DateTime {
@@ -329,25 +357,62 @@ mod tests {
             let start = ago(&now, days);
             assert_eq!(
                 when_it_was(start.clone(), now.clone()),
-                format!("{word} {}", clock(&start))
+                format!("{word} {}", clock(&start, hour_cycle()))
             );
         }
         let start = ago(&now, 3);
         assert_eq!(
             when_it_was(start.clone(), now.clone()),
-            format!("{} {}", start.format("%A").unwrap(), clock(&start))
+            format!(
+                "{} {}",
+                start.format("%A").unwrap(),
+                clock(&start, hour_cycle())
+            )
         );
         let start = ago(&now, 30);
         assert_eq!(
             when_it_was(start.clone(), now.clone()),
-            format!("{} {}", start.format("%-d %b %Y").unwrap(), clock(&start))
+            format!(
+                "{} {}",
+                start.format("%-d %b %Y").unwrap(),
+                clock(&start, hour_cycle())
+            )
+        );
+    }
+
+    fn at(hour: i32, minute: i32) -> DateTime {
+        DateTime::from_local(2027, 1, 2, hour, minute, 0.).unwrap()
+    }
+
+    #[test]
+    fn a_day_of_twelve_hours_shows_in_the_locales_own_clock() {
+        // en_US and hi_IN, as glibc writes them.
+        assert_eq!(cycle_of("03:00:00 PM", "03:00:00 AM"), HourCycle::Twelve);
+        assert_eq!(
+            cycle_of("03:00:00 अपराह्न UTC", "03:00:00 पूर्वाह्न UTC"),
+            HourCycle::Twelve
+        );
+        // C, ar_SA and ja_JP.
+        assert_eq!(cycle_of("15:00:00", "03:00:00"), HourCycle::TwentyFour);
+        assert_eq!(cycle_of("15:00:00", " 3:00:00"), HourCycle::TwentyFour);
+        assert_eq!(
+            cycle_of("15時00分00秒", "03時00分00秒"),
+            HourCycle::TwentyFour
         );
     }
 
     #[test]
-    fn the_clock_has_no_seconds() {
-        let time = DateTime::from_local(2027, 1, 2, 9, 5, 7.).unwrap();
-        let shown = clock(&time);
-        assert_eq!(shown.chars().filter(|c| *c == ':').count(), 1, "{shown}");
+    fn a_twelve_hour_clock_names_the_meridian_and_midnight() {
+        // Unit tests run in the C locale, whose meridians are AM and PM.
+        assert_eq!(clock(&at(15, 0), HourCycle::Twelve), "3:00 PM");
+        assert_eq!(clock(&at(0, 5), HourCycle::Twelve), "12:05 AM");
+        assert_eq!(clock(&at(12, 0), HourCycle::Twelve), "12:00 PM");
+    }
+
+    #[test]
+    fn a_twenty_four_hour_clock_has_no_meridian() {
+        assert_eq!(clock(&at(15, 0), HourCycle::TwentyFour), "15:00");
+        assert_eq!(clock(&at(0, 5), HourCycle::TwentyFour), "00:05");
+        assert_eq!(clock(&at(12, 0), HourCycle::TwentyFour), "12:00");
     }
 }
