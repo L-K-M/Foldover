@@ -433,17 +433,19 @@ impl Window {
 
     fn changes(self: &Rc<Self>, body: &gtk::Box, review: Review, plan: &SyncPreview) {
         let counts = plan.counts;
-        let total = counts.copies
-            + counts.updates
-            + counts.archives
-            + counts.conflicts
-            + counts.blocked
-            + counts.kept
-            + counts.moves;
-        let choices = gtk::CheckButton::with_label("Only conflicts");
-        if counts.conflicts > 0 && counts.conflicts < total {
-            body.append(&choices);
-        }
+        let filters = item_filters(counts);
+        let labels: Vec<_> = filters.iter().map(|(label, _)| label.as_str()).collect();
+        let dropdown = gtk::DropDown::from_strings(&labels);
+        dropdown.set_hexpand(true);
+        dropdown.set_tooltip_text(Some("Show only one kind of change"));
+        dropdown.update_property(&[gtk::accessible::Property::Label("Filter changes by kind")]);
+        let clear = gtk::Button::with_label("Clear filter");
+        clear.add_css_class("flat");
+        clear.set_visible(false);
+        let filter_bar = horizontal();
+        filter_bar.append(&dropdown);
+        filter_bar.append(&clear);
+        body.append(&filter_bar);
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&pane);
         let show = glib::clone!(
@@ -470,6 +472,17 @@ impl Window {
                         .await?;
                         let ui = weak.upgrade().ok_or("Window closed")?;
                         let rows = list();
+                        if page.items.is_empty() {
+                            let (title, subtitle) = if filter.is_some() {
+                                (
+                                    "No changes of this kind.",
+                                    "Clear the filter to see all changes.",
+                                )
+                            } else {
+                                ("No changes to show.", "")
+                            };
+                            rows.append(&row(title, subtitle));
+                        }
                         for item in &page.items {
                             ui.change(&rows, review, item);
                         }
@@ -484,8 +497,20 @@ impl Window {
             }
         );
         show(None);
-        choices
-            .connect_toggled(move |b| show(b.is_active().then_some(agent::SyncItemKind::Conflict)));
+        clear.connect_clicked(glib::clone!(
+            #[weak]
+            dropdown,
+            move |_| dropdown.set_selected(0)
+        ));
+        dropdown.connect_selected_notify(glib::clone!(
+            #[weak]
+            clear,
+            move |dropdown| {
+                let selected = dropdown.selected() as usize;
+                clear.set_visible(selected > 0);
+                show(filters[selected].1);
+            }
+        ));
     }
 
     fn change(self: &Rc<Self>, rows: &gtk::ListBox, review: Review, item: &SyncItem) {
@@ -554,6 +579,26 @@ impl Window {
         }
         rows.append(&entry);
     }
+}
+
+fn item_filters(counts: agent::SyncCounts) -> Vec<(String, Option<agent::SyncItemKind>)> {
+    use agent::SyncItemKind as Kind;
+
+    let mut filters = vec![("All changes".into(), None)];
+    for (count, label, kind) in [
+        (counts.conflicts, "Conflicts", Kind::Conflict),
+        (counts.blocked, "Blocked", Kind::Blocked),
+        (counts.archives, "Archives", Kind::Archive),
+        (counts.copies, "Copies", Kind::Copy),
+        (counts.moves, "Moves", Kind::Move),
+        (counts.updates, "Metadata updates", Kind::Update),
+        (counts.kept, "Kept in backup", Kind::Keep),
+    ] {
+        if count > 0 {
+            filters.push((format!("{label} ({count})"), Some(kind)));
+        }
+    }
+    filters
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -656,4 +701,41 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn filters_always_include_all_changes() {
+        let filters = item_filters(agent::SyncCounts::default());
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].0, "All changes");
+        assert_eq!(filters[0].1, None);
+    }
+
+    #[test]
+    fn filters_include_only_present_kinds_with_real_counts() {
+        let filters = item_filters(agent::SyncCounts {
+            copies: 4,
+            archives: 2,
+            conflicts: 3,
+            moves: 1,
+            ..agent::SyncCounts::default()
+        });
+        let labels: Vec<_> = filters.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "All changes",
+                "Conflicts (3)",
+                "Archives (2)",
+                "Copies (4)",
+                "Moves (1)"
+            ]
+        );
+        assert_eq!(filters[1].1, Some(agent::SyncItemKind::Conflict));
+        assert_eq!(filters[2].1, Some(agent::SyncItemKind::Archive));
+    }
 }
