@@ -52,14 +52,26 @@ pub fn local_time(at: SystemTime) -> Option<LocalDateTime> {
 /// login or run a second, unsupervised agent when systemd is unavailable.
 #[cfg(target_os = "linux")]
 pub fn start_user_agent() -> io::Result<()> {
+    control_user_agent("start")
+}
+
+/// Replace a running agent with the installed version, for example after
+/// a package update. `start` leaves a running one alone.
+#[cfg(target_os = "linux")]
+pub fn restart_user_agent() -> io::Result<()> {
+    control_user_agent("restart")
+}
+
+#[cfg(target_os = "linux")]
+fn control_user_agent(verb: &str) -> io::Result<()> {
     let result = std::process::Command::new("/usr/bin/systemctl")
-        .args(["--user", "--no-ask-password", "start", "foldoverd.service"])
+        .args(["--user", "--no-ask-password", verb, "foldoverd.service"])
         .output()?;
     if result.status.success() {
         return Ok(());
     }
     Err(io::Error::other(format!(
-        "Could not start foldoverd.service ({}). {}",
+        "Could not {verb} foldoverd.service ({}). {}",
         result.status,
         String::from_utf8_lossy(&result.stderr).trim()
     )))
