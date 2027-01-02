@@ -28,11 +28,21 @@
   <url type="homepage">https://github.com/L-K-M/Foldover</url>
   <url type="bugtracker">https://github.com/L-K-M/Foldover/issues</url>
   <content_rating type="oars-1.1"/>
-  <recommends>
+  <supports>
     <control>keyboard</control>
     <control>pointing</control>
-  </recommends>
+  </supports>
   <requires>
     <display_length compare="ge">380</display_length>
   </requires>
+  <!-- The programs a native package installs, so a software center can
+       match Foldover to it. -->
+  <provides>
+    <binary>foldover</binary>
+    <binary>foldoverd</binary>
+    <binary>foldover-gtk</binary>
+  </provides>
+  <!-- One release per version. scripts/release-metainfo.py adds it. -->
+  <releases>
+  </releases>
 </component>
