@@ -21,9 +21,16 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- The Linux pair editor can keep no Foldover records in a Backup
+  destination, for a destination that cannot store `.foldover`.
 
 ### Fixed
 
+- On Linux, changing a Backup pair that keeps no records to another mode
+  now saves instead of failing with a hidden option error.
+- On Linux, the pair editor blocks saving to a folder that cannot store
+  Foldover records, and says whether to choose it as a Backup destination
+  or turn on keeping no records there.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

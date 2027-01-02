@@ -1,9 +1,9 @@
 use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
-    self as agent, DailySchedule, Filters, MetadataPolicy, PairConfig, PairDraft, PairOptions,
-    PairRoot, PairWarning, Propagation, ReviewPolicy, Schedule, ScheduleInterval, Side, SyncMode,
-    TimeOfDay, Weekday, Weekdays,
+    self as agent, DailySchedule, Filters, FolderRecords, MetadataPolicy, PairConfig, PairDraft,
+    PairOptions, PairRoot, PairSide, PairWarning, Propagation, ReviewPolicy, Schedule,
+    ScheduleInterval, Side, SyncMode, TimeOfDay, Weekday, Weekdays,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -61,6 +61,50 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
         dialog.set_focus(Some(&fields.name));
     }
 
+    for row in [&fields.name, &fields.left, &fields.right, &fields.time] {
+        row.connect_changed(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::EntryRow| problem.set_visible(false)
+        ));
+    }
+    for row in [&fields.mode, &fields.schedule] {
+        row.connect_selected_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::ComboRow| problem.set_visible(false)
+        ));
+    }
+    fields.minutes.connect_value_notify(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &adw::SpinRow| problem.set_visible(false)
+    ));
+    for row in [
+        &fields.review,
+        &fields.keep_none,
+        &fields.times,
+        &fields.attributes,
+        &fields.permissions,
+    ]
+    .into_iter()
+    .chain(&fields.days)
+    {
+        row.connect_active_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::SwitchRow| problem.set_visible(false)
+        ));
+    }
+    fields.exclusions.connect_changed(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &gtk::TextBuffer| problem.set_visible(false)
+    ));
+
+    let left_row = fields.left.clone();
+    let right_row = fields.right.clone();
+    let keep_row = fields.keep_none.clone();
     save.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -81,6 +125,9 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
             view.set_sensitive(false);
             dialog.set_can_close(false);
             let current = editing.clone();
+            let left_row = left_row.clone();
+            let right_row = right_row.clone();
+            let keep_row = keep_row.clone();
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 problem,
@@ -94,8 +141,20 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                             ui.refresh(Some(pair.config.id()));
                         }
                         Ok(None) => (),
-                        Err(message) => {
-                            problem.set_text(&message);
+                        Err(failure) => {
+                            match failure.focus {
+                                Focus::Folder(PairSide::Left) => {
+                                    left_row.grab_focus();
+                                }
+                                Focus::Folder(PairSide::Right) => {
+                                    right_row.grab_focus();
+                                }
+                                Focus::KeepNone => {
+                                    keep_row.grab_focus();
+                                }
+                                Focus::None => (),
+                            }
+                            problem.set_text(&failure.message);
                             problem.set_visible(true);
                         }
                     }
@@ -111,6 +170,7 @@ struct Fields {
     left: adw::EntryRow,
     right: adw::EntryRow,
     mode: adw::ComboRow,
+    keep_none: adw::SwitchRow,
     schedule: adw::ComboRow,
     minutes: adw::SpinRow,
     time: adw::EntryRow,
@@ -170,22 +230,40 @@ impl Fields {
             .model(&gtk::StringList::new(&MODES.map(mode)))
             .selected(MODES.iter().position(|m| *m == selected).unwrap() as u32)
             .build();
-        let hint = |mode: &adw::ComboRow| {
-            mode.set_subtitle(match MODES[mode.selected() as usize] {
-                SyncMode::Sync => "Sync both ways.",
-                SyncMode::Backup { source: Side::Left } => "Keep extra files in B.",
-                SyncMode::Backup {
-                    source: Side::Right,
-                } => "Keep extra files in A.",
-                SyncMode::Mirror { source: Side::Left } => "Archive extra files in B.",
-                SyncMode::Mirror {
-                    source: Side::Right,
-                } => "Archive extra files in A.",
-            })
-        };
+        let keep_none = adw::SwitchRow::builder()
+            .title("Keep no Foldover records in the destination")
+            .subtitle(
+                "Only for a destination that cannot store .foldover: replaced files are deleted, not archived, and Undo is unavailable.",
+            )
+            .active(options.records() == FolderRecords::SourceOnly)
+            .build();
+        let hint = glib::clone!(
+            #[weak]
+            keep_none,
+            move |mode: &adw::ComboRow| {
+                let selected = MODES[mode.selected() as usize];
+                mode.set_subtitle(match selected {
+                    SyncMode::Sync => "Sync both ways.",
+                    SyncMode::Backup { source: Side::Left } => "Keep extra files in B.",
+                    SyncMode::Backup {
+                        source: Side::Right,
+                    } => "Keep extra files in A.",
+                    SyncMode::Mirror { source: Side::Left } => "Archive extra files in B.",
+                    SyncMode::Mirror {
+                        source: Side::Right,
+                    } => "Archive extra files in A.",
+                });
+                let backup = backup_target(selected).is_some();
+                if !backup {
+                    keep_none.set_active(false);
+                }
+                keep_none.set_visible(backup);
+            }
+        );
         hint(&mode);
         mode.connect_selected_notify(hint);
         settings.add(&mode);
+        settings.add(&keep_none);
 
         let schedules = gtk::StringList::new(&[
             "Manual",
@@ -293,6 +371,7 @@ impl Fields {
             left,
             right,
             mode,
+            keep_none,
             schedule,
             minutes,
             time,
@@ -320,13 +399,21 @@ impl Fields {
             self.name.grab_focus();
             return Err("Enter a name for this pair.".into());
         }
-        let draft = PairDraft::new(
-            self.name.text().into(),
-            root(&self.left)?,
-            root(&self.right)?,
-            MODES[self.mode.selected() as usize],
-        )
-        .map_err(|e| e.to_string())?;
+        let left = root(&self.left)?;
+        let right = root(&self.right)?;
+        let mode = MODES[self.mode.selected() as usize];
+        if records(mode, self.keep_none.is_active()) == FolderRecords::SourceOnly
+            && records_target(mode, &left, &right)
+                .is_some_and(|root| matches!(root, PairRoot::Peer(_)))
+        {
+            self.keep_none.grab_focus();
+            return Err(
+                "A folder on another device always keeps Foldover's records. Turn off “Keep no Foldover records in the destination”."
+                    .into(),
+            );
+        }
+        let draft = PairDraft::new(self.name.text().into(), left, right, mode)
+            .map_err(|e| e.to_string())?;
         let schedule = match self.schedule.selected() {
             0 => Schedule::Manual,
             1 => Schedule::OnChange,
@@ -380,11 +467,38 @@ impl Fields {
         let options = self
             .options
             .clone()
+            .with_records(records(mode, self.keep_none.is_active()))
             .with_schedule(schedule)
             .with_metadata(metadata)
             .with_review_policy(policy)
             .with_filters(filters);
         Ok(draft.with_options(options))
+    }
+}
+
+fn backup_target(mode: SyncMode) -> Option<Side> {
+    match mode {
+        SyncMode::Backup { source } => Some(source.other()),
+        _ => None,
+    }
+}
+
+fn records(mode: SyncMode, keep_none: bool) -> FolderRecords {
+    if keep_none && backup_target(mode).is_some() {
+        FolderRecords::SourceOnly
+    } else {
+        FolderRecords::Both
+    }
+}
+
+fn records_target<'a>(
+    mode: SyncMode,
+    left: &'a PairRoot,
+    right: &'a PairRoot,
+) -> Option<&'a PairRoot> {
+    match backup_target(mode)? {
+        Side::Left => Some(left),
+        Side::Right => Some(right),
     }
 }
 
@@ -421,18 +535,39 @@ fn folder(title: &'static str, root: Option<&PairRoot>) -> adw::EntryRow {
     row
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum Focus {
+    None,
+    Folder(PairSide),
+    KeepNone,
+}
+
+struct SaveFailure {
+    message: String,
+    focus: Focus,
+}
+
+impl From<String> for SaveFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            focus: Focus::None,
+        }
+    }
+}
+
 async fn save_pair(
     dialog: &adw::Dialog,
     current: Option<PairConfig>,
     draft: PairDraft,
-) -> Result<Option<agent::PairState>, String> {
+) -> Result<Option<agent::PairState>, SaveFailure> {
     let id = current.as_ref().map(PairConfig::id);
     let check = draft.clone();
-    let mut warnings: Vec<_> = call(async move { agent::check_pair(&SOCKET, &check, id).await })
-        .await?
-        .into_iter()
-        .map(warning)
-        .collect();
+    let checked = call(async move { agent::check_pair(&SOCKET, &check, id).await }).await?;
+    if let Some(failure) = records_refusal(&checked, draft.mode()) {
+        return Err(failure);
+    }
+    let mut warnings: Vec<_> = checked.into_iter().map(warning).collect();
     if let Some(config) = &current {
         let old = config.draft();
         if old.left() != draft.left()
@@ -476,6 +611,45 @@ async fn save_pair(
     })
     .await
     .map(Some)
+    .map_err(SaveFailure::from)
+}
+
+fn records_refusal(warnings: &[PairWarning], mode: SyncMode) -> Option<SaveFailure> {
+    let mut refused: Vec<PairSide> = Vec::new();
+    for warning in warnings {
+        if let PairWarning::RecordsUnsupported { side: s } = warning
+            && !refused.contains(s)
+        {
+            refused.push(*s);
+        }
+    }
+    if refused.is_empty() {
+        return None;
+    }
+    if refused.len() > 1 {
+        return Some(SaveFailure {
+            message: "Neither folder can hold Foldover's .foldover folder, so they cannot be paired: a Backup's source needs one.".into(),
+            focus: Focus::Folder(PairSide::Left),
+        });
+    }
+    let refused = refused[0];
+    if backup_target(mode).map(PairSide::from) == Some(refused) {
+        return Some(SaveFailure {
+            message: format!(
+                "Folder {} can't hold Foldover's .foldover folder. To back up to it, turn on “Keep no Foldover records in the destination”.",
+                side(refused)
+            ),
+            focus: Focus::KeepNone,
+        });
+    }
+    Some(SaveFailure {
+        message: format!(
+            "Folder {} can't hold Foldover's .foldover folder, so it can only be a Backup's destination. Choose Backup to {}, or choose another folder.",
+            side(refused),
+            side(refused)
+        ),
+        focus: Focus::Folder(refused),
+    })
 }
 
 fn warning(warning: PairWarning) -> String {
@@ -523,7 +697,8 @@ fn parse_time(input: &str) -> Option<TimeOfDay> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{Focus, backup_target, parse_time, records, records_refusal};
+    use foldover_client::{FolderRecords, PairSide, PairWarning, Side, SyncMode};
 
     #[test]
     fn schedule_uses_local_clock_minutes_without_rolling_over() {
@@ -532,5 +707,63 @@ mod tests {
         for input in ["24:00", "8:60", "10", "12:3", "12:00:01", "+1:00"] {
             assert!(parse_time(input).is_none());
         }
+    }
+
+    #[test]
+    fn records_only_go_with_a_backup_target() {
+        let backup_left = SyncMode::Backup { source: Side::Left };
+        let mirror_left = SyncMode::Mirror { source: Side::Left };
+        assert_eq!(backup_target(backup_left), Some(Side::Right));
+        assert_eq!(backup_target(SyncMode::Sync), None);
+        assert_eq!(records(backup_left, true), FolderRecords::SourceOnly);
+        assert_eq!(records(backup_left, false), FolderRecords::Both);
+        assert_eq!(records(SyncMode::Sync, true), FolderRecords::Both);
+        assert_eq!(records(mirror_left, true), FolderRecords::Both);
+    }
+
+    #[test]
+    fn unsupported_records_block_with_the_right_place_to_fix_it() {
+        let right = [PairWarning::RecordsUnsupported {
+            side: PairSide::Right,
+        }];
+        let target = records_refusal(&right, SyncMode::Backup { source: Side::Left }).unwrap();
+        assert_eq!(target.focus, Focus::KeepNone);
+        assert_eq!(
+            target.message,
+            "Folder B can't hold Foldover's .foldover folder. To back up to it, turn on “Keep no Foldover records in the destination”."
+        );
+
+        let source = records_refusal(
+            &right,
+            SyncMode::Backup {
+                source: Side::Right,
+            },
+        )
+        .unwrap();
+        assert_eq!(source.focus, Focus::Folder(PairSide::Right));
+        assert!(
+            source
+                .message
+                .starts_with("Folder B can't hold Foldover's .foldover folder")
+        );
+
+        let both = records_refusal(
+            &[
+                PairWarning::RecordsUnsupported {
+                    side: PairSide::Left,
+                },
+                PairWarning::RecordsUnsupported {
+                    side: PairSide::Right,
+                },
+            ],
+            SyncMode::Sync,
+        )
+        .unwrap();
+        assert_eq!(both.focus, Focus::Folder(PairSide::Left));
+        assert_eq!(
+            both.message,
+            "Neither folder can hold Foldover's .foldover folder, so they cannot be paired: a Backup's source needs one."
+        );
+        assert!(records_refusal(&[], SyncMode::Sync).is_none());
     }
 }
