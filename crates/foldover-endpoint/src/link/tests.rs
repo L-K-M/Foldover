@@ -170,6 +170,67 @@ async fn both_confirmations_pin_both_macs_and_one_pins_nothing() {
     ));
 }
 
+#[test]
+fn an_older_pairing_cannot_remove_a_newer_one() {
+    let device = DeviceId::from_bytes([7; 32]);
+    let mut state = State::default();
+    let (first, _first_decision) = oneshot::channel();
+    state.pending.insert(
+        device,
+        Pending {
+            token: 1,
+            name: "Laptop".into(),
+            code: 111_111,
+            decide: Some(first),
+        },
+    );
+    let (second, _second_decision) = oneshot::channel();
+    state.pending.insert(
+        device,
+        Pending {
+            token: 2,
+            name: "Laptop".into(),
+            code: 222_222,
+            decide: Some(second),
+        },
+    );
+
+    assert!(take_pending(&mut state, device, 1).is_none());
+    assert_eq!(state.pending.get(&device).map(|p| p.code), Some(222_222));
+    assert!(take_pending(&mut state, device, 2).is_some());
+    assert!(state.pending.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_pairing_for_the_same_device_survives_the_older_settling() {
+    let (a, _) = link("Laptop");
+    let (b, _) = link("Studio");
+    let window = b.open_pairing(Duration::from_secs(60)).unwrap();
+
+    tokio::time::timeout(WAIT, a.pair(b.device(), Some(window)))
+        .await
+        .unwrap()
+        .unwrap();
+    pending_on(&b, a.device()).await;
+    let latest = tokio::time::timeout(WAIT, a.pair(b.device(), Some(window)))
+        .await
+        .unwrap()
+        .unwrap();
+    // Let the replaced attempt finish its cleanup before confirming.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let shown = pending_on(&b, a.device()).await;
+    assert_eq!(shown.code, latest.code);
+
+    a.decide_code(b.device(), Decision::Confirm, Some(latest.code))
+        .unwrap();
+    b.decide_code(a.device(), Decision::Confirm, Some(shown.code))
+        .unwrap();
+    pinned(&a, b.device()).await;
+    pinned(&b, a.device()).await;
+    settled(&a).await;
+    settled(&b).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_on_either_side_pins_nothing() {
     for cancel_on_dialer in [true, false] {
