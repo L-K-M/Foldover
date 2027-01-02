@@ -496,6 +496,9 @@ impl Window {
                 }));
             }
         );
+        // Forget a kind that is gone, or it would hide changes when it returns.
+        self.filter
+            .set(filters[chosen].map(|kind| (review.id, kind)));
         show(filters[chosen]);
         let weak = Rc::downgrade(self);
         choices.connect_selected_notify(move |choices| {

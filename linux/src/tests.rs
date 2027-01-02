@@ -263,6 +263,26 @@ fn filter_changes(ui: &Rc<Window>, dir: &str) {
     });
     assert_eq!(name(&filter()), "To archive (1)");
     wait(|| (listed("file-1") && !listed("new-1")).then_some(()));
+
+    // Once the kind is gone, the list shows everything and keeps to that.
+    std::fs::copy(format!("{dir}/B/file-1"), format!("{dir}/A/file-1")).unwrap();
+    click(&ui.detail, "Preview");
+    wait(|| listed("new-1").then_some(()));
+    std::fs::remove_file(format!("{dir}/A/file-1")).unwrap();
+    click(&ui.detail, "Preview");
+    let again = wait(|| {
+        find(ui.detail.as_ref(), &|d: &gtk::DropDown| {
+            d.is_mapped()
+                && d.model()
+                    .and_downcast::<gtk::StringList>()
+                    .and_then(|names| names.string(1))
+                    .as_deref()
+                    == Some("To archive (1)")
+        })
+    });
+    assert_eq!(name(&again), "All changes (4)");
+    wait(|| (listed("file-1") && listed("new-1")).then_some(()));
+
     for name in ["new-1", "new-2", "new-3"] {
         std::fs::remove_file(format!("{dir}/A/{name}")).unwrap();
     }
