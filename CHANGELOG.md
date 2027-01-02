@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
 - A Flatpak preview syncs folders you choose while the app is open.
+- The Linux window shows the transfer speed and the time left while it
+  syncs, once the agent has measured them.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
 

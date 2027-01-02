@@ -178,13 +178,7 @@ impl Window {
                     let bar = gtk::ProgressBar::new();
                     bar.set_fraction((progress.applied as f64 / progress.changes as f64).min(1.));
                     body.append(&bar);
-                    body.append(&label(&format!(
-                        "{} of {} changes applied · {} of {} copied",
-                        progress.applied,
-                        progress.changes,
-                        size(progress.copied),
-                        size(progress.bytes)
-                    )));
+                    body.append(&label(&applying(progress)));
                 } else {
                     body.append(&label(&format!(
                         "{} items found · {} checked",
@@ -647,6 +641,88 @@ fn summary(plan: &SyncPreview) -> String {
     }
 }
 
+/// How far applying a plan is, with its speed and the time left once the
+/// agent has measured them.
+fn applying(progress: &SyncProgress) -> String {
+    let mut text = format!(
+        "{} of {} changes applied · {} of {} copied",
+        progress.applied,
+        progress.changes,
+        size(progress.copied),
+        size(progress.bytes)
+    );
+    // Keep the counts visible while the agent warms up its estimate, and
+    // while another computer's sync holds a folder.
+    if progress.rate > 0 && progress.waiting_for.is_none() {
+        text.push_str(" · ");
+        text.push_str(&rate_text(progress.rate));
+        if let Some(seconds) = seconds_left(progress.rate, progress.bytes, progress.copied) {
+            text.push_str(&format!(" · about {} left", time_text(seconds)));
+        }
+    }
+    text
+}
+
+/// The seconds the data still to copy takes at the speed so far, rounded
+/// up, so the time left never reads "0 s" while bytes remain. `None`
+/// before the first copy lands, at no speed, and once all data is copied.
+fn seconds_left(rate: u64, bytes: u64, copied: u64) -> Option<u64> {
+    if rate == 0 || bytes <= copied {
+        return None;
+    }
+    // A part second counts as one; adding to `remaining` first could
+    // overflow.
+    let remaining = bytes - copied;
+    Some(remaining / rate + u64::from(remaining % rate != 0))
+}
+
+/// A speed with its unit promoted just under each rounded boundary, so it
+/// never reads "1000 kB/s".
+fn rate_text(bytes_per_second: u64) -> String {
+    const KILOBYTE: f64 = 1_000.0;
+    const MEGABYTE: f64 = KILOBYTE * KILOBYTE;
+    const GIGABYTE: f64 = MEGABYTE * KILOBYTE;
+    const PROMOTION: f64 = 0.9995;
+    let rate = bytes_per_second as f64;
+    if rate >= GIGABYTE * PROMOTION {
+        format!("{:.2} GB/s", rate / GIGABYTE)
+    } else if rate >= MEGABYTE * PROMOTION {
+        format!("{:.1} MB/s", rate / MEGABYTE)
+    } else if rate >= KILOBYTE * PROMOTION {
+        format!("{:.0} kB/s", rate / KILOBYTE)
+    } else {
+        format!("{:.0} B/s", rate)
+    }
+}
+
+/// A duration in the units read at a glance: seconds up to a minute, then
+/// minutes with seconds until ten, then plain minutes, then hours.
+fn time_text(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    if seconds >= HOUR {
+        let minutes = (seconds % HOUR) / MINUTE;
+        let hours = seconds / HOUR;
+        return if minutes == 0 {
+            format!("{hours} h")
+        } else {
+            format!("{hours} h {minutes} min")
+        };
+    }
+    if seconds >= 10 * MINUTE {
+        return format!("{} min", seconds / MINUTE);
+    }
+    if seconds >= MINUTE {
+        let rest = seconds % MINUTE;
+        return if rest == 0 {
+            format!("{} min", seconds / MINUTE)
+        } else {
+            format!("{} min {rest} s", seconds / MINUTE)
+        };
+    }
+    format!("{seconds} s")
+}
+
 pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
     if failures.is_empty() {
         return;
@@ -656,4 +732,110 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{applying, rate_text, seconds_left, time_text};
+    use crate::widgets::size;
+    use foldover_client::SyncProgress;
+
+    fn measured(rate: u64, bytes: u64, copied: u64) -> SyncProgress {
+        SyncProgress {
+            rate,
+            bytes,
+            copied,
+            ..SyncProgress::default()
+        }
+    }
+
+    #[test]
+    fn the_time_left_counts_a_part_second_and_never_reads_zero() {
+        assert_eq!(seconds_left(10, 100, 0), Some(10));
+        assert_eq!(seconds_left(3, 100, 0), Some(34));
+        assert_eq!(seconds_left(10, 100, 95), Some(1));
+        for (rate, bytes, copied) in [(0, 100, 0), (10, 100, 100), (10, 100, 150), (10, 0, 0)] {
+            assert_eq!(
+                seconds_left(rate, bytes, copied),
+                None,
+                "{rate} {bytes} {copied}"
+            );
+        }
+        // The largest transfer overflows nothing.
+        assert_eq!(seconds_left(1, u64::MAX, 0), Some(u64::MAX));
+        assert_eq!(seconds_left(3, u64::MAX, 0), Some(u64::MAX / 3 + 1));
+    }
+
+    #[test]
+    fn speeds_promote_their_unit_at_rounded_boundaries() {
+        for (rate, text) in [
+            (0, "0 B/s"),
+            (999, "999 B/s"),
+            (1_000, "1 kB/s"),
+            (999_499, "999 kB/s"),
+            (999_500, "1.0 MB/s"),
+            (12_345_678, "12.3 MB/s"),
+            (999_499_999, "999.5 MB/s"),
+            (999_500_000, "1.00 GB/s"),
+            (1_234_567_890, "1.23 GB/s"),
+        ] {
+            assert_eq!(rate_text(rate), text, "{rate}");
+        }
+    }
+
+    #[test]
+    fn durations_use_the_units_read_at_a_glance() {
+        for (seconds, text) in [
+            (0, "0 s"),
+            (59, "59 s"),
+            (60, "1 min"),
+            (75, "1 min 15 s"),
+            (599, "9 min 59 s"),
+            (600, "10 min"),
+            (659, "10 min"),
+            (3599, "59 min 59 s"),
+            (3600, "1 h"),
+            (3660, "1 h 1 min"),
+            (5400, "1 h 30 min"),
+            (7200, "2 h"),
+        ] {
+            assert_eq!(time_text(seconds), text, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn the_progress_line_waits_for_a_measured_speed() {
+        let counts = |copied, bytes| {
+            format!(
+                "0 of 0 changes applied · {} of {} copied",
+                size(copied),
+                size(bytes)
+            )
+        };
+        let mut progress = measured(0, 2_000_000, 0);
+        assert_eq!(applying(&progress), counts(0, 2_000_000));
+
+        progress.rate = 5_000_000;
+        progress.copied = 1_000_000;
+        assert_eq!(
+            applying(&progress),
+            format!(
+                "{} · 5.0 MB/s · about 1 s left",
+                counts(1_000_000, 2_000_000)
+            )
+        );
+
+        // Another computer's sync holds a folder: the speed says nothing
+        // about the wait.
+        progress.waiting_for = Some("Studio".into());
+        assert_eq!(applying(&progress), counts(1_000_000, 2_000_000));
+
+        // Everything copied: no time left to promise.
+        progress.waiting_for = None;
+        progress.copied = progress.bytes;
+        assert_eq!(
+            applying(&progress),
+            format!("{} · 5.0 MB/s", counts(2_000_000, 2_000_000))
+        );
+    }
 }
