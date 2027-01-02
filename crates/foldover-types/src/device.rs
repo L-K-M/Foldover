@@ -12,10 +12,14 @@ pub const UNNAMED_COMPUTER: &str = if cfg!(target_os = "macos") {
     "Computer"
 };
 
-/// The name to show for a computer that announced `name`: without the
-/// characters that are invisible or reorder the text around them, and
-/// `UNNAMED_COMPUTER` when nothing is left or the name is longer than
-/// `MAX_DEVICE_NAME_BYTES`.
+/// The name to show for a computer that announced `name`: without control
+/// characters and the usual invisible and bidirectional format
+/// characters, and `UNNAMED_COMPUTER` when nothing is left or the name is
+/// longer than `MAX_DEVICE_NAME_BYTES`.
+///
+/// This keeps a name readable; it is not a complete defence against
+/// look-alike names. Pairing confirms a code and pins a device ID, never
+/// a name.
 pub fn device_name(announced: &str) -> String {
     let name: String = announced.chars().filter(|c| !invisible(*c)).collect();
     if name.trim().is_empty() || name.len() > MAX_DEVICE_NAME_BYTES {
