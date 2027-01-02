@@ -1835,3 +1835,323 @@ Linux evidence 2027-01-02: GTK completion shows counts but offers no receipt.
 LIN-08-17 keeps the optional affordance subordinate to the existing result.
 
 Effort: half a day
+
+## Linux validation and platform follow-up, 2027-01-02 (r270102-02)
+
+Baseline: `eba03750`. This pass focused on Linux pair creation, editing,
+input validation, sharing dialogs and platform-specific wording, while
+also reading the rest of `linux/src` and the shared Rust validation and
+error paths. Synthetic data only. The macOS review host had no GTK
+development files or running container runtime, so all UI evidence is
+from source and CI; do not treat unrendered statements as visual proof.
+
+Implemented in open PRs, not merged at consolidation:
+
+- PR 337 (`linux/r270102-02-blocking-warnings`): overlap and unverified
+  warnings now block saving with a focused folder error instead of a
+  save confirmation that must fail, and the error clears on edit.
+- PR 338 (`linux/r270102-02-records-mode`): Backup pairs can keep no
+  Foldover records through a dedicated switch, changing a pair away from
+  Backup restores records to both sides, and `RecordsUnsupported` blocks
+  saving with an actionable focus target.
+- PR 339 (`linux/r270102-02-input-validation`): friendly path, name,
+  root and filter messages; trimmed fallback for pasted paths that keeps
+  picker paths exact; weekday expander opens and focuses; blank filter
+  lines are dropped; field focus and error clearing on edit.
+- PR 340 (`linux/r270102-02-undo-menu`): recorded pairs keep Undo in the
+  pair menu after Preview, restart or Undo, letting the agent report
+  when nothing is undoable.
+- PR 341 (`linux/r270102-02-device-dialogs`): Stop sharing names the
+  device and lost access, pairing codes show in two groups of three,
+  the local device ID is selectable, and paired devices share one group.
+  The folder picker parent was left unchanged: the adw dialog is an
+  in-window sheet and the stacking concern was not reproducible here.
+- PR 386 (`linux/r270102-02-linux-access-wording`): permission errors
+  keep the Full Disk Access text on macOS and explain folder and user
+  permissions on Linux; missing and unreachable roots say Folder A/B;
+  paired-device errors say device and the off-state hint points to
+  Devices on Linux.
+
+PRs 340 and 341 passed their Linux CI and smoke checks locally on GitHub
+at consolidation. PRs 337, 338 and 339 were pushed with compile and
+clippy fixes and PR 386 was newly opened; their CI was still pending.
+Recheck those PRs before treating them as verified.
+
+The following entries from this pass remain open. Findings that duplicate
+LIN-08-02, LIN-08-03, LIN-08-04, LIN-08-06, LIN-08-07, LIN-08-09,
+LIN-08-10, LIN-08-12, LIN-08-14 or LIN-08-16 are folded into those
+entries instead of repeated here; the remaining entries retain their
+own evidence and acceptance.
+
+### LIN-02-01: Linux editor mode hints and role labels are vague
+
+usability and copy — low
+
+Evidence: `linux/src/editor.rs` mode hints say only "Keep extra files in
+B" or "Archive extra files in A", and the folder rows stay "Folder A" and
+"Folder B" in every mode. The preview detail already derives role labels
+in `linux/src/preview.rs`.
+
+Fix: show one explicit line under the mode row: "Copy changes both ways.";
+"Copy A to B. Keep extra files in B."; "Copy B to A. Keep extra files in
+A."; "Make B identical to A. Extra files go to B's archive."; and its
+reverse for Mirror. Optionally title the folder rows "Source"/"Destination"
+with their Folder A/B identifier in one-way modes, restoring "Folder A" and
+"Folder B" in Two-way sync and keeping validation messages anchored to the
+identifier.
+
+Acceptance: every mode explains source, destination and the consequence for
+extra files; the selected mode labels still fit at 380px; the fixed-size
+dialog does not clip the longer hints; validation still names Folder A/B.
+
+### LIN-02-02: Conflict resolution shows no version details
+
+missing features — low
+
+Evidence: `linux/src/preview.rs` resolve choices are Keep A, Keep B and Keep
+both, without sizes, modification times, hashes or a preview of either
+version. Users choose between two opaque names.
+
+Fix: add a compare view for a conflict row showing both sides' metadata and,
+for small text files, a side-by-side preview, with one action to choose the
+winner. Reuse the existing review-token path.
+
+Acceptance: a synthetic conflict exposes both sides' size and time without
+leaving the dialog; binary or oversized files remain clearly non-previewable;
+resolution still requires an explicit response and preserves the preview.
+
+### LIN-02-03: Linux editor lacks convenient folder arrangement tools
+
+missing features — low
+
+Evidence: `linux/src/editor.rs` has no swap A/B action, no drag-and-drop for
+a folder row, no pair-name suggestion from the first chosen folder and no
+templates or home-backup preset. Fields are typed or picked one at a time.
+
+Fix: add Swap folders, accept a dropped folder path on a row, suggest a pair
+name from the first folder until the user edits the name, and offer clear
+templates such as a Backup from a local folder to a mounted disk.
+
+Acceptance: swapping preserves both exact paths and their options; keyboard
+and pointer paths both work; suggestions never overwrite a typed name;
+templates fill ordinary editable fields rather than hiding them.
+
+### LIN-02-04: Pairing by address and pairing-window feedback are missing
+
+missing features — low
+
+Evidence: `linux/src/devices.rs` relies on local discovery and points users
+to the CLI when discovery is blocked; pending requests show no remaining
+pairing time and the code is now grouped by PR 341 but still small.
+
+Fix: add Pair by address using the existing device-ID entry path, show the
+pending pairing window and its expiry, and keep the code prominent and
+keyboard-copyable. A copy action for the local device ID complements the
+selectable ID delivered in PR 341.
+
+Acceptance: pairing succeeds with discovery off when both sides enter the
+address and confirm the code; an expired request is distinguishable from a
+rejected one; long device names do not hide Pair or Forget.
+
+### LIN-02-05: Background outcomes produce no desktop notification
+
+missing features — nice-to-have
+
+Evidence: Linux has no notification path when an automatic run finishes
+with failures, waits for approval or pauses because a folder is unmounted;
+the user must open the window and read the detail page.
+
+Fix: notify only for background or unattended outcomes, name the pair and
+the required action, and route activation to that pair. Do not notify for
+manual runs or duplicate an already visible failure.
+
+Acceptance: a synthetic scheduled failure produces one notification with
+actionable text; activating it selects the pair; repeated polling does not
+spam; manual runs stay quiet.
+
+### LIN-02-06: Sidebar lacks status, search and pair actions
+
+missing features — low
+
+Evidence: `linux/src/main.rs` sidebar rows show mode or a paused state but
+not syncing, attention, conflicts or last failure. There is no pair search,
+attention filter, context menu or keyboard edit/remove.
+
+Fix: add compact per-pair status indicators, search and an attention filter,
+and an accessible context menu for Preview, Edit, Undo and Remove. Keep
+destructive actions separated from ordinary ones.
+
+Acceptance: a pair needing attention is identifiable without opening it;
+search and filters work by keyboard; edit and remove act on the focused pair
+and use the existing confirmations; the rest of the window stays usable.
+
+### LIN-02-07: Preview actions are limited to the bottom bar
+
+missing features — low
+
+Evidence: `linux/src/preview.rs` offers no export or copy of the change
+list, no skip-once for a whole folder, and only the bottom bar exposes Sync
+now. Users cannot prepare a troubleshooting list or clear a folder in one
+step.
+
+Fix: add a Preview shortcut key, a copy/export action for the visible plan
+with paths and intended actions, and a clearly labelled skip-once action for
+a folder that still requires the normal review path.
+
+Acceptance: the copied list names changes and directions without implying
+unloaded rows are included; shortcuts are discoverable; skip-once never
+bypasses required confirmation or token binding.
+
+### LIN-02-08: Archive restore has no selection or whole-run progress
+
+missing features — low
+
+Evidence: `linux/src/history.rs` offers individual Put back only, although
+the client and engine expose whole-run restore; large restores would run
+without visible counters or cancellation.
+
+Fix: add multi-select and restore-all in the archive dialog, backed by the
+existing engine operation or a cancellable job with progress and bounded
+failure detail.
+
+Acceptance: restoring a selected subset leaves other items untouched; a
+partial failure reports each failed item and keeps the dialog open; progress
+and cancel remain keyboard reachable.
+
+### LIN-02-09: Editor lacks inline checks, try-path and SFTP browsing
+
+missing features — low
+
+Evidence: folder existence and readability are checked only on Save;
+exclusion rules cannot be tested against a sample path in the editor; SFTP
+folders are typed by address only while the Mac offers a server browser.
+
+Fix: validate local folders inline where cheap, add a try-path field showing
+which exclusion rule matches, and offer SFTP directory browsing without
+removing manual address entry.
+
+Acceptance: inline checks never overwrite typed text or exact picker paths;
+a try-path reports the matching rule; browsing cannot escape the server root
+or lose a manually typed address.
+
+### LIN-02-10: Flatpak permits paths the sandbox cannot read
+
+bugs and platform fit — low
+
+Evidence: the Linux editor accepts typed local paths, but inside the Flatpak
+sandbox arbitrary paths outside granted locations reach the agent and fail
+with permission errors instead of guiding the user.
+
+Fix: distinguish sandboxed builds and either validate against granted
+locations or offer a portal-based chooser, with wording that explains how to
+grant a folder.
+
+Acceptance: an ungranted path fails before a pair is created and offers the
+portal path; a granted folder round-trips unchanged; native package builds
+keep unrestricted path entry.
+
+### LIN-02-11: Zero counts and truncated paths weaken result summaries
+
+usability and visual layout — low
+
+Evidence: preview completion and history rows print every counter, including
+zeros, in one verbose line, and long change paths ellipsize without a
+tooltip. A failure or conflict does not stand out from noise.
+
+Fix: build a nonzero outcome summary such as "12 copied · 2 archived · 1
+failed", style failures distinctly, keep full counts in history details, and
+put the escaped full path in a tooltip or copy action.
+
+Acceptance: a run with only copies omits zeros; failures are visible without
+reading every counter; a truncated path is readable or copyable by keyboard.
+
+### LIN-02-12: Sidebar attention markers and menu grouping need polish
+
+visual and usability — low
+
+Evidence: sidebar rows have no icons for errors or conflicts, the paused
+banner has no Resume action, and the pair menu stacks all buttons flat with
+Remove pair directly beside ordinary actions and no menu icons.
+
+Fix: add semantic status icons, a Resume action in the paused banner, and
+separators and icons in the pair menu so destructive and navigational
+actions are distinct.
+
+Acceptance: status is understandable without color; Resume is reachable
+from the banner by keyboard; Remove pair is separated and still confirmed.
+
+### LIN-02-13: Editor errors and metadata warnings lack assistive context
+
+accessibility and copy — low
+
+Evidence: the bottom problem label has no live announcement or described-by
+relation to the fields (focus and clearing are improved by PRs 337 to 339),
+and the Metadata expander does not say that changing those options resets
+sync history until the confirmation appears.
+
+Fix: give the problem label an accessible relation and polite announcement,
+add an icon so errors are not color-only, and explain the reset consequence
+in the Metadata section before Save.
+
+Acceptance: a screen reader announces a validation failure when it appears;
+the metadata warning is readable before saving; visual and assistive states
+agree.
+
+### LIN-02-14: Linux app identity and metainfo need final packaging polish
+
+visual and release readiness — low
+
+Evidence: verify that the icon resolves from the packaged desktop file on
+X11 and Wayland, that About uses the application icon id, and that AppStream
+metainfo has hosted screenshots for GNOME Software. No packaged desktop was
+available here to confirm.
+
+Fix: check the packaged icon and About identity on both display servers and
+add hosted screenshot URLs to metainfo when available.
+
+Acceptance: installed packages show the Foldover icon in the dock, switcher
+and About; metainfo validates with its screenshots; Flatpak and native
+packages agree on identity.
+
+### LIN-02-15: Remaining Linux interaction and performance work
+
+performance and responsiveness — medium
+
+Evidence: `linux/src/main.rs` polls sync status every 350ms while working and
+`linux/src/preview.rs` clears and rebuilds the whole detail page whenever the
+status changes, resetting scroll position and focus; `linux/src/main.rs`
+reloads the whole catalog on every sidebar selection and flashes a disabled
+window. History and archive dialogs build one row per run in a single pass.
+LIN-08-14 already covers Devices rebuilds and dropped clicks, LIN-08-02 and
+LIN-08-06 cover preview page caching and search, and LIN-08-08 and LIN-08-10
+cover archive reachability and history scanning.
+
+Fix: update progress widgets in place and rebuild on job identity or
+completion; keep scroll and focus across updates; cache catalog metadata
+across navigation or keep content sensitive while loading; page or lazily
+append history rows. Measure with the synthetic job proposed in LIN-08-16.
+
+Acceptance: a working sync does not reset scroll or focus every tick;
+sidebar navigation does not disable the window; large history dialogs remain
+responsive; measurements are recorded rather than inferred.
+
+### LIN-02-16: Additional Linux delight ideas
+
+novel, delightful or quirky ideas — nice-to-have
+
+Evidence: the Linux client already has clear empty states and completion
+actions, but few identity or guidance touches. Receipt copy belongs to
+SOL26-21 and LIN-08-17, pairing card changes to LIN-02-04, archive restore
+to LIN-02-08 and templates to LIN-02-03 rather than new duplicates.
+
+Ideas: visual mode cards with compact direction diagrams for Two-way, Backup
+and Mirror; a three-step guided first-pair checklist that ticks Preview and
+Sync; a Ctrl+K pair switcher with recent and attention groups; a "Why is
+this here?" explainer for a preview row naming the deciding rule; open-folder
+and copy-path buttons beside Folder A/B; a next-run line when the agent can
+report due times; and a restrained archive timeline with relative dates.
+
+Acceptance: every addition communicates direction, a safe next step or a
+real recovery path; reduced motion keeps all content; keyboard completes the
+first-pair flow; no decorative telemetry or second success surface competes
+with the result.
