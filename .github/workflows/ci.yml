@@ -193,6 +193,14 @@ jobs:
       - name: Agent registration fixture cleanup
         run: python3 scripts/test-agent-registration-cleanup.py
 
+      # linux/package-repo.sh on real apt tools: the staged layout, its
+      # signature and what a disposable client makes of it.
+      - name: APT repository staging regressions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils
+          python3 scripts/test-package-repo.py
+
   # Links, anchors, fences and tables in every tracked Markdown file, plus
   # every Mermaid diagram (tools/doccheck).
   docs:

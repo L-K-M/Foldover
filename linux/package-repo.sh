@@ -9,6 +9,8 @@ fi
 url="${2%/}"
 key="$3"
 file="$(realpath "$4")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 mkdir -p "$1"
 cd "$1"
 mkdir -p packages
@@ -44,10 +46,20 @@ REPO
     cp "$file" "$deb"
     apt-ftparchive packages packages >Packages
     gzip -nkf Packages
-    # Use a temporary name so the prior release is never indexed.
-    apt-ftparchive -o APT::FTPArchive::Release::Origin=Foldover release . >Release.new
-    mv Release.new Release
-    sign --output InRelease --clearsign Release
+    # Only the package lists belong in the Release file. apt-ftparchive's
+    # default patterns also name Release, so on a rebuild in this directory
+    # the new file would list the previous Release under a checksum that
+    # replacing it invalidates. Both files are written outside the tree,
+    # which the scan follows into every subdirectory, and moved into place
+    # once signed, so a failed signing replaces neither.
+    apt-ftparchive \
+      -o APT::FTPArchive::Release::Default-Patterns=false \
+      -o APT::FTPArchive::Release::Patterns::=Packages \
+      -o 'APT::FTPArchive::Release::Patterns::=Packages.*' \
+      -o APT::FTPArchive::Release::Origin=Foldover release . >"$work/Release"
+    sign --output "$work/InRelease" --clearsign "$work/Release"
+    mv "$work/Release" Release
+    mv "$work/InRelease" InRelease
     cat >foldover.sources <<REPO
 Types: deb
 URIs: $url/
