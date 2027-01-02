@@ -1,15 +1,17 @@
 # AGENTS.md — working on Foldover
 
-Foldover syncs folders between a Mac's disks, NAS shares, SFTP servers and
-other Macs, previewing every change before it runs. A portable Rust engine
-runs in a background agent; each platform gets a native UI (SwiftUI now,
-GTK4 later). [`PLAN.md`](PLAN.md) is the source of truth for scope and
-design; [`docs/research`](docs/research/README.md) holds the evidence.
+Foldover syncs folders between a computer's disks, NAS shares, SFTP
+servers and other computers, previewing every change before it runs. A
+portable Rust engine runs in a background agent; each platform gets a
+native UI (SwiftUI on macOS, GTK 4 and libadwaita on Linux).
+[`PLAN.md`](PLAN.md) is the source of truth for scope and design;
+[`docs/research`](docs/research/README.md) holds the evidence.
 
 **Status:** P2–P5 implemented, P6 in progress. Local, SFTP and
 Mac-to-Mac pairs preview, sync, archive, resolve conflicts, undo and run
 on schedules or changes, guarded by leases, canaries and gates; update
-checks read the GitHub release feed. Release qualification (device
+checks read the GitHub release feed. The Linux desktop is a preview
+([linux/README.md](linux/README.md)). Release qualification (device
 matrix, 100k-seed nights, beta) remains.
 Measurements and limits live in `docs/adr/`.
 The roadmap is PLAN.md §7.
@@ -20,6 +22,8 @@ The roadmap is PLAN.md §7.
   clippy and the Apple-silicon target; rustup installs it on first use.
 - **macOS app:** macOS 27+, Apple silicon, Xcode 27+, XcodeGen 2.46.0
   (`brew install xcodegen`; CI pins the release by SHA-256).
+- **Linux app:** GTK 4.10+ and libadwaita 1.5+ development files, on
+  Fedora 45, Debian 13 or Ubuntu 24.04 ([the package list](linux/README.md#build-from-source)).
 - **Scripts:** shellcheck (CI pins 0.11.0).
 - **Releases:** `lkm-release` from
   [L-K-M/release-tool](https://github.com/L-K-M/release-tool)
@@ -44,6 +48,11 @@ The roadmap is PLAN.md §7.
 | Generate the Xcode project | `xcodegen generate --spec apple/project.yml` |
 | UI tour: drive the Debug app on canned data, screenshot every stop (macOS; the `ui-tour` workflow uploads them) | `xcodebuild test -project apple/Foldover.xcodeproj -scheme FoldoverUITour` |
 | Build everything this host can → `dist/` | `scripts/build.sh [core] [app] [--debug] [--clean] [--check]` |
+| GTK client tests, no display needed (Linux) | `cargo test --locked -p foldover-gtk --features desktop` |
+| GTK smoke test on a virtual display with an isolated agent (Linux; run after `scripts/build.sh app`) | `bash linux/smoke.sh` |
+| Device pairing across agent restarts (Linux; needs GNOME Keyring and D-Bus) | `python3 linux/peer-smoke.py` |
+| Debian package (Linux; run after `scripts/build.sh app`) | `bash linux/package.sh X.Y.Z` |
+| Fedora package (Linux; run after `scripts/build.sh app`) | `bash linux/package-rpm.sh X.Y.Z` |
 | Build, then install the app into `/Applications` (the app restarts its agent when it opens) | `scripts/build.sh app --install` |
 | Test `--install` against a fake macOS toolchain | `bash scripts/test-build-install.sh` |
 | Release (macOS, X.Y.Z only; the pushed tag publishes the app zip) | `scripts/release.sh X.Y.Z [--push]` |
@@ -67,6 +76,7 @@ tests, builds the XCFramework, and runs `xcodebuild build test`.
 | `apple/FoldoverCore/` | Swift package over the Rust core (generated bindings) |
 | `apple/FoldoverSystem/` | Native service-registration boundary, imported only by stores |
 | `apple/FoldoverUITests/` | The UI tour; `-foldover-fixtures` (Debug only, `Stores/Fixtures.swift`) feeds it canned agent answers |
+| `linux/` | The GTK desktop client (`linux/src`) and the Linux packaging: Debian and RPM scripts, the systemd user unit, the Flatpak launcher, AppStream data |
 | `scripts/` | Build/release orchestration, agent embedding and process smoke |
 | `licenses/` | Overrides and third-party texts for the app's license notices |
 | `tools/doccheck/` | Documentation checks run by CI |
