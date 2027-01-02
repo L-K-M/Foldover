@@ -14,6 +14,11 @@ asks whether that construction really delivers "no plaintext on the
 wire; unpaired peers get nothing; one-click revoke" before P5 builds
 on it. The fallback is TOFU with fingerprint confirmation.
 
+Implementation update (2027-01-02): the same pairing now supports Linux
+computers. Linux stores the Ed25519 identity in Secret Service and refuses
+pairing when that credential store is unavailable. The Keychain statements
+above describe the original macOS design.
+
 ## Question
 
 Does QUIC (quinn) + rustls with self-signed device certificates, a

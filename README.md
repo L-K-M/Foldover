@@ -56,7 +56,8 @@ the screenshot follows your light or dark appearance.
 - **Computer to computer, built in.** Pair Macs and Linux computers on the
   local network with a code, and sync encrypted over the LAN.
 - **Native by platform.** SwiftUI on macOS and GTK on Linux share a Rust
-  agent that keeps syncing with the window closed.
+  agent. The macOS app and native Linux packages keep syncing with the window
+  closed; Flatpak runs its agent only while Foldover is open.
 
 ## Install
 
