@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
+- Linux preview options say what a choice does to the other folder: **Archive
+  in A** instead of copying a new file to B, or **Restore to A** instead of
+  archiving a file in B. A conflict offers **Keep A’s version** or **Keep B’s
+  version**, and each dialog explains what the next sync will do.
 
 ### Fixed
 
