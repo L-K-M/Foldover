@@ -354,15 +354,10 @@ impl PeerLink {
                 .and_then(|nearby| nearby.pairing)
                 .ok_or(LinkError::NotNearby)?,
         };
-        // Dialing an unpaired device needs a node in pairing mode.
-        self.open_pairing(CONFIRM_TIMEOUT)?;
-        let node = self
-            .state()
-            .window
-            .as_ref()
-            .map(|window| Arc::clone(&window.node))
-            .ok_or(LinkError::NoSuchPairing)?;
-        let connection = node.dial(address, net_device(device)).await?;
+        let connection = self
+            .node
+            .dial_for_pairing(address, net_device(device))
+            .await?;
         self.handshake(connection, Role::Dialer).await
     }
 

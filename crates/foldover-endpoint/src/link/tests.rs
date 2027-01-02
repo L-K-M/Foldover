@@ -128,6 +128,8 @@ async fn both_confirmations_pin_both_macs_and_one_pins_nothing() {
         .unwrap()
         .unwrap();
     assert_eq!(shown.name, "Studio");
+    // Dialing the open window must not open one on the dialer.
+    assert!(a.pairing_address().is_none());
     let other = pending_on(&b, a.device()).await;
     assert_eq!((other.code, other.name.as_str()), (shown.code, "Laptop"));
 
@@ -205,6 +207,8 @@ async fn a_mac_without_an_open_window_refuses_to_pair() {
         .await
         .unwrap();
     assert!(result.is_err());
+    assert!(a.pairing_address().is_none());
+    assert!(b.pairing_address().is_none());
     assert!(b.pending().is_empty());
     assert!(matches!(
         a.decide(b.device(), Decision::Confirm),

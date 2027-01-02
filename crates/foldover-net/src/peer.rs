@@ -434,10 +434,30 @@ impl Node {
         address: SocketAddr,
         device: DeviceId,
     ) -> Result<PeerConnection, PeerError> {
+        self.dial_in(address, device, self.mode).await
+    }
+
+    /// Connect to an unpaired `device` at `address` for a pairing handshake.
+    /// Only the dialer's verifier is relaxed; this node keeps listening for
+    /// its own mode.
+    pub async fn dial_for_pairing(
+        &self,
+        address: SocketAddr,
+        device: DeviceId,
+    ) -> Result<PeerConnection, PeerError> {
+        self.dial_in(address, device, PeerMode::Pairing).await
+    }
+
+    async fn dial_in(
+        &self,
+        address: SocketAddr,
+        device: DeviceId,
+        mode: PeerMode,
+    ) -> Result<PeerConnection, PeerError> {
         let provider = provider();
         let verifier = Verifier {
             accept: Accept::Device(device),
-            mode: self.mode,
+            mode,
             trust: Arc::clone(&self.trust),
             provider: Arc::clone(&provider),
         };
@@ -461,7 +481,7 @@ impl Node {
             .connect_with(config, address, SERVER_NAME)
             .map_err(connection_error)?;
         let connection = connecting.await.map_err(connection_error)?;
-        self.register(connection, PairingRole::Dialer)
+        self.register_in(connection, PairingRole::Dialer, mode)
     }
 
     /// The next connection and the device behind it; `None` once closed.
@@ -481,6 +501,15 @@ impl Node {
         connection: Connection,
         role: PairingRole,
     ) -> Result<PeerConnection, PeerError> {
+        self.register_in(connection, role, self.mode)
+    }
+
+    fn register_in(
+        &self,
+        connection: Connection,
+        role: PairingRole,
+        mode: PeerMode,
+    ) -> Result<PeerConnection, PeerError> {
         let peer = peer_device(&connection)?;
         self.trust.register(
             Session {
@@ -489,7 +518,7 @@ impl Node {
                 peer,
                 role,
             },
-            self.mode,
+            mode,
         )
     }
 
