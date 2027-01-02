@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows
 - Pair Linux computers and Macs on the local network, compare the code on
   both screens and choose which folders to share. Native Linux builds keep
   their device identity in the login keyring.
+- The Linux sync history and archive lists say when each run happened
+  (today, yesterday, the weekday, then the date) and how long each sync
+  took. The time of day follows the locale's own clock. The history dialog
+  names its pair.
 - A Flatpak preview syncs folders you choose while the app is open.
   Distributors can prepare signed DNF, APT and Flatpak repositories for
   updates through the desktop software manager.
