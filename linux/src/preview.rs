@@ -339,6 +339,12 @@ impl Window {
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let add = |b: gtk::Button| {
             b.add_css_class("flat");
+            // Read like a menu, not like a stack of centered buttons.
+            b.set_valign(gtk::Align::Fill);
+            if let Some(name) = b.child().and_downcast::<gtk::Label>() {
+                name.set_xalign(0.);
+                name.add_css_class("body");
+            }
             b.connect_clicked(glib::clone!(
                 #[weak]
                 popover,
@@ -424,7 +430,8 @@ impl Window {
             });
         });
         remove.set_sensitive(!working);
-        remove.add_css_class("destructive-action");
+        // `destructive-action` draws white text, for a red background that
+        // a flat button doesn't have. The confirmation marks the danger.
         add(remove);
         popover.set_child(Some(&items));
         menu.set_popover(Some(&popover));

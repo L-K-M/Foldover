@@ -176,6 +176,7 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    readable_pair_menu(&ui);
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)
@@ -222,6 +223,25 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+/// Remove pair was white on white.
+fn readable_pair_menu(ui: &Rc<Window>) {
+    let menu = wait(|| find(ui.tools.as_ref(), &|b: &gtk::MenuButton| b.is_mapped()));
+    menu.popup();
+    let popover = menu.popover().unwrap();
+    let entry = |name: &str| {
+        wait(|| {
+            find(popover.as_ref(), &|b: &gtk::Button| {
+                b.label().as_deref() == Some(name) && b.is_mapped()
+            })
+        })
+    };
+    assert_eq!(entry("Remove pair").color(), entry("Edit pair").color());
+    entry("Remove pair").emit_clicked();
+    let question = wait(|| ui.win.visible_dialog());
+    click(&question, "Cancel");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
 }
 
 #[test]
