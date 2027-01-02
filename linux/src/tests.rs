@@ -89,6 +89,7 @@ fn review_and_sync() {
     );
     devices.close();
     wait(|| ui.win.visible_dialog().is_none().then_some(()));
+    drop_folders(&ui, &dir);
     gio::prelude::ActionGroupExt::activate_action(&ui.win, "new", None);
     let form = wait(|| ui.win.visible_dialog());
     let mode = wait(|| find(form.as_ref(), &|s: &adw::ComboRow| s.title() == "Mode"));
@@ -222,6 +223,45 @@ fn review_and_sync() {
         })
     });
     ui.win.close();
+}
+
+fn drop_folders(ui: &Rc<Window>, dir: &str) {
+    wait(|| (!ui.busy.get()).then_some(()));
+    let controllers = ui.win.observe_controllers();
+    let target = (0..controllers.n_items())
+        .find_map(|i| controllers.item(i).and_downcast::<gtk::DropTarget>())
+        .unwrap();
+    let drop = |names: &[&str]| {
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| gio::File::for_path(format!("{dir}/{name}")))
+            .collect();
+        let files = glib::BoxedValue(gdk::FileList::from_array(&files).to_value());
+        target.emit_by_name::<bool>("drop", &[&files, &0f64, &0f64])
+    };
+    assert!(drop(&["A", "B"]));
+    let form = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(form.as_ref(), &|e: &adw::EntryRow| {
+            e.is_mapped() && e.width() > 0
+        })
+    });
+    let text = |field: &str| {
+        find(form.as_ref(), &|e: &adw::EntryRow| e.title() == field)
+            .unwrap()
+            .text()
+    };
+    assert_eq!(text("Pair name"), "A");
+    assert_eq!(text("Folder A"), format!("{dir}/A"));
+    assert_eq!(text("Folder B"), format!("{dir}/B"));
+    assert!(!drop(&["C"]), "a form in progress keeps its folders");
+    form.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
+
+    assert!(drop(&["A", "B", "C"]));
+    let problem = wait(|| ui.win.visible_dialog());
+    click(&problem, "Close");
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
 }
 
 #[test]
