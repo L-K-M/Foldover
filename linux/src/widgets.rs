@@ -169,13 +169,18 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     let nav = horizontal();
     let back = gtk::Button::with_label("Previous");
     let next = gtk::Button::with_label("Next");
+    let retry = icon("view-refresh-symbolic", "Reload this page");
+    retry.add_css_class("flat");
     let count = label("");
     nav.append(&count);
     nav.append(&back);
     nav.append(&next);
-    pane.append(&nav);
+    nav.append(&retry);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    // Paging controls stay below the rows: a page can hold a hundred rows,
+    // so controls above the list scroll out of reach before the last row.
     pane.append(&content);
+    pane.append(&nav);
     let cursors = Rc::new(std::cell::RefCell::new(vec![None]));
     let load = Rc::new(load);
     let show = glib::clone!(
@@ -202,6 +207,7 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
                     clear(&content);
                     let mut cursors = cursors.borrow_mut();
                     cursors.truncate(index + 1);
+                    let mut failed = false;
                     match result {
                         Ok(page) => {
                             content.append(&page.rows);
@@ -209,12 +215,19 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
                                 cursors.push(Some(after));
                             }
                         }
-                        Err(reason) => content.append(&label(&reason)),
+                        Err(reason) => {
+                            failed = true;
+                            content.append(&label(&reason));
+                        }
                     }
                     count.set_text(&format!("Page {}", index + 1));
                     back.set_sensitive(index > 0);
                     next.set_sensitive(cursors.len() > index + 1);
-                    nav.set_visible(index > 0 || next.is_sensitive() || cursors.len() > 1);
+                    // A failed first page has no Next cursor and would
+                    // otherwise hide the only recovery control.
+                    nav.set_visible(
+                        failed || index > 0 || next.is_sensitive() || cursors.len() > 1,
+                    );
                     nav.set_sensitive(true);
                 }
             ));
@@ -234,10 +247,19 @@ pub(super) fn pages<F: Future<Output = Result<Page, String>> + 'static>(
     next.connect_clicked(glib::clone!(
         #[strong]
         show,
+        #[strong]
+        index,
         move |_| {
             index.set(index.get() + 1);
             show(index.get());
         }
+    ));
+    retry.connect_clicked(glib::clone!(
+        #[strong]
+        show,
+        #[strong]
+        index,
+        move |_| show(index.get())
     ));
     show(0);
     pane
