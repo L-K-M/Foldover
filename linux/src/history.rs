@@ -2,7 +2,14 @@ use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{self as agent, HistoryOutcome, HistoryTrigger, PairConfig, PairId, Side};
 use gtk::glib;
+use std::cell::Cell;
 use std::rc::Rc;
+
+/// Height of the archive and history dialogs, from a spinner or a couple
+/// of rows to a full page. A short list leaves no empty space below it,
+/// and a long one scrolls.
+const SMALLEST_DIALOG: i32 = 180;
+const LARGEST_DIALOG: i32 = 560;
 
 fn date(millis: u64) -> String {
     glib::DateTime::from_unix_local((millis / 1000) as i64)
@@ -15,15 +22,88 @@ fn dialog(ui: &Window, title: &str) -> (adw::Dialog, gtk::Box) {
     let dialog = adw::Dialog::builder()
         .title(title)
         .content_width(520)
-        .content_height(560)
+        .content_height(SMALLEST_DIALOG)
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     let body = column();
-    toolbar.set_content(Some(&scroll(&body)));
+    let scrolled = scroll(&body);
+    fit_to_rows(&dialog, &scrolled, &body);
+    toolbar.set_content(Some(&scrolled));
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(&ui.win));
     (dialog, body)
+}
+
+/// Set the dialog's height to its title bar and rows, no smaller than
+/// `SMALLEST_DIALOG` and no taller than `LARGEST_DIALOG`, whenever a layout
+/// moved them. libadwaita 1.5 cannot do that itself: a dialog that follows
+/// its content shrinks to its narrowest row, and a width request that
+/// outgrows a narrow window aborts the app.
+fn fit_to_rows(dialog: &adw::Dialog, scrolled: &gtk::ScrolledWindow, body: &gtk::Box) {
+    let pending = Rc::new(Cell::new(false));
+    scrolled.vadjustment().connect_changed(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        scrolled,
+        #[weak]
+        body,
+        #[strong]
+        pending,
+        move |_: &gtk::Adjustment| {
+            // Each layout that moved the rows changes the scroll range.
+            if pending.replace(true) {
+                return;
+            }
+            // Measuring inside that layout counts half-formed rows.
+            glib::idle_add_local_once(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak]
+                scrolled,
+                #[weak]
+                body,
+                #[strong]
+                pending,
+                move || {
+                    pending.set(false);
+                    // Rows are still coming: keep the height until they are here.
+                    if shows_spinner(body.upcast_ref()) {
+                        return;
+                    }
+                    // `measure` takes and returns a size with the widget's
+                    // margins on both sides; `width` leaves them out.
+                    let full_width = body.width() + body.margin_start() + body.margin_end();
+                    // What the dialog shows besides the rows: its title bar.
+                    let frame = dialog
+                        .child()
+                        .map_or(0, |toolbar| toolbar.height() - scrolled.height());
+                    if full_width > 0 && frame > 0 {
+                        let (_, rows, _, _) = body.measure(gtk::Orientation::Vertical, full_width);
+                        dialog.set_content_height(
+                            (frame + rows).clamp(SMALLEST_DIALOG, LARGEST_DIALOG),
+                        );
+                    }
+                }
+            ));
+        }
+    ));
+}
+
+/// Whether `widget` or anything in it is a spinner.
+fn shows_spinner(widget: &gtk::Widget) -> bool {
+    if widget.is::<gtk::Spinner>() {
+        return true;
+    }
+    let mut next = widget.first_child();
+    while let Some(child) = next {
+        if shows_spinner(&child) {
+            return true;
+        }
+        next = child.next_sibling();
+    }
+    false
 }
 
 pub(super) fn show(ui: &Window, id: PairId) {

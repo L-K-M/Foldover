@@ -176,6 +176,24 @@ fn review_and_sync() {
             _ => None,
         })
     });
+    // A dialog is only as tall as its rows: one run leaves no empty page.
+    wait(|| {
+        find(ui.tools.as_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Sync history")
+                && button.is_mapped()
+                && button.is_sensitive()
+        })
+    })
+    .emit_clicked();
+    let history = wait(|| ui.win.visible_dialog());
+    wait(|| {
+        find(history.upcast_ref(), &|row: &adw::ActionRow| {
+            row.is_mapped()
+        })
+    });
+    wait(|| (history.content_height() < 560).then_some(()));
+    history.close();
+    wait(|| ui.win.visible_dialog().is_none().then_some(()));
     let root =
         |name: &str| agent::PairRoot::from_bytes(format!("{dir}/{name}").into_bytes()).unwrap();
     let draft = agent::PairDraft::new("Second".into(), root("C"), root("D"), agent::SyncMode::Sync)

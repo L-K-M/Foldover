@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the Sync history and Archive dialogs are only as tall as their
+  rows. A short list no longer leaves most of the dialog empty.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
