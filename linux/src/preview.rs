@@ -6,7 +6,7 @@ use adw::{
 use foldover_client::{
     self as agent, Automation, PairConfig, PairId, PairSide, PairState, ReviewToken, Schedule,
     Side, SyncAction, SyncConflict, SyncFailure, SyncItem, SyncJob, SyncMode, SyncPreview,
-    SyncStatus,
+    SyncStatus, Weekday, Weekdays,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -81,6 +81,9 @@ impl Window {
             }
             _ => ["Destination · A", "Source · B"],
         };
+        // When it syncs on its own is the first thing to know about a pair,
+        // and nothing else on the page says it.
+        body.append(&label(&schedule(draft.options().schedule())));
         for (name, root) in names.into_iter().zip([draft.left(), draft.right()]) {
             let location = path(root.as_bytes());
             let item = row(name, &location);
@@ -621,6 +624,80 @@ fn describe(item: &SyncItem) -> String {
     }
 }
 
+/// When a pair syncs on its own, in one sentence.
+fn schedule(schedule: Schedule) -> String {
+    const HOUR: u32 = 60;
+    const DAY: u32 = 24 * HOUR;
+    const WEEK: u32 = 7 * DAY;
+    match schedule {
+        Schedule::Manual => "Syncs only when you start it.".into(),
+        Schedule::OnChange => "Syncs on its own when files change.".into(),
+        Schedule::Every(interval) => {
+            let minutes = interval.minutes();
+            let every = match minutes {
+                WEEK => "week".into(),
+                DAY => "day".into(),
+                HOUR => "hour".into(),
+                minutes if minutes.is_multiple_of(HOUR) => format!("{} hours", minutes / HOUR),
+                minutes => format!("{minutes} minutes"),
+            };
+            format!("Syncs on its own every {every}.")
+        }
+        Schedule::Daily(daily) => {
+            let at = daily.at().minutes();
+            format!(
+                "Syncs on its own at {:02}:{:02} {}.",
+                at / HOUR,
+                at % HOUR,
+                days(daily.days())
+            )
+        }
+    }
+}
+
+/// The days a daily schedule covers, as a person would say them.
+fn days(days: Weekdays) -> String {
+    let names = |wanted: &[Weekday]| {
+        wanted
+            .iter()
+            .filter(|day| days.contains(**day))
+            .map(|day| match day {
+                Weekday::Monday => "Monday",
+                Weekday::Tuesday => "Tuesday",
+                Weekday::Wednesday => "Wednesday",
+                Weekday::Thursday => "Thursday",
+                Weekday::Friday => "Friday",
+                Weekday::Saturday => "Saturday",
+                Weekday::Sunday => "Sunday",
+            })
+            .collect::<Vec<_>>()
+    };
+    const WEEKDAYS: [Weekday; 5] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+    ];
+    const WEEKEND: [Weekday; 2] = [Weekday::Saturday, Weekday::Sunday];
+    if days == Weekdays::ALL {
+        return "every day".into();
+    }
+    if names(&WEEKDAYS).len() == 5 {
+        return "on weekdays".into();
+    }
+    if names(&WEEKEND).len() == 2 {
+        return "on weekends".into();
+    }
+    let mut names = names(&Weekday::ALL);
+    let last = names.pop().unwrap_or_default();
+    match names.as_slice() {
+        [] => format!("on {last}"),
+        [only] => format!("on {only} and {last}"),
+        rest => format!("on {} and {last}", rest.join(", ")),
+    }
+}
+
 fn summary(plan: &SyncPreview) -> String {
     let c = plan.counts;
     let mut parts = Vec::new();
@@ -656,4 +733,73 @@ pub(super) fn failures(body: &gtk::Box, failures: &[SyncFailure]) {
         rows.append(&row(&path(&failure.path), &failure.message));
     }
     body.append(&rows);
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::{days, schedule};
+    use foldover_client::{
+        DailySchedule, Schedule, ScheduleInterval, TimeOfDay, Weekday, Weekdays,
+    };
+
+    fn daily(hour: u32, minute: u32, days: &[Weekday]) -> Schedule {
+        Schedule::Daily(DailySchedule::new(
+            TimeOfDay::from_minutes(hour * 60 + minute).unwrap(),
+            Weekdays::of(days).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn each_schedule_reads_as_one_sentence() {
+        assert_eq!(schedule(Schedule::Manual), "Syncs only when you start it.");
+        assert_eq!(
+            schedule(Schedule::OnChange),
+            "Syncs on its own when files change."
+        );
+        let every =
+            |minutes: u32| Schedule::Every(ScheduleInterval::from_minutes(minutes).unwrap());
+        assert_eq!(schedule(every(15)), "Syncs on its own every 15 minutes.");
+        assert_eq!(schedule(every(60)), "Syncs on its own every hour.");
+        assert_eq!(schedule(every(120)), "Syncs on its own every 2 hours.");
+        assert_eq!(schedule(every(1440)), "Syncs on its own every day.");
+        assert_eq!(schedule(every(1440 * 7)), "Syncs on its own every week.");
+    }
+
+    #[test]
+    fn daily_schedules_name_their_days_as_a_person_would() {
+        assert_eq!(
+            schedule(daily(21, 0, &Weekday::ALL)),
+            "Syncs on its own at 21:00 every day."
+        );
+        assert_eq!(
+            schedule(daily(
+                9,
+                5,
+                &[
+                    Weekday::Monday,
+                    Weekday::Tuesday,
+                    Weekday::Wednesday,
+                    Weekday::Thursday,
+                    Weekday::Friday
+                ]
+            )),
+            "Syncs on its own at 09:05 on weekdays."
+        );
+        assert_eq!(
+            schedule(daily(0, 30, &[Weekday::Saturday, Weekday::Sunday])),
+            "Syncs on its own at 00:30 on weekends."
+        );
+        assert_eq!(
+            schedule(daily(23, 59, &[Weekday::Wednesday])),
+            "Syncs on its own at 23:59 on Wednesday."
+        );
+        assert_eq!(
+            days(Weekdays::of(&[Weekday::Friday, Weekday::Monday]).unwrap()),
+            "on Monday and Friday"
+        );
+        assert_eq!(
+            days(Weekdays::of(&[Weekday::Friday, Weekday::Monday, Weekday::Wednesday]).unwrap()),
+            "on Monday, Wednesday and Friday"
+        );
+    }
 }
