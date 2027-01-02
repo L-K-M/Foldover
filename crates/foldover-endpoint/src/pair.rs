@@ -9,22 +9,40 @@ pub enum PairRootError {
     #[error("Selected local roots overlap: {0:?}")]
     Overlap(RootRelation),
     /// Nothing is at that side's path, e.g. its disk is not mounted.
-    #[error("The {0:?} folder is missing; connect its disk or share")]
+    #[error("Folder {} is missing; connect its disk or share", side_label(*.0))]
     Missing(Side),
-    /// The side's SFTP server or paired Mac could not be reached.
-    #[error("The {0:?} folder's server is unreachable: {1}")]
+    /// The side's SFTP server or paired device could not be reached.
+    #[error("Folder {}'s server is unreachable: {}", side_label(*.0), .1)]
     Unreachable(Side, String),
     #[error("{}", access_denied(*.0))]
     AccessDenied(Side),
 }
 
+fn side_label(side: Side) -> &'static str {
+    match side {
+        Side::Left => "A",
+        Side::Right => "B",
+    }
+}
+
 /// What to do when macOS or file permissions refuse a folder.
 pub fn access_denied(side: Side) -> String {
-    format!(
-        "Foldover may not read the {side:?} folder. If it is in Desktop, Documents or Downloads, \
-         in iCloud Drive, or on an external or network volume, allow Foldover in System Settings \
-         › Privacy & Security › Full Disk Access, then try again."
-    )
+    #[cfg(target_os = "macos")]
+    {
+        format!(
+            "Foldover may not read the {side:?} folder. If it is in Desktop, Documents or Downloads, \
+             in iCloud Drive, or on an external or network volume, allow Foldover in System Settings \
+             › Privacy & Security › Full Disk Access, then try again."
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!(
+            "Foldover may not read the {} folder. Check that the folder exists and that your user \
+             has read and write access to it, then try again.",
+            side_label(side)
+        )
+    }
 }
 
 /// Two held roots checked for overlap at selection time. Volume identity,
@@ -151,10 +169,14 @@ mod tests {
         fs::create_dir(&present).unwrap();
         let missing = temporary.path().join("unmounted");
 
-        assert!(matches!(
-            EndpointPair::open(&root(&present), &root(&missing), &Reach::default()),
-            Err(PairRootError::Missing(Side::Right))
-        ));
+        let error = EndpointPair::open(&root(&present), &root(&missing), &Reach::default())
+            .err()
+            .expect("a missing folder refuses the pair");
+        assert!(matches!(error, PairRootError::Missing(Side::Right)));
+        assert_eq!(
+            error.to_string(),
+            "Folder B is missing; connect its disk or share"
+        );
         assert!(matches!(
             EndpointPair::open(&root(&missing), &root(&present), &Reach::default()),
             Err(PairRootError::Missing(Side::Left))
@@ -186,6 +208,12 @@ mod tests {
             matches!(error, PairRootError::AccessDenied(Side::Right)),
             "{error:?}"
         );
-        assert!(error.to_string().contains("Full Disk Access"));
+        let message = error.to_string();
+        if cfg!(target_os = "macos") {
+            assert!(message.contains("Full Disk Access"));
+        } else {
+            assert!(!message.contains("Full Disk Access"), "{message}");
+            assert!(message.contains("read and write access"), "{message}");
+        }
     }
 }

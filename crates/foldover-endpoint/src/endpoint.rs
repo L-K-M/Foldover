@@ -28,6 +28,16 @@ use crate::{
 /// Copies another Mac's folder takes at once.
 const PEER_COPIES: NonZeroUsize = NonZeroUsize::new(4).expect("four is not zero");
 
+#[cfg(target_os = "macos")]
+fn device_sharing_off() -> &'static str {
+    "Mac-to-Mac is off; turn it on in Settings"
+}
+
+#[cfg(not(target_os = "macos"))]
+fn device_sharing_off() -> &'static str {
+    "Discovery is off; start it in Devices, then try again"
+}
+
 /// One directory entry as a quick change check sees it (PLAN.md §4.8):
 /// enough to tell that something changed, not what.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -232,9 +242,9 @@ impl Endpoint {
                 Ok(Self::Sftp(endpoint))
             }
             PairRoot::Peer(root) => {
-                let link = reach.link().ok_or_else(|| {
-                    ScanError::MacUnreachable("Mac-to-Mac is off; turn it on in Settings".into())
-                })?;
+                let link = reach
+                    .link()
+                    .ok_or_else(|| ScanError::MacUnreachable(device_sharing_off().into()))?;
                 Ok(Self::Peer(PeerEndpoint::open(link, root)?))
             }
         }

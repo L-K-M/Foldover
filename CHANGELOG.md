@@ -24,6 +24,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Permission errors on Linux explain how to check the folder and your
+  user's access instead of mentioning System Settings and Full Disk
+  Access. Messages about a missing or unreachable folder now use the
+  Folder A and Folder B names from the editor, and paired-device errors
+  no longer call the other computer a Mac.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
