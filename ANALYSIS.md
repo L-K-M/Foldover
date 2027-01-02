@@ -2179,8 +2179,8 @@ Implemented in open PRs, not merged at consolidation:
   address. It intentionally leaves discovery-based pairing to one address.
 - PR 385 (`linux/r270102-03-devices-states`): Devices shows progress while a
   slow action runs and keeps paired devices visible when the local device is
-  off. Pairing code grouping and paired-device grouping also appear in open
-  PR 341; reconcile those overlapping edits before merging either PR.
+  off. Paired-device grouping also appears in open PR 341; reconcile those
+  overlapping layout edits before merging either PR.
 
 All four PRs were still queued in GitHub Actions with no review at
 consolidation; recheck them before treating their changes as verified.
