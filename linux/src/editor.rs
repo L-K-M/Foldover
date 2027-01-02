@@ -433,7 +433,9 @@ impl Fields {
 
 fn root(row: &adw::EntryRow) -> Result<PairRoot, String> {
     let title = row.title();
-    let parsed = parse_root(&row.text(), &title).inspect_err(|_| row.grab_focus())?;
+    let parsed = parse_root(&row.text(), &title).inspect_err(|_| {
+        row.grab_focus();
+    })?;
     if super::sandboxed() && !matches!(parsed, PairRoot::Local(_)) {
         row.grab_focus();
         return Err(format!("Choose {title} using the file picker."));
