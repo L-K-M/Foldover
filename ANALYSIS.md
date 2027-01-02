@@ -24,6 +24,13 @@ shortcut help is covered by LIN-08-06, the archive run counts/bytes are covered
 by LIN-08-10, and the novel ideas are retained in their existing
 SOL/F-STEP/MIMO entries.
 
+A further pass (session 09) added the last section: engine-level Linux
+findings on mounted shares and inotify that no earlier pass covered, and what
+running and rendering the real window showed. Its twelve open PRs are listed
+there as implementation evidence, not merged delivery; the entries they
+advance say so.
+
+
 The original review assumed one person, disjoint sync roots, 100k–1M tracked
 files and interrupted large transfers. Linux source and CI evidence, simulations
 and microbenchmarks do not qualify physical NAS behavior, native frame time,
@@ -82,6 +89,10 @@ and rendered verification remain required.
 ### LIN-08-03: Scope busy state instead of disabling the window
 
 usability and responsiveness — important
+
+Also advanced by open PR 393 (session 09): the pair editor keeps its dialog
+legible while it waits on the agent (spinner beside Save, a status line under
+the form). `Window::perform` still makes the whole window insensitive.
 
 Evidence: `Window::perform` makes the entire window content insensitive until
 its work and follow-up catalog load finish (`linux/src/main.rs`). Slow SFTP
@@ -201,6 +212,11 @@ the detail content, so the split view, sidebar and window chrome remain. The
 remaining fix items (retain the last known sidebar, distinguish stopped,
 starting, unavailable and safe mode) stay open.
 
+Also advanced by open PR 370 (session 09): the last answer stays on screen
+under a banner with **Start agent**; a page replaces the window only when
+nothing is shown, and is rebuilt only when its content changes, so keyboard
+focus survives. Stopped, starting and safe-mode states stay open.
+
 Evidence: `Window::offline` replaces the whole split view with a status page,
 discarding the selected pair and sidebar. Native recovery offers Start agent;
 Flatpak asks the user to close and reopen.
@@ -273,6 +289,12 @@ keyboard and VoiceOver complete preview, approval, cancel and recovery.
 ### LIN-08-13: Clarify Linux service and update recovery
 
 general issues and usability — nice-to-have
+
+Partly delivered by open PR 370 (session 09): an agent of another version
+gets a page with **Restart agent** (`systemctl --user try-restart`), the two
+versions named, and advice to reopen when the window is the older one;
+systemctl's complaints say what happened and what to do. A service status
+section and an in-app automatic-startup choice stay open (LIN-09-08).
 
 Evidence: native updates require finishing jobs, closing the app, installing
 and restarting the user service manually. The launcher is not D-Bus activatable;
@@ -2459,6 +2481,10 @@ keep unrestricted path entry.
 
 usability and visual layout — low
 
+Zero counts and the look of failed runs are delivered in open PR 390
+(session 09) for the pair page, the undo result and the history. Truncated
+change paths stay open.
+
 Evidence: preview completion and history rows print every counter, including
 zeros, in one verbose line, and long change paths ellipsize without a
 tooltip. A failure or conflict does not stand out from noise.
@@ -2511,6 +2537,9 @@ agree.
 ### LIN-02-14: Linux app identity and metainfo need final packaging polish
 
 visual and release readiness — low
+
+Releases and `<provides>` are delivered in open PR 376 (session 09), with
+a release hook that adds each version. Hosted screenshots stay open.
 
 Evidence: verify that the icon resolves from the packaged desktop file on
 X11 and Wayland, that About uses the application icon id, and that AppStream
@@ -2822,6 +2851,10 @@ Devices accelerator; pointer layout is unchanged.
 
 visual/onboarding — low — delivered in open PR 378
 
+Alternative in open PR 391 (session 09): with no pair the split view stays
+collapsed and the sidebar page is detached, so the start page takes the
+whole window and the main menu moves to its header. Take this or PR 378.
+
 Evidence: with no pairs, `show_sidebar` builds an empty `GtkListBox` under
 the header (`main.rs:399-487`); only the detail pane has an empty state.
 `GtkListBox::set_placeholder` exists in the pinned GTK.
@@ -2918,6 +2951,10 @@ focus-preservation work in LIN-02-15 and LIN-08-03.
 ### LIN-05-08: Working view rebuilds several times a second; speed and ETA are hidden
 
 performance/keyboard — important — delivered in open PR 359; same ground as LIN-08-01/PR 334
+
+Same ground in open PR 373 (session 09), which ports the Mac's speed and
+time-left formatting as tested pure functions and leaves the rebuild as it
+is.
 
 Evidence: while a job runs, the poll loop fetches status about every 350 ms
 and calls the full `show_pair` whenever progress changes (`main.rs:262-287`).
@@ -3020,6 +3057,10 @@ Path search itself remains SOL-04/LIN-08-06 and is not solved by this dialog.
 
 keyboard/accessibility — medium — open
 
+Open PR 388 (session 09) makes the **Remove pair** entry visible in the
+light style (it was the popover's own color and still took clicks) and gives
+the entries the normal weight. The keyboard semantics stay open.
+
 Evidence: the pair menu is a plain `GtkPopover` containing a vertical `Box` of
 flat `Button`s (`preview.rs:334-430`). Tab reaches every button, but GTK does
 not provide arrow-key menu navigation inside a generic box, and AT sees a
@@ -3056,6 +3097,11 @@ error.
 ### LIN-05-15: The offline "Start agent" action assumes systemd
 
 general issue — medium — open
+
+Partly delivered by open PR 370 (session 09): without a user manager,
+without systemd installed and with the unit missing, the message says which
+and what to do instead of raw systemctl output. The button is still offered
+on every non-Flatpak build.
 
 Evidence: `foldover_os::start_user_agent` runs
 `/usr/bin/systemctl --user --no-ask-password start foldoverd.service` and
@@ -3136,3 +3182,385 @@ Acceptance: CI fails if a progress rebuild removes the focused action or if
 Ctrl+W closes the window over a dialog; keep the test deterministic with
 `GTK_A11Y=none`, `GSK_RENDERER=cairo` and animations disabled as in
 `linux/smoke.sh`.
+
+## Linux mounts, agent connection and rendered-window pass, 2027-01-02 (r270102-09)
+
+Baseline: `eba03750`, reviewed against a moving `origin/main`. This pass read
+all of `linux/src`, Linux packaging and CI, the client, IPC, host, OS,
+watcher, endpoint (watch, share, pair, identity), scheduler, poll, readiness
+and SFTP transport code, and checked `notify` 8.2.2 and libadwaita 1.5.0
+sources where a finding depended on them. Unlike the earlier Linux passes it
+also ran the real agent and GTK window: a private Linux container with GTK
+4.14.5 and libadwaita 1.5.0, Xvfb, Openbox and xcompmgr, on synthetic
+folders. Twenty-one screenshots of `origin/main` at `bee4a7fe` and more of
+each change were inspected. They confirm LIN-08-03, LIN-08-10, LIN-08-13,
+LIN-02-11, LIN-05-03 and LIN-05-06 as stated. The container lacked Adwaita
+Sans (DejaVu Sans was used), so typography and text metrics are not
+qualified. The dark style was only seen through a forced `GTK_THEME`, which
+is GTK's theme and not libadwaita's own dark rendering. One suspected bug
+was refuted against upstream source: `AdwAlertDialog` does not parse Pango
+markup (`heading-use-markup` and `body-use-markup` default to false in
+1.5.0), so file names in its dialogs are safe.
+
+### Open PRs from this pass (implementation evidence, not merged)
+
+Each was checked in the Linux container before pushing (clippy with
+`-D warnings`, unit tests, and `linux/smoke.sh`'s flow with debug binaries
+for every PR that touches `linux/src`), and its change was rendered and
+inspected. CI and review states were read from the PRs when this section was
+written; read them again before relying on them.
+
+| PR | Branch | What it changes | Existing entry advanced |
+| --- | --- | --- | --- |
+| 365 | `linux/r270102-09-share-detection` | Linux `Root::network_source()` reads the mount's type and source from `/proc/self/fdinfo` and `/proc/self/mountinfo`, so mounted shares are polled for other computers' changes every five minutes and copy in parallel; GVFS places are read from their mount spec | new ground; see the note under this table |
+| 370 | `linux/r270102-09-agent-connection` | The last answer stays on screen under a banner while the agent is busy or away; a page replaces the window only when nothing is shown and is rebuilt only when its content changes; an agent of another version gets a page with **Restart agent** (`systemctl --user try-restart`), the two versions named; systemctl's complaints worded for the person and asked in English; a spinner until the first answer | LIN-08-09, LIN-08-13, LIN-05-15 |
+| 371 | `linux/r270102-09-folder-access-guidance` | An unreadable folder no longer sends Linux users to Full Disk Access; `foldover_os::folder_access_guidance()` answers per platform, with the macOS message unchanged byte for byte | new ground |
+| 373 | `linux/r270102-09-transfer-rate` | Speed and time left on the progress line, ported from the Mac with tested rounding | LIN-05-08 (same ground as PR 359) |
+| 374 | `linux/r270102-09-linux-docs` | `linux/` and its commands in AGENTS.md; two stale PLAN.md statements corrected | none (documentation) |
+| 376 | `linux/r270102-09-appstream-releases` | `scripts/release-metainfo.py` lists each release for Linux software centers from the post-bump hook and refuses a hand-bumped tag that forgot it; `<provides>` and `<supports>` in the metainfo; a regression test in CI | LIN-02-14 (releases and identity; screenshots stay open) |
+| 388 | `linux/r270102-09-remove-pair-visible` | **Remove pair** can be seen in the light style (it was the color of the popover, still clickable); menu entries take the normal weight; the smoke test refuses the class combination | LIN-05-13 (visibility only) |
+| 389 | `linux/r270102-09-sftp-error-once` | A failed SFTP connection quotes ssh's line once, not twice | new ground |
+| 390 | `linux/r270102-09-result-counts` | Only counts that are not zero, in the pair page, the undo result and the history; a run with failures reads "Finished with errors" in the error color, one waiting for approval takes the warning color | LIN-02-11 (zero counts and emphasis) |
+| 391 | `linux/r270102-09-first-launch` | With no pair to list, the split view stays collapsed and the sidebar page is detached: the start page takes the whole window and the menu moves to its header; the first pair attaches the sidebar again | LIN-05-03 (alternative to PR 378) |
+| 392 | `linux/r270102-09-schedule-line` | One sentence under the pair title says when it syncs on its own | none (new; the last-sync time is still open) |
+| 393 | `linux/r270102-09-editor-feedback` | While saving waits on the agent (up to a minute for an SFTP server that does not answer) the form and Save are disabled, a spinner turns beside Save and the line under the form says "Checking the folders…"; that line keeps the form's margins | LIN-08-03 (the editor only), LIN-05-06 (margins) |
+
+Why PR 365 matters and what it did not change: before it,
+`Root::network_source()` returned `None` on every non-macOS target, so
+`ChangePoll::check` (`crates/foldover-engine/src/poll.rs:73`) skipped every
+mounted share as "a local disk is watched". inotify reports nothing on CIFS
+and FUSE for changes made by other computers, so a **When files change** pair
+with a mounted share noticed such edits only through the hourly
+verification, although the guide promises a check every few minutes. GVFS
+and sshfs mounts also fell through `medium()` as unknown, which copies one
+file at a time. The procfs lookup reads no mounted filesystem, so a share
+whose server is gone cannot stall it. It was not exercised on a real SMB,
+NFS or GVFS mount: the fixtures follow procfs(5) and the gvfs 1.56.1 sources.
+Acceptance on a desktop with a GVFS SMB mount: the pair reports a network
+source and is polled every five minutes.
+
+Overlap warning: PR 391 and open PR 378 both address LIN-05-03, one by
+removing the empty sidebar, the other by giving it a placeholder; take one.
+PR 373 and open PR 359 both add speed and time left (PR 359 also keeps the
+Working view in place). PR 393 and open PR 369 both touch the editor's
+bottom line. PR 390 and open PR 381 both touch the history and failure rows.
+PR 370 and open PR 368 both change how the window shows an unavailable agent
+(PR 368 replaces the detail only; PR 370 keeps the detail under a banner).
+PR 370 and PR 391 both extract `Window::open`'s menu into `main_menu()` with
+the same text. Reconcile each pair before merging both.
+
+### LIN-09-01: Linux change watches die at unmount and are never re-armed
+
+correctness — important — needs Linux reproduction
+
+Evidence: the kernel removes inotify watches at unmount and sends
+`IN_UNMOUNT` and `IN_IGNORED`. `notify` 8.2.2 translates neither into an
+event (`inotify.rs:196-400`), so its path map goes stale without telling
+anyone. `RootWatcher::set_roots` keeps any path already in its map and never
+calls `watch()` on it again (`crates/foldover-endpoint/src/watch.rs:115`),
+and `Scheduler::watch` returns early while the folder list and the
+unwatchable set are unchanged
+(`crates/foldover-service/src/schedule.rs:537-574`). A root that goes away
+and comes back at the same mount point (external disks, fstab and systemd
+mount units, autofs) is therefore watched no longer, and the pair keeps
+working through the hourly verification only. macOS is covered by FSEvents
+and the volume cursor replay.
+
+Fix: record the identity of what a watch was armed on and re-arm when it
+changes, marking the pair changed because it may have changed while away.
+On Linux the mount ID from `/proc/self/mountinfo` for the containing mount
+answers without touching the mounted filesystem; PR 365's lookup in
+`foldover-fs` reads it. Roots that stay unwatched must be probed on each
+tick, not only when the pair list changes.
+
+Acceptance (Linux, root): bind-mount a tmpfs over a watched root, write a
+file and see the pair run within `QUIET`; unmount, mount again, write and
+see it run again. Without the fix the second run waits for the hourly
+verification.
+
+### LIN-09-02: An unwatchable Linux folder is re-walked every tick and the cause is dropped
+
+performance and diagnosability — important — needs Linux reproduction
+
+Evidence: a root whose `watch()` fails is retried on every scheduler tick
+(5 s) for as long as it is in `unwatchable` (`schedule.rs:537-574`). On
+Linux `watch()` walks the whole tree and adds one inotify watch per
+directory (`notify-8.2.2/src/inotify.rs:385-416`), so a tree beyond the
+per-user watch limit (`fs.inotify.max_user_watches`, shared with every other
+program that watches files) or on a filesystem that refuses inotify is
+re-walked every tick, for as long as the agent runs. `notify` maps `ENOSPC`
+to `ErrorKind::MaxFilesWatch`, which `set_roots` replaces with "Cannot watch
+this folder" (`watch.rs:115-118`), and `Scheduler::watch` drops even that
+(`schedule.rs:558-561`). The person is never told that **When files change**
+became hourly. The tick loop awaits each `run_due` before the next tick
+(`schedule.rs:676-690`), so a walk longer than 5 s runs back to back.
+
+Fix: keep the error kind. Distinguish a missing folder (a cheap `stat`,
+retried each tick, as now) from one that cannot be watched (retried at most
+once a minute). Surface the cause on the pair through a `#[serde(default)]`
+field so older agents still answer older clients, with the
+`fs.inotify.max_user_watches` guidance when the limit is the cause.
+
+Acceptance: with a folder beyond a lowered `max_user_watches`, the agent
+adds watches at most once a minute, the pair says it syncs hourly because
+of the watch limit, and other pairs keep their cadence.
+
+### LIN-09-03: A hung mount can stall the scheduler tick
+
+robustness — important — needs Linux reproduction
+
+Evidence: `run_due` calls `Scheduler::watch` inline (`schedule.rs:795`),
+and `set_roots` calls `canonicalize()` on every root whenever `watch()` is
+not short-circuited (`watch.rs:83`), which is so whenever any pair is
+unwatchable (LIN-09-02) or the folder list changes. On a hard NFS mount
+whose server is gone, that `stat` sleeps in the kernel until the server
+returns. The tick loop awaits `run_due` before the next tick, so every later
+tick waits behind it and no pair, local ones included, gets a scheduled run.
+Probes, replays and polls already run on the blocking pool; only the watcher
+path does not.
+
+Fix: move watcher reconfiguration off the tick (one reconfiguration at a
+time, with a bounded wait), or pre-check roots with
+`statx(AT_STATX_DONT_SYNC)` and skip those that would block.
+
+Acceptance: a hard NFS mount to an unreachable address with one pair on it;
+every other pair keeps its schedule for an hour, and the agent's blocking
+pool does not grow.
+
+### LIN-09-04: An SFTP pair cannot be saved while its server is unreachable
+
+usability — medium
+
+Evidence: on a real Linux agent,
+`foldover pairs add "Media server" C sftp://alice@127.0.0.1:9/srv/media sync`
+exits 1 with "The Right folder's server is unreachable: ...".
+`Engine::check_pair` yields no warning for a root that will not open
+("saving reports that itself", `crates/foldover-engine/src/readiness.rs`),
+and saving refuses. A person setting up a pair for a NAS that is switched
+off must switch it on first; the editor waits up to 150 s to say so.
+
+Fix: let a pair with an unreachable remote root be saved with a warning
+that names the folder, and show it in the waiting state
+(`SyncStatus::Waiting`), or offer "Save and check later". The first sync
+still verifies the folder.
+
+Acceptance: a pair with an unreachable SFTP root can be saved, reads
+"Reconnect folder B to continue", and syncs once the server answers; a wrong
+path on a reachable server is still refused.
+
+### LIN-09-05: SSH host-key failures give no guidance
+
+usability — medium
+
+Evidence: the agent runs `ssh` with `BatchMode=yes`
+(`crates/foldover-net/src/sftp.rs:175-196`), so an unknown or changed host
+key fails instead of prompting, and the editor shows ssh's "Host key
+verification failed." under the form. The editor's SFTP notice warns about
+trust but does not say that Foldover connects only to servers whose key is
+already in `~/.ssh/known_hosts`.
+
+Fix: when the failure is a host-key refusal, say how to proceed: connect
+once with `ssh user@host` in a terminal, check the fingerprint, then try
+again. Classify it in the transport rather than by matching text in the
+editor.
+
+Acceptance: an unknown host and a changed key both show the guidance in the
+editor and the CLI; a changed key also leads the person to ssh's own warning
+in the terminal.
+
+### LIN-09-06: The SFTP notice shifts the form mid-typing and speaks of resource forks
+
+visual and copy — low — verified by rendering
+
+Evidence: typing `sftp://` into a folder field inserts a three-line label
+between the folder rows and the settings (`linux/src/editor.rs:133-148`),
+pushing Mode, Schedule and everything below down by about 64 px on the sixth
+keystroke. The text ends "Files with resource forks cannot be copied", a
+macOS concept, in every Linux build.
+
+Fix: place the notice where nothing moves (the group's description, a row
+subtitle, or a notice shown after the field loses focus), and drop the
+resource-fork sentence on Linux.
+
+Acceptance: typing an SFTP address moves no row; a screenshot of the editor
+at 520 px shows the notice.
+
+### LIN-09-07: Messages name folders Left and Right, say "this Mac", and repeat themselves
+
+usability and copy — medium
+
+Evidence, from a real Linux agent: `PairRootError` says "The Right folder is
+missing; connect its disk or share" and "The Right folder's server is
+unreachable" (`crates/foldover-endpoint/src/pair.rs:13-16`) while both
+desktop apps say Folder A and Folder B. The CLI prints "Agent error -32005: "
+before the message. Peer, lease and engine messages say "this Mac" and "the
+other Mac" (`foldover-endpoint/src/lease.rs:28,82`,
+`remote/serve.rs:1056`, `foldover-service/src/peer.rs:177-180`,
+`foldover-engine/src/target_catalog.rs:156-163`). A write failure reads
+`Write failed at "another.txt": Write failed: Permission denied (os error
+13)`. `foldoverd` logs "Mac-to-Mac is unavailable" on Linux
+(`crates/foldoverd/src/main.rs:80`). Tests assert on several of these
+strings (`foldover-service/src/lib.rs:2628`, `history.rs:234`), so they
+change together.
+
+Fix: one vocabulary for messages people read ("Folder A" and "Folder B",
+"this computer" and "the other computer"); the CLI hides the JSON-RPC code
+unless asked for it; a failure is wrapped once.
+
+Acceptance: no string shown on Linux says Left, Right or Mac for a folder or
+a computer; `foldover pairs add` prints the message without a code.
+
+### LIN-09-08: Start the agent at login from the app; a Preferences window
+
+missing features — important
+
+Evidence: the user service ships disabled ("Choose **Start agent** to run it
+for this login", `linux/README.md`), so after a reboot nothing syncs until
+Foldover is opened and the button pressed; automatic startup needs
+`systemctl --user enable --now foldoverd.service` in a terminal. The GTK app
+has no settings at all: no place for the automatic effort, although
+`foldover_client::set_automatic_effort` exists, and no Ctrl+,.
+
+Fix: a small `AdwPreferencesWindow` with "Keep the background agent running
+from login" (`systemctl --user is-enabled` to read it, `enable --now` and
+`disable --now` to set it, through `foldover-host` as PR 370 does for start
+and restart), hidden where no user manager runs and in the Flatpak, and
+"Run automatic syncs at full speed". Enabling stays an explicit choice
+(LIN-08-13, PLAN.md §3.6).
+
+Acceptance: with the switch on, a scheduled pair runs after a reboot without
+the window being opened; the switch reads correctly after enabling from a
+terminal; the Flatpak shows no switch.
+
+### LIN-09-09: Gentle automatic syncs do not lower I/O priority on Linux
+
+performance — medium — needs an owner decision
+
+Evidence: automatic syncs default to gentle (ADR 0054: one at a time, at low
+priority). On Linux `ThreadEffort::enter` does nothing
+(`crates/foldover-os/src/lib.rs`), and rustix 1.1.6 has no `ioprio_set`. The
+scheduler still runs one automatic sync at a time, but at the person's own
+I/O and CPU priority, so a large automatic copy competes with foreground
+work.
+
+Fix: lower the I/O priority (`ioprio_set`, idle class) and the niceness of a
+gentle run's threads on Linux. Both need `unsafe` or a crate that wraps
+them, which the workspace forbids outside audited driver modules; record the
+decision in `foldover-os`.
+
+Acceptance: during a gentle automatic sync `ionice -p <pid>` reports idle
+and a foreground copy keeps its speed; a manual sync is unchanged.
+
+### LIN-09-10: Qualify the agent's environment under the user service
+
+risks — medium — not reproduced
+
+- `SSH_AUTH_SOCK`: the agent runs `ssh` with the user manager's environment.
+  If the session's agent socket is not imported there, a key with a
+  passphrase in the keyring's agent fails with "Permission denied
+  (publickey)"; unencrypted keys work either way. Check under GNOME on
+  Wayland with the agent started by systemd.
+- The Secret Service store makes blocking D-Bus calls
+  (`crates/foldover-os/src/peer_identity/secret_service.rs:31-45`), and
+  `foldoverd` awaits `start_peers()` before it serves the socket
+  (`crates/foldoverd/src/main.rs:78-81`). Without a provider, or with a hung
+  one, the socket appears late and the window reports the agent as
+  unavailable meanwhile. Load the identity off the startup path or give it
+  a deadline.
+
+Acceptance: a scheduled SFTP pair with a passphrase-protected key syncs
+when the agent was started by systemd; on a system without a Secret Service
+provider the socket answers within a second of startup.
+
+### LIN-09-11: Linux never reports what a filesystem can keep
+
+general issue — low — extends F-07
+
+Evidence: `FilesystemFeatures::from_reports` exists only for macOS
+(`crates/foldover-fs/src/features.rs`), so every feature is `NotReported` on
+Linux and `keeps_extended_attributes` warns for nobody. An exFAT or FAT
+target, or CIFS without xattrs, learns that it cannot store extended
+attributes from failures during the first sync. `statfs`'s `f_type` gives the
+filesystem type, and PR 365's mount lookup gives the source.
+
+Acceptance: a pair with an exFAT target and extended attributes switched on
+is warned before saving, as an SFTP target is.
+
+### LIN-09-12: Debian package removal leaves the agent running
+
+packaging — medium — extends F-06 and LIN-08-13
+
+Evidence: the RPM stops the agent on removal (`%systemd_user_preun`,
+`linux/package-rpm.sh:55-56`). The Debian package has no maintainer scripts
+(`linux/package.sh`), so removing it deletes the unit file while the process
+keeps the socket until logout. Neither package restarts a running agent
+after an update, by design; PR 370 moves that step into the app.
+
+Fix: a `prerm` that stops `foldoverd.service` for logged-in users (through
+`systemctl --user -M user@.host`), tested on Debian. Keep the choice not to
+restart on update.
+
+Acceptance: after `apt remove foldover`, `foldover status` fails and no
+`foldoverd` process remains.
+
+### LIN-09-13: The Flatpak cannot reach SFTP servers or pair devices
+
+owner decision — medium
+
+Evidence: `flatpak build-finish` grants no network
+(`linux/package-flatpak.sh:44-46`), so the edition a software center offers
+cannot do two of the things the README leads with. The sandbox is a
+deliberate choice (`linux/README.md`).
+
+Fix: decide between a Flatpak with `--share=network` (SFTP and pairing
+work, and the runtime must ship `ssh`) and keeping the sandbox while saying
+so in the AppStream description before installation.
+
+### LIN-09-14: The Linux app cannot be translated
+
+missing feature — medium
+
+Evidence: every string in `linux/src` is hard-coded English. There is no
+gettext setup and no `.pot` file, and the AppStream data declares no
+languages. The Mac app localizes its strings.
+
+Fix: extract the strings with `xtr` into `po/`, compile them at build time
+and ship the catalogs in both packages. About 250 strings.
+
+Acceptance: a German locale shows the window, the editor and the pair menu
+in German; a string without a translation falls back to English.
+
+### LIN-09-15: Smaller items seen in the rendered window
+
+usability and performance — low
+
+- The sync confirmation always ends "Replaced and removed files go to the
+  archive", for a plan of 102 copies that replaces and removes nothing, and
+  never says which way the copies go (`linux/src/preview.rs`, the `message`
+  built for **Sync now**). Say it only when the plan archives or removes,
+  and name the direction when all copies go one way.
+- A run started by a schedule reads "Syncing" with no word about what
+  started it. A pair saved with a daily schedule began a 16,040-file copy
+  the moment it was saved; the editor warns beforehand, the page does not.
+- The sidebar tooltip repeats the row's title (`linux/src/main.rs:425`);
+  show the two folders, or nothing.
+- A pair name is checked for whitespace but saved untrimmed
+  (`linux/src/editor.rs:319`).
+- Every error dialog is titled "Foldover" (`linux/src/widgets.rs:90-95`);
+  the heading should name the failed action.
+- IPC reads frames in 4 KiB chunks and rescans from byte 0 after each
+  (`crates/foldover-ipc/src/local.rs:17,145-160`), about 256 reads per
+  maximum frame. Every client call opens a socket, authenticates and
+  handshakes (`crates/foldover-client/src/lib.rs:733-760`), so one resting
+  poll is 4 connections and 8 round trips, although the server accepts
+  batches. Both are small next to LIN-08-21, which asks for a slower
+  cadence.
+- `foldover_os::computer_name()` falls back to "Mac" on Linux
+  (`crates/foldover-os/src/lib.rs:81`).
+
+Covered by earlier entries and confirmed by this pass's screenshots, so not
+repeated here: the whole window made insensitive by `Window::perform`
+(LIN-08-03), the archive dialog and the fixed-height history dialog
+(LIN-08-10), sidebar rows without a status (LIN-08-23), the waiting state
+without Cancel (LIN-05-16), window geometry not remembered (LIN-05-14), and
+per-pair status, search and Sync all (LIN-02-06, LIN-08-24, LIN-08-26).
