@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the pair editor trims accidental whitespace in names and
+  pasted folder addresses, explains invalid folders and schedules in plain
+  sentences, opens the weekday list when no day is selected, ignores blank
+  exclusion lines, and clears its error message once a field changes.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 

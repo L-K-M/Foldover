@@ -1,9 +1,9 @@
 use super::{SOCKET, Window, call, widgets::*};
 use adw::prelude::*;
 use foldover_client::{
-    self as agent, DailySchedule, Filters, MetadataPolicy, PairConfig, PairDraft, PairOptions,
-    PairRoot, PairWarning, Propagation, ReviewPolicy, Schedule, ScheduleInterval, Side, SyncMode,
-    TimeOfDay, Weekday, Weekdays,
+    self as agent, DailySchedule, Filters, InvalidPair, MetadataPolicy, PairConfig, PairDraft,
+    PairOptions, PairRoot, PairWarning, Propagation, ReviewPolicy, Schedule, ScheduleInterval,
+    Side, SyncMode, TimeOfDay, Weekday, Weekdays,
 };
 use gtk::glib;
 use std::rc::Rc;
@@ -61,6 +61,46 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
         dialog.set_focus(Some(&fields.name));
     }
 
+    for row in [&fields.name, &fields.left, &fields.right, &fields.time] {
+        row.connect_changed(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::EntryRow| problem.set_visible(false)
+        ));
+    }
+    for row in [&fields.mode, &fields.schedule] {
+        row.connect_selected_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::ComboRow| problem.set_visible(false)
+        ));
+    }
+    fields.minutes.connect_value_notify(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &adw::SpinRow| problem.set_visible(false)
+    ));
+    for row in [
+        &fields.review,
+        &fields.times,
+        &fields.attributes,
+        &fields.permissions,
+    ]
+    .into_iter()
+    .chain(&fields.days)
+    {
+        row.connect_active_notify(glib::clone!(
+            #[weak]
+            problem,
+            move |_: &adw::SwitchRow| problem.set_visible(false)
+        ));
+    }
+    fields.exclusions.connect_changed(glib::clone!(
+        #[weak]
+        problem,
+        move |_: &gtk::TextBuffer| problem.set_visible(false)
+    ));
+
     save.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -95,7 +135,7 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
                         }
                         Ok(None) => (),
                         Err(message) => {
-                            problem.set_text(&message);
+                            problem.set_text(&explain_save_error(message));
                             problem.set_visible(true);
                         }
                     }
@@ -114,11 +154,13 @@ struct Fields {
     schedule: adw::ComboRow,
     minutes: adw::SpinRow,
     time: adw::EntryRow,
+    weekdays: adw::ExpanderRow,
     days: [adw::SwitchRow; 7],
     review: adw::SwitchRow,
     times: adw::SwitchRow,
     attributes: adw::SwitchRow,
     permissions: adw::SwitchRow,
+    exclusion_text: gtk::TextView,
     exclusions: gtk::TextBuffer,
     options: PairOptions,
 }
@@ -154,7 +196,8 @@ impl Fields {
             notice,
             move |_: &adw::EntryRow| {
                 notice.set_visible(
-                    left.text().starts_with("sftp://") || right.text().starts_with("sftp://"),
+                    left.text().trim().starts_with("sftp://")
+                        || right.text().trim().starts_with("sftp://"),
                 );
             }
         );
@@ -296,43 +339,40 @@ impl Fields {
             schedule,
             minutes,
             time,
+            weekdays,
             days,
             review,
             times,
             attributes,
             permissions,
+            exclusion_text: text,
             exclusions,
             options,
         }
     }
 
     fn draft(&self) -> Result<PairDraft, String> {
-        let root = |row: &adw::EntryRow| {
-            if super::sandboxed() && !row.text().starts_with('/') {
-                return Err("Choose a local folder using the file picker.".to_owned());
-            }
-            PairRoot::from_bytes(row.text().as_bytes().to_vec()).map_err(|e| {
-                row.grab_focus();
-                format!("{}. {e}", row.title())
-            })
-        };
-        if self.name.text().trim().is_empty() {
+        let name = self.name.text().trim().to_owned();
+        if name.is_empty() {
             self.name.grab_focus();
             return Err("Enter a name for this pair.".into());
         }
-        let draft = PairDraft::new(
-            self.name.text().into(),
-            root(&self.left)?,
-            root(&self.right)?,
-            MODES[self.mode.selected() as usize],
-        )
-        .map_err(|e| e.to_string())?;
+        let left = root(&self.left)?;
+        let right = root(&self.right)?;
+        if left == right {
+            self.right.grab_focus();
+            return Err("Folder A and Folder B must be different folders.".into());
+        }
+        let draft = PairDraft::new(name, left, right, MODES[self.mode.selected() as usize])
+            .map_err(pair_error)?;
         let schedule = match self.schedule.selected() {
             0 => Schedule::Manual,
             1 => Schedule::OnChange,
             2 => Schedule::Every(
-                ScheduleInterval::from_minutes(self.minutes.value() as u32)
-                    .map_err(|e| e.to_string())?,
+                ScheduleInterval::from_minutes(self.minutes.value() as u32).map_err(|_| {
+                    self.minutes.grab_focus();
+                    "Choose an interval of 1 minute to 1 week.".to_owned()
+                })?,
             ),
             _ => {
                 let at = parse_time(&self.time.text()).ok_or_else(|| {
@@ -344,8 +384,11 @@ impl Fields {
                     .zip(&self.days)
                     .filter_map(|(day, row)| row.is_active().then_some(day))
                     .collect::<Vec<_>>();
-                let days =
-                    Weekdays::of(&days).map_err(|_| "Select at least one day of the week.")?;
+                let days = Weekdays::of(&days).map_err(|_| {
+                    self.weekdays.set_expanded(true);
+                    self.days[0].grab_focus();
+                    "Select at least one day of the week.".to_owned()
+                })?;
                 Schedule::Daily(DailySchedule::new(at, days))
             }
         };
@@ -367,16 +410,16 @@ impl Fields {
             sync(&self.permissions),
         );
         let (start, end) = self.exclusions.bounds();
-        let rules = self
-            .exclusions
-            .text(&start, &end, false)
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let text = self.exclusions.text(&start, &end, false);
+        let rules = filter_rules(&text);
         let filters = Filters::new(rules)
             .and_then(|f| f.with_size_limit(self.options.filters().size_limit()))
             .and_then(|f| f.with_age_limit(self.options.filters().age_limit()))
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| {
+                self.exclusion_text.grab_focus();
+                "Exclude files: use at most 256 single-line patterns of at most 1024 bytes each."
+                    .to_owned()
+            })?;
         let options = self
             .options
             .clone()
@@ -385,6 +428,68 @@ impl Fields {
             .with_review_policy(policy)
             .with_filters(filters);
         Ok(draft.with_options(options))
+    }
+}
+
+fn root(row: &adw::EntryRow) -> Result<PairRoot, String> {
+    let title = row.title();
+    let parsed = parse_root(&row.text(), &title).inspect_err(|_| {
+        row.grab_focus();
+    })?;
+    if super::sandboxed() && !matches!(parsed, PairRoot::Local(_)) {
+        row.grab_focus();
+        return Err(format!("Choose {title} using the file picker."));
+    }
+    Ok(parsed)
+}
+
+fn parse_root(text: &str, title: &str) -> Result<PairRoot, String> {
+    let parse = |value: &str| PairRoot::from_bytes(value.as_bytes().to_vec());
+    if let Ok(root) = parse(text) {
+        return Ok(root);
+    }
+    let trimmed = text.trim();
+    if let Ok(root) = parse(trimmed) {
+        return Ok(root);
+    }
+    if trimmed.is_empty() {
+        return Err(format!("Enter a path or an sftp:// address for {title}."));
+    }
+    if trimmed.starts_with("sftp://") {
+        return Err(format!(
+            "Check the SFTP address for {title}. Use sftp://user@host/folder or sftp://user@host/~/folder."
+        ));
+    }
+    if trimmed.starts_with("peer://") {
+        return Err(format!(
+            "The shared folder in {title} is no longer available. Choose it again from Devices."
+        ));
+    }
+    Err(format!(
+        "{title} must be a local folder path starting with /, or an sftp:// address such as sftp://user@host/~/Photos."
+    ))
+}
+
+fn pair_error(error: InvalidPair) -> String {
+    match error {
+        InvalidPair::Name => "Use a pair name with text and at most 1024 bytes.".into(),
+        InvalidPair::IdenticalRoots => "Folder A and Folder B must be different folders.".into(),
+        other => other.to_string(),
+    }
+}
+
+fn filter_rules(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn explain_save_error(message: String) -> String {
+    if message.starts_with("Filter rule ") {
+        format!("Exclude files: {message}")
+    } else {
+        message
     }
 }
 
@@ -523,7 +628,8 @@ fn parse_time(input: &str) -> Option<TimeOfDay> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{explain_save_error, filter_rules, pair_error, parse_root, parse_time};
+    use foldover_client::InvalidPair;
 
     #[test]
     fn schedule_uses_local_clock_minutes_without_rolling_over() {
@@ -532,5 +638,58 @@ mod tests {
         for input in ["24:00", "8:60", "10", "12:3", "12:00:01", "+1:00"] {
             assert!(parse_time(input).is_none());
         }
+    }
+
+    #[test]
+    fn folders_are_forgiving_about_pasted_whitespace() {
+        let root = |text| parse_root(text, "Folder A").unwrap();
+        assert_eq!(root("/work/Photos ").as_bytes(), b"/work/Photos ");
+        assert_eq!(root(" /work/Photos ").as_bytes(), b"/work/Photos");
+        assert_eq!(
+            root(" sftp://server/~/Photos ").as_bytes(),
+            b"sftp://server/~/Photos"
+        );
+        assert_eq!(
+            parse_root("   ", "Folder A").unwrap_err(),
+            "Enter a path or an sftp:// address for Folder A."
+        );
+        assert_eq!(
+            parse_root("relative/path", "Folder B").unwrap_err(),
+            "Folder B must be a local folder path starting with /, or an sftp:// address such as sftp://user@host/~/Photos."
+        );
+        assert_eq!(
+            parse_root("sftp://", "Folder A").unwrap_err(),
+            "Check the SFTP address for Folder A. Use sftp://user@host/folder or sftp://user@host/~/folder."
+        );
+    }
+
+    #[test]
+    fn pair_errors_are_plain_sentences() {
+        assert_eq!(
+            pair_error(InvalidPair::Name),
+            "Use a pair name with text and at most 1024 bytes."
+        );
+        assert_eq!(
+            pair_error(InvalidPair::IdenticalRoots),
+            "Folder A and Folder B must be different folders."
+        );
+    }
+
+    #[test]
+    fn blank_exclusion_lines_are_dropped_without_touching_rules() {
+        let rules = filter_rules(" *.tmp \n\n  \nbuild/\n .cache/ \n");
+        assert_eq!(rules, [" *.tmp ", "build/", " .cache/ "]);
+    }
+
+    #[test]
+    fn save_errors_name_the_exclusion_rules() {
+        assert_eq!(
+            explain_save_error("Filter rule \"a{\" is not valid: bad glob".into()),
+            "Exclude files: Filter rule \"a{\" is not valid: bad glob"
+        );
+        assert_eq!(
+            explain_save_error("The background agent is unavailable.".into()),
+            "The background agent is unavailable."
+        );
     }
 }
