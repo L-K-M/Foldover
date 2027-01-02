@@ -42,16 +42,25 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
         .build();
     let bar = adw::HeaderBar::new();
     let save = primary(gtk::Button::with_label("Save"));
+    // Says the form is waiting on the agent, which can take a minute when a
+    // folder is on a server that does not answer.
+    let waiting = gtk::Spinner::builder().valign(gtk::Align::Center).build();
     bar.pack_end(&save);
+    bar.pack_end(&waiting);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&bar);
     let body = column();
     let fields = Fields::build(&body, original);
     let problem = label("");
-    problem.add_css_class("error");
     problem.set_visible(false);
+    // The bar has no padding of its own; the line keeps the form's margins.
+    problem.set_margin_start(18);
+    problem.set_margin_end(18);
+    problem.set_margin_top(8);
+    problem.set_margin_bottom(8);
     view.add_bottom_bar(&problem);
-    view.set_content(Some(&scroll(&body)));
+    let form = scroll(&body);
+    view.set_content(Some(&form));
     dialog.set_child(Some(&view));
     if let Some((name, root)) = remote {
         fields.name.set_text(name);
@@ -66,38 +75,61 @@ fn present(ui: &Rc<Window>, editing: Option<PairConfig>, remote: Option<(&str, &
         ui,
         #[weak]
         dialog,
-        #[weak]
-        view,
+        #[strong]
+        form,
+        #[strong]
+        save,
+        #[strong]
+        waiting,
         move |_| {
+            // A problem under the form is an error until the form waits on
+            // the agent; then the same line says what it is waiting for.
+            let show = |problem: &gtk::Label, text: &str, failed: bool| {
+                if failed {
+                    problem.add_css_class("error");
+                } else {
+                    problem.remove_css_class("error");
+                }
+                problem.set_text(text);
+                problem.set_visible(true);
+            };
             let draft = match fields.draft() {
                 Ok(draft) => draft,
                 Err(reason) => {
-                    problem.set_text(&reason);
-                    problem.set_visible(true);
+                    show(&problem, &reason, true);
                     return;
                 }
             };
             problem.set_visible(false);
-            view.set_sensitive(false);
+            // The form and its Save button wait. The dialog itself stays as
+            // it is, so the line under the form keeps its color.
+            form.set_sensitive(false);
+            save.set_sensitive(false);
+            waiting.set_spinning(true);
+            show(&problem, "Checking the folders…", false);
             dialog.set_can_close(false);
             let current = editing.clone();
             glib::spawn_future_local(glib::clone!(
                 #[strong]
                 problem,
+                #[strong]
+                form,
+                #[strong]
+                save,
+                #[strong]
+                waiting,
                 async move {
                     let result = save_pair(&dialog, current, draft).await;
-                    view.set_sensitive(true);
+                    form.set_sensitive(true);
+                    save.set_sensitive(true);
+                    waiting.set_spinning(false);
                     dialog.set_can_close(true);
-                    match result {
-                        Ok(Some(pair)) => {
-                            dialog.close();
-                            ui.refresh(Some(pair.config.id()));
-                        }
-                        Ok(None) => (),
-                        Err(message) => {
-                            problem.set_text(&message);
-                            problem.set_visible(true);
-                        }
+                    problem.set_visible(false);
+                    if let Err(message) = result {
+                        show(&problem, &message, true);
+                    } else if let Some(pair) = result.ok().flatten() {
+                        dialog.close();
+                        ui.refresh(Some(pair.config.id()));
                     }
                 }
             ));
