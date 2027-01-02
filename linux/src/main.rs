@@ -39,7 +39,9 @@ fn main() -> glib::ExitCode {
         }
     });
     app.set_accels_for_action("win.new", &["<Control>n"]);
-    app.set_accels_for_action("win.devices", &["<Control>d"]);
+    if !sandboxed() {
+        app.set_accels_for_action("win.devices", &["<Control>d"]);
+    }
     app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
     app.set_accels_for_action("window.close", &["<Control>w", "<Control>q"]);
     app.run()
@@ -144,14 +146,14 @@ impl Window {
         }
         menu.append(Some("Refresh"), Some("win.refresh"));
         menu.append(Some("About Foldover"), Some("win.about"));
-        bar.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
-                .tooltip_text("Main menu")
-                .primary(true)
-                .menu_model(&menu)
-                .build(),
-        );
+        let main_menu = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main menu")
+            .primary(true)
+            .menu_model(&menu)
+            .build();
+        main_menu.update_property(&[gtk::accessible::Property::Label("Main menu")]);
+        bar.pack_end(&main_menu);
         sidebar.add_top_bar(&bar);
         split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Foldover")));
 

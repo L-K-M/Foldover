@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On Linux, the icon-only main and pair-options menu buttons expose their
+  names to screen readers, and Ctrl+D is only registered where Devices is
+  available.
 - On Linux, the **When files change** schedule no longer starts repeated
   syncs just because Foldover reads a folder.
 
