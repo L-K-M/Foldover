@@ -70,9 +70,9 @@ uses the document portal for folder grants, with no host commands.
 On disposable clients, install from the staged source, save a folder pair,
 deploy the next version to staging and update through the same source.
 Check that the launcher, pair and archives survive. Check that modified
-metadata fails verification. For native packages, open Foldover after
-updating and choose **Restart agent** when it reports that the agent still
-runs the previous version. Check that a sync started before the update
+metadata fails verification. For native packages, close and reopen Foldover
+after updating and choose **Restart agent** when it reports that the agent
+still runs the previous version. Check that a sync started before the update
 resumes afterwards. For Flatpak, reopen the app. Check removal separately.
 
 Only publish an authorized release. Upload new payloads before switching

@@ -30,8 +30,8 @@ Use `systemctl --user disable --now foldoverd.service` to stop it and
 turn off automatic startup. Stopping the agent interrupts running jobs.
 
 Local packages add no software repository. To update, install the newer
-package and open Foldover. When the background agent still runs the previous
-version, the window offers to restart it. A sync in progress stops and
+package, then close and reopen Foldover. When the background agent still
+runs the previous version, the window offers to restart it. A sync in progress stops and
 resumes by itself. To restart the agent from a terminal instead, run
 `systemctl --user daemon-reload` followed by
 `systemctl --user try-restart foldoverd.service`.
