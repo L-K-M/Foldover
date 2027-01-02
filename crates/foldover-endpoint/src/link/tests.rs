@@ -117,6 +117,30 @@ async fn settled(link: &PeerLink) {
     panic!("the pairing never settled");
 }
 
+#[test]
+fn connection_candidates_keep_advertised_addresses_before_a_remembered_one() {
+    let lan = SocketAddr::from(([192, 168, 1, 5], 50123));
+    let vpn = SocketAddr::from(([10, 0, 0, 5], 50123));
+    let remembered = SocketAddr::from(([192, 168, 1, 6], 50123));
+    assert_eq!(
+        address_candidates([lan, vpn, lan], Some(remembered)),
+        vec![lan, vpn, remembered]
+    );
+    assert_eq!(address_candidates([lan], Some(lan)), vec![lan]);
+    assert!(address_candidates([], None).is_empty());
+}
+
+#[test]
+fn a_stale_address_falls_back_to_the_next_one() {
+    let (runtime, a, b) = trusted_links(Arc::new(HeartbeatsThenDone));
+    let stale = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let connection = runtime.block_on(async {
+        let candidates = address_candidates([stale], Some(b.address().unwrap()));
+        a.connect_any(b.device(), &candidates).await
+    });
+    assert_eq!(connection.unwrap().device(), net_device(b.device()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn both_confirmations_pin_both_macs_and_one_pins_nothing() {
     let (a, mut a_paired) = link("Laptop");
