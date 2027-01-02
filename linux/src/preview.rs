@@ -210,7 +210,7 @@ impl Window {
                         total.set_margin_top(8);
                         body.append(&total);
                     }
-                    let context: Rc<str> = Rc::new(folder_context(&pair.config));
+                    let context: Rc<str> = folder_context(&pair.config).into();
                     let counts = preview.counts;
                     if state.safe_mode.is_none() {
                         let mut message = summary;
